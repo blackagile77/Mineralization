@@ -346,11 +346,13 @@ def deteksi_target_belum_survei(dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr
     skor_grid[:, :2] = -1; skor_grid[:, -2:] = -1
 
     recon_rows = []
+    koordinat_terpakai = []
     for i in range(6):
         max_val = float(np.max(skor_grid))
         if max_val <= 0.1:
             break
         r_best, c_best = np.unravel_index(np.argmax(skor_grid), skor_grid.shape)
+        koordinat_terpakai.append((r_best, c_best))
         lat_pt = float(transform.f + r_best * transform.e)
         lon_pt = float(transform.c + c_best * transform.a)
         elev_pt = float(dem_arr[r_best, c_best])
@@ -381,9 +383,14 @@ def deteksi_target_belum_survei(dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr
         c0, c1 = max(0, c_best - min_jarak_px), min(cols, c_best + min_jarak_px + 1)
         skor_grid[r0:r1, c0:c1] = -1.0
 
-    skor_trap = (spi_arr * 0.65 + mpi_arr * 0.35)
+    # Prioritaskan alur lembah/sungai (SPI dominan) dan hindari titik yang sudah dipilih sebagai RECON
+    skor_trap = (spi_arr * 0.80 + mpi_arr * 0.20)
     skor_trap[:2, :] = -1; skor_trap[-2:, :] = -1
     skor_trap[:, :2] = -1; skor_trap[:, -2:] = -1
+    for rr, cc in koordinat_terpakai:
+        r0, r1 = max(0, rr - min_jarak_px), min(rows, rr + min_jarak_px + 1)
+        c0, c1 = max(0, cc - min_jarak_px), min(cols, cc + min_jarak_px + 1)
+        skor_trap[r0:r1, c0:c1] = -1.0
 
     trap_rows = []
     for j in range(4):
@@ -467,10 +474,6 @@ def gabungkan_outcrop_berdekatan(df_mentah, radius_gabung_m=100.0):
     return df_out
 
 def lacak_singkapan_berbasis_data(df_float, dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, hist_arr, lit_arr, transform, resolusi_m, radius_cari_m=350):
-    """
-    Pelacakan sumber singkapan murni berdasarkan data anomali mineralisasi (MPI, Gossan, Alterasi, Struktur)
-    dan penjalaran gradien spektral-struktural di sekitar titik float tanpa memaksa posisi puncak lereng.
-    """
     rows, cols = dem_arr.shape
     radius_px = max(3, int(radius_cari_m / max(resolusi_m, 10)))
     hasil_mentah, jalur_lacak = [], []
@@ -480,7 +483,6 @@ def lacak_singkapan_berbasis_data(df_float, dem_arr, mpi_arr, iron_arr, clay_arr
         r0 = int(np.clip((row["lat"] - transform.f) / transform.e, 0, rows - 1))
         elev_awal = float(dem_arr[r0, c0])
 
-        # Penelusuran bertahap mengikuti puncak sinyal geologi-spektral lokal (MPI + Struktur + Alterasi)
         r_curr, c_curr = r0, c0
         path_lon = [float(transform.c + c_curr * transform.a)]
         path_lat = [float(transform.f + r_curr * transform.e)]
@@ -505,7 +507,6 @@ def lacak_singkapan_berbasis_data(df_float, dem_arr, mpi_arr, iron_arr, clay_arr
                         dist_dari_asal = np.hypot((nc - c0) * resolusi_m, (nr - r0) * resolusi_m)
                         if dist_dari_asal > radius_cari_m:
                             continue
-                        # Skor murni dari bukti data (MPI, kontrol struktur sesar, oksida besi, dan alterasi silika/lempung)
                         skor_data_pt = (
                             float(mpi_arr[nr, nc]) * 0.45 +
                             float(struct_arr[nr, nc]) * 0.25 +
@@ -518,7 +519,6 @@ def lacak_singkapan_berbasis_data(df_float, dem_arr, mpi_arr, iron_arr, clay_arr
             kandidat.sort(key=lambda x: x[0], reverse=True)
             skor_terbaik_step, r_next, c_next = kandidat[0]
 
-            # Berhenti jika sudah mencapai puncak lokal anomali geologi
             if skor_terbaik_step < best_score - 0.03:
                 break
 
@@ -531,7 +531,6 @@ def lacak_singkapan_berbasis_data(df_float, dem_arr, mpi_arr, iron_arr, clay_arr
                 best_score = skor_terbaik_step
                 best_r, best_c = r_curr, c_curr
 
-        # Evaluasi silang seluruh piksel di dalam radius pencarian untuk memastikan anomali data terkuat tidak terlewat
         r_min, r_max = max(0, r0 - radius_px), min(rows, r0 + radius_px + 1)
         c_min, c_max = max(0, c0 - radius_px), min(cols, c0 + radius_px + 1)
         sub_skor = (
@@ -980,6 +979,39 @@ if "hasil_prospeksi" in st.session_state:
         center_lat = float((bounds.top + bounds.bottom) / 2.0)
         center_lon = float((bounds.left + bounds.right) / 2.0)
         mineral_dominan = df_recon["tipe_endapan"].mode()[0] if not df_recon.empty else "Anomali Satelit"
+
+    # BACA BARIS TABEL YANG SEDANG DIPILIH DARI SESSION STATE UNTUK SINKRONISASI PETA 2D & 3D
+    titik_sorot_tabel = None
+    if has_float and "tabel_target_outcrop" in st.session_state:
+        sel_rows = st.session_state["tabel_target_outcrop"].get("selection", {}).get("rows", [])
+        if sel_rows and sel_rows[0] < len(df_outcrop):
+            r_sel = df_outcrop.iloc[sel_rows[0]]
+            titik_sorot_tabel = {
+                "kode": str(r_sel["kode_target"]),
+                "lat": float(r_sel["lat_target"]),
+                "lon": float(r_sel["lon_target"]),
+                "elev": float(r_sel["elev_target"]),
+                "ket": f"{r_sel['mineral_target']} (dari {r_sel['sumber_float']})"
+            }
+    elif (not has_float) and "tabel_target_recon" in st.session_state:
+        sel_rows = st.session_state["tabel_target_recon"].get("selection", {}).get("rows", [])
+        if sel_rows and sel_rows[0] < len(df_all_targets):
+            r_sel = df_all_targets.iloc[sel_rows[0]]
+            titik_sorot_tabel = {
+                "kode": str(r_sel["kode_target"]),
+                "lat": float(r_sel["lat"]),
+                "lon": float(r_sel["lon"]),
+                "elev": float(r_sel["elevasi_mdpl"]),
+                "ket": f"{r_sel['jenis_titik']} — {r_sel['potensi_mineral']}"
+            }
+
+    if titik_sorot_tabel is not None:
+        st.success(
+            f"📍 **Titik Terpilih dari Tabel:** **{titik_sorot_tabel['kode']}** | "
+            f"Koordinat: `{titik_sorot_tabel['lat']:.6f}, {titik_sorot_tabel['lon']:.6f}` | "
+            f"Elevasi: **{titik_sorot_tabel['elev']:.1f} mdpl** — {titik_sorot_tabel['ket']} "
+            f"*(Ditandai ⭐ kuning terang pada Peta 2D & Model 3D di bawah)*"
+        )
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Batuan Tua Terdislokasi (Terbuka)", f"{persen_batuan_tua:.1f} % Area")
@@ -1534,6 +1566,32 @@ if "hasil_prospeksi" in st.session_state:
                 name="🌊 Titik Sungai Cari Float & Dulang (TRAP)"
             ))
 
+    # PIN SOROTAN JIKA BARIS TABEL DIPILIH
+    if titik_sorot_tabel is not None:
+        fig2d.add_trace(go.Scattermap(
+            lon=[titik_sorot_tabel["lon"]],
+            lat=[titik_sorot_tabel["lat"]],
+            mode="markers+text",
+            text=[f"⭐ {titik_sorot_tabel['kode']}"],
+            textposition="top center",
+            textfont=dict(color="#ffd600", size=14),
+            marker=dict(size=22, color="#ffd600", opacity=0.9),
+            hovertemplate=(
+                f"<b>⭐ TITIK DIPILIH DARI TABEL: {titik_sorot_tabel['kode']}</b><br>"
+                f"<b>Keterangan:</b> {titik_sorot_tabel['ket']}<br>"
+                f"<b>Koordinat:</b> {titik_sorot_tabel['lat']:.6f}, {titik_sorot_tabel['lon']:.6f}<br>"
+                f"<b>Elevasi:</b> {titik_sorot_tabel['elev']:.1f} mdpl<extra></extra>"
+            ),
+            name=f"⭐ Terpilih di Tabel ({titik_sorot_tabel['kode']})"
+        ))
+        map_center_lat = titik_sorot_tabel["lat"]
+        map_center_lon = titik_sorot_tabel["lon"]
+        map_zoom_level = 15.6
+    else:
+        map_center_lat = lat_fokus
+        map_center_lon = lon_fokus
+        map_zoom_level = 14.5 if mode_zoom_cs == "Zoom Detail ke Titik Terpilih" else 13.0
+
     map_layers = [
         {
             "below": "traces",
@@ -1559,8 +1617,8 @@ if "hasil_prospeksi" in st.session_state:
         map=dict(
             style="white-bg",
             layers=map_layers,
-            center=dict(lat=lat_fokus, lon=lon_fokus),
-            zoom=14.5 if mode_zoom_cs == "Zoom Detail ke Titik Terpilih" else 13.0
+            center=dict(lat=map_center_lat, lon=map_center_lon),
+            zoom=map_zoom_level
         ),
         legend=dict(bgcolor="rgba(0,0,0,0.7)", font=dict(color="white"), x=0.01, y=0.99)
     )
@@ -1633,6 +1691,24 @@ if "hasil_prospeksi" in st.session_state:
                 name="🌊 Titik Jebakan Sungai (TRAP)"
             ))
 
+    # PIN BEACON 3D JIKA BARIS TABEL DIPILIH
+    if titik_sorot_tabel is not None:
+        z_base = titik_sorot_tabel["elev"]
+        z_top  = z_base + max(45.0, float(np.ptp(dem_arr)) * 0.18)
+        fig3d.add_trace(go.Scatter3d(
+            x=[titik_sorot_tabel["lon"], titik_sorot_tabel["lon"]],
+            y=[titik_sorot_tabel["lat"], titik_sorot_tabel["lat"]],
+            z=[z_base, z_top],
+            mode="lines+markers+text",
+            text=["", f"⭐ {titik_sorot_tabel['kode']} ({z_base:.1f} mdpl)"],
+            textposition="top center",
+            textfont=dict(color="#ffd600", size=13),
+            line=dict(color="#ffd600", width=7),
+            marker=dict(size=[6, 13], color="#ffd600", symbol="diamond"),
+            hovertext=titik_sorot_tabel["ket"],
+            name=f"⭐ Terpilih di Tabel ({titik_sorot_tabel['kode']})"
+        ))
+
     fig3d.update_layout(
         height=680,
         margin=dict(l=0, r=0, b=0, t=30),
@@ -1646,7 +1722,45 @@ if "hasil_prospeksi" in st.session_state:
     )
     st.plotly_chart(fig3d, use_container_width=True)
 
-    # 3. HASIL PETA GEOLOGI OTOMATIS & SEJARAH STRUKTUR BUMI
+    # 3. TABEL TARGET INTERAKTIF (KLIK BARIS UNTUK TUNJUKKAN DI PETA 2D & 3D)
+    nama_file_aman = res["nama_proyek"].replace(" ", "_")
+    if has_float:
+        st.subheader("🎯 Hasil Analisis Mineral Target & Koordinat Singkapan Primer (Klik Baris untuk Sorot di Peta 2D & 3D)")
+        st.dataframe(
+            df_outcrop[[
+                "kode_target", "sumber_float", "klaster", "tipe_endapan", "mineral_target",
+                "kronologi_lahan", "kontrol_struktur", "dasar_analisis",
+                "lat_target", "lon_target", "elev_target", "jarak_hulu_m", "naik_elevasi_m", "skor_mpi"
+            ]],
+            use_container_width=True,
+            on_select="rerun",
+            selection_mode="single-row",
+            key="tabel_target_outcrop"
+        )
+
+        df_dengan_foto = df_outcrop[df_outcrop["foto_b64"].notna()]
+        if not df_dengan_foto.empty:
+            st.subheader("📷 Hasil Analisis Visual Foto Sampel Float")
+            cols_foto = st.columns(min(4, len(df_dengan_foto)))
+            for idx_f, (_, r_f) in enumerate(df_dengan_foto.iterrows()):
+                with cols_foto[idx_f % len(cols_foto)]:
+                    st.image(r_f["foto_b64"], caption=f"{r_f['sumber_float']} ➡️ {r_f['kode_target']}", use_container_width=True)
+                    st.markdown(f"**Potensi:** {r_f['mineral_target']}")
+                    st.caption(f"Kronologi: {r_f['kronologi_lahan']} | Elevasi: {r_f['elev_target']} mdpl")
+    else:
+        st.subheader("🧭 Panduan Titik Survei Awal (Klik Baris untuk Sorot di Peta 2D & 3D)")
+        st.dataframe(
+            df_all_targets[[
+                "kode_target", "klaster_zona", "jenis_titik", "lat", "lon", "elevasi_mdpl",
+                "skor_mpi", "kontrol_struktur", "kronologi_lahan", "litologi_lokal", "tipe_endapan", "potensi_mineral"
+            ]],
+            use_container_width=True,
+            on_select="rerun",
+            selection_mode="single-row",
+            key="tabel_target_recon"
+        )
+
+    # 4. HASIL PETA GEOLOGI OTOMATIS & SEJARAH STRUKTUR BUMI
     st.subheader("🪨 Peta Geologi Otomatis (ESDM & Multi-Satelit) & Sejarah Tektonik")
     st.dataframe(df_geologi_auto, use_container_width=True)
 
@@ -1673,38 +1787,6 @@ if "hasil_prospeksi" in st.session_state:
         }
     ])
     st.dataframe(df_sejarah_sintesis, use_container_width=True)
-
-    # 4. TABEL TARGET & TOMBOL EKSPOR
-    nama_file_aman = res["nama_proyek"].replace(" ", "_")
-    if has_float:
-        st.subheader("🎯 Hasil Analisis Mineral Target & Koordinat Singkapan Primer (Unik)")
-        st.dataframe(
-            df_outcrop[[
-                "kode_target", "sumber_float", "klaster", "tipe_endapan", "mineral_target",
-                "kronologi_lahan", "kontrol_struktur", "dasar_analisis",
-                "lat_target", "lon_target", "elev_target", "jarak_hulu_m", "naik_elevasi_m", "skor_mpi"
-            ]],
-            use_container_width=True
-        )
-
-        df_dengan_foto = df_outcrop[df_outcrop["foto_b64"].notna()]
-        if not df_dengan_foto.empty:
-            st.subheader("📷 Hasil Analisis Visual Foto Sampel Float")
-            cols_foto = st.columns(min(4, len(df_dengan_foto)))
-            for idx_f, (_, r_f) in enumerate(df_dengan_foto.iterrows()):
-                with cols_foto[idx_f % len(cols_foto)]:
-                    st.image(r_f["foto_b64"], caption=f"{r_f['sumber_float']} ➡️ {r_f['kode_target']}", use_container_width=True)
-                    st.markdown(f"**Potensi:** {r_f['mineral_target']}")
-                    st.caption(f"Kronologi: {r_f['kronologi_lahan']} | Elevasi: {r_f['elev_target']} mdpl")
-    else:
-        st.subheader("🧭 Panduan Titik Survei Awal (Belum Ada Data Float)")
-        st.dataframe(
-            df_all_targets[[
-                "kode_target", "klaster_zona", "jenis_titik", "lat", "lon", "elevasi_mdpl",
-                "skor_mpi", "kontrol_struktur", "kronologi_lahan", "litologi_lokal", "tipe_endapan", "potensi_mineral"
-            ]],
-            use_container_width=True
-        )
 
     col1, col2, col3, col4 = st.columns(4)
     with col1:
