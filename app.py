@@ -1068,7 +1068,9 @@ if "hasil_prospeksi" in st.session_state:
                 name="🎯 Proyeksi Titik Target Terpilih"
             ))
 
-    # Hitung rentang zoom otomatis di sekitar titik/klaster terpilih
+    # Hitung rentang zoom otomatis dengan sumbu Y mencakup puncak penuh agar tidak terpotong saat zoom out
+    elev_max_full = float(np.max(profil_elev)) * 1.12
+
     if mode_zoom_cs == "Zoom Detail ke Titik Terpilih":
         if kumpulan_x_aktif:
             x_min_pt, x_max_pt = float(np.min(kumpulan_x_aktif)), float(np.max(kumpulan_x_aktif))
@@ -1077,20 +1079,11 @@ if "hasil_prospeksi" in st.session_state:
             x_range_zoom = [max(batas_kiri_full, x_min_pt - pad_x), min(batas_kanan_full, x_max_pt + pad_x)]
         else:
             x_range_zoom = [max(batas_kiri_full, pusat_x_zoom - 0.004), min(batas_kanan_full, pusat_x_zoom + 0.004)]
-
-        mask_zoom = (profil_sumbu >= x_range_zoom[0]) & (profil_sumbu <= x_range_zoom[1])
-        if np.any(mask_zoom):
-            y_min_z = float(np.min(estimasi_zona_bawah[mask_zoom])) - 15.0
-            y_max_z = float(np.max(profil_elev[mask_zoom])) + 20.0
-            y_range_zoom = [max(0.0, y_min_z), y_max_z]
-        else:
-            y_range_zoom = None
     else:
         x_range_zoom = [batas_kiri_full, batas_kanan_full]
-        y_range_zoom = None
 
     fig_cs.update_layout(
-        height=420,
+        height=440,
         xaxis=dict(
             title=label_sumbu_x,
             range=x_range_zoom,
@@ -1098,7 +1091,8 @@ if "hasil_prospeksi" in st.session_state:
         ),
         yaxis=dict(
             title="Elevasi (mdpl)",
-            range=y_range_zoom
+            range=[0, elev_max_full],
+            fixedrange=False
         ),
         dragmode="zoom",
         hovermode="closest"
