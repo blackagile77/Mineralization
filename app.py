@@ -11,11 +11,16 @@ import matplotlib
 from matplotlib.colors import ListedColormap
 from PIL import Image
 import openpyxl
+from docx import Document
+from docx.shared import Inches, Pt, RGBColor
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.table import WD_TABLE_ALIGNMENT
 import os, zipfile, tempfile, urllib.request, urllib.parse, json, io, base64, heapq
+from datetime import datetime
 
 st.set_page_config(page_title="3D Prospeksi Emas, Sejarah Struktur & Geologi Satelit", layout="wide")
 st.title("⛏️ Pemodelan Prospeksi Emas 2D/3D, Sejarah Struktur Bumi & Geologi Satelit")
-st.caption("Integrasi Multi-Sensor: Resolusi Tinggi 10–15 m, Hidrologi Priority-Flood & Spektral, Kebulatan Float, Geologi Otomatis & Sejarah Struktur")
+st.caption("Integrasi Multi-Sensor: Resolusi Tinggi 10–15 m, Hidrologi Priority-Flood & Spektral, Kebulatan Float, Geologi Otomatis & Laporan Word (.docx)")
 
 @st.cache_data
 def muat_data_float_default():
@@ -257,7 +262,6 @@ def ambil_jaringan_jalan_dan_sungai_osm(bounds):
     }
 
 def priority_flood_fill(dem_in):
-    """Mengisi cekungan palsu (sink) pada DEM agar sungai mengalir menerus dari hulu ke hilir."""
     rows, cols = dem_in.shape
     filled = np.full((rows, cols), np.inf, dtype=np.float64)
     visited = np.zeros((rows, cols), dtype=bool)
@@ -287,10 +291,6 @@ def priority_flood_fill(dem_in):
     return filled
 
 def ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, resolusi_m):
-    """
-    Mengekstrak jaringan sungai menerus berbasis Priority-Flood + Thalweg Carving
-    dari spektral air/gosong pasir & morfologi lembah.
-    """
     rows, cols = dem_arr.shape
     if rows < 12 or cols < 12:
         return {"alur_besar_lon": [], "alur_besar_lat": [], "alur_kecil_lon": [], "alur_kecil_lat": []}
@@ -950,6 +950,305 @@ def raster_ke_base64_png(arr, mode_layer):
     b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
     return f"data:image/png;base64,{b64}"
 
+def buat_laporan_word_dan_sintesis(
+    nama_proyek, area_km2, auto_scale, dem_arr, mpi_arr, lit_arr, iron_arr, clay_arr,
+    silica_arr, struct_arr, history_arr, soil_arr, spi_arr,
+    df_geologi_auto, df_float, df_outcrop, df_recon, df_trap
+):
+    """Menyusun sintesis geologi lengkap serta menghasilkan file dokumen Microsoft Word (.docx)."""
+    elev_min = float(np.nanmin(dem_arr))
+    elev_max = float(np.nanmax(dem_arr))
+    elev_mean = float(np.nanmean(dem_arr))
+    relief = elev_max - elev_min
+
+    mpi_mean = float(np.nanmean(mpi_arr))
+    mpi_p90 = float(np.nanpercentile(mpi_arr, 90))
+    luas_prioritas_tinggi = float(np.mean(mpi_arr > 0.65) * area_km2)
+    luas_prioritas_sedang = float(np.mean((mpi_arr > 0.50) & (mpi_arr <= 0.65)) * area_km2)
+    persen_prioritas = float(np.mean(mpi_arr > 0.60) * 100.0)
+
+    persen_mafik = float(np.mean(lit_arr == 1) * 100.0)
+    persen_silisik = float(np.mean(lit_arr == 2) * 100.0)
+    persen_batuan_tua = float(np.mean(history_arr >= 0.52) * 100.0)
+    persen_sesar_kuat = float(np.mean(struct_arr >= 0.60) * 100.0)
+
+    persen_gossan = float(np.mean(iron_arr >= 0.65) * 100.0)
+    persen_argilik = float(np.mean(clay_arr >= 0.65) * 100.0)
+    persen_silika = float(np.mean(silica_arr >= 0.65) * 100.0)
+    rata_saprolit_m = float(4.0 + np.nanmean(soil_arr) * 12.0)
+
+    if (mpi_p90 >= 0.72 and persen_prioritas >= 12.0) or (not df_outcrop.empty and float(df_outcrop["skor_mpi"].max()) >= 0.70):
+        status_blok = "SANGAT PROSPEKTIF (TIER-1 — PRIORITAS DETAIL & TRENCHING)"
+        warna_status = "success"
+    elif mpi_p90 >= 0.58 or persen_prioritas >= 5.0:
+        status_blok = "PROSPEKTIF MENENGAH (TIER-2 — PERLU VERIFIKASI SINGKAPAN & SAMPLING)"
+        warna_status = "warning"
+    else:
+        status_blok = "EKSPLORASI AWAL / REKONESANS (TIER-3 — PEMETAAN DETAIL & STREAM SEDIMENT)"
+        warna_status = "info"
+
+    formasi_esdm = []
+    if df_geologi_auto is not None and not df_geologi_auto.empty:
+        sub_esdm = df_geologi_auto[df_geologi_auto["Sumber Data"].str.contains("ESDM", na=False)]
+        formasi_esdm = sub_esdm["Satuan / Formasi Batuan"].unique().tolist()
+    teks_esdm = ", ".join(formasi_esdm) if formasi_esdm else "Klasifikasi Spektral Multi-Satelit (Sentinel-2 + Landsat + DEM)"
+
+    skor_alterasi = {
+        "Oksida Besi / Gossan Cap (Hematit–Limonit)": persen_gossan,
+        "Alterasi Argilik (Lempung Hidrotermal)": persen_argilik,
+        "Silisifikasi / Urat Kuarsa Termal": persen_silika
+    }
+    alterasi_utama = max(skor_alterasi, key=skor_alterasi.get)
+
+    # Ringkasan Markdown untuk tampilan layar Streamlit
+    md_lines = [
+        f"### 1. Ringkasan Eksekutif & Karakteristik Tapak",
+        f"Berdasarkan integrasi analisis multi-sensor resolusi **{auto_scale} m** pada area seluas **{area_km2:.2f} km²** "
+        f"(elevasi **{elev_min:.1f} – {elev_max:.1f} mdpl**, rata-rata **{elev_mean:.1f} mdpl**, relief **{relief:.1f} m**), "
+        f"blok ini memiliki skor *Mineral Prospectivity Index* (MPI) rata-rata **{mpi_mean:.3f}** dengan persentil atas (P90) **{mpi_p90:.3f}**. "
+        f"Zona anomali prioritas tinggi (`MPI > 0.65`) mencakup **{luas_prioritas_tinggi:.2f} km²** dan prioritas menengah (`MPI 0.50–0.65`) seluas **{luas_prioritas_sedang:.2f} km²** (**{persen_prioritas:.1f}%** total tapak).",
+        f"### 2. Geologi, Alterasi & Kontrol Struktur",
+        f"- **Litologi & Formasi:** {teks_esdm}. Komposisi spektral terdiri atas **{persen_mafik:.1f}%** batuan intrusif mafik–intermediet dan **{persen_silisik:.1f}%** batuan vulkanik silisik.",
+        f"- **Kronologi & Pelapukan:** **{persen_batuan_tua:.1f}%** merupakan jendela batuan dasar tua terdislokasi dengan tebal lapisan tanah/saprolit rata-rata **{rata_saprolit_m:.1f} m**.",
+        f"- **Kontrol Struktur & Alterasi:** **{persen_sesar_kuat:.1f}%** area dipengaruhi perpotongan sesar Orde-1 & rekahan Orde-2. Zonasi alterasi paling dominan adalah **{alterasi_utama}** (Gossan **{persen_gossan:.1f}%**, Argilik **{persen_argilik:.1f}%**, Silika **{persen_silika:.1f}%**)."
+    ]
+
+    # Bangun Dokumen Microsoft Word (.docx)
+    doc = Document()
+    style_normal = doc.styles["Normal"]
+    style_normal.font.name = "Calibri"
+    style_normal.font.size = Pt(11)
+
+    # Kop / Judul Laporan
+    p_title = doc.add_paragraph()
+    p_title.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run_t = p_title.add_run("LAPORAN TEKNIS EVALUASI GEOLOGI, STRUKTUR & PROSPEKSI MINERAL\n")
+    run_t.bold = True
+    run_t.font.size = Pt(15)
+    run_t.font.color.rgb = RGBColor(20, 45, 85)
+
+    run_sub = p_title.add_run(f"BLOK / WILAYAH PROYEK: {nama_proyek.upper()}\n")
+    run_sub.bold = True
+    run_sub.font.size = Pt(12)
+    run_sub.font.color.rgb = RGBColor(160, 82, 0)
+
+    run_dt = p_title.add_run(f"Tanggal Analisis: {datetime.now().strftime('%d %B %Y')} | Resolusi Pemodelan Multi-Sensor: {auto_scale} meter")
+    run_dt.font.size = Pt(9.5)
+    run_dt.font.color.rgb = RGBColor(100, 100, 100)
+
+    # Kotak Status Kelayakan
+    tbl_status = doc.add_table(rows=1, cols=1)
+    tbl_status.alignment = WD_TABLE_ALIGNMENT.CENTER
+    cell_st = tbl_status.cell(0, 0)
+    p_st = cell_st.paragraphs[0]
+    p_st.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r_st = p_st.add_run(f"KESIMPULAN KELAYAKAN BLOK: {status_blok}")
+    r_st.bold = True
+    r_st.font.size = Pt(11)
+    r_st.font.color.rgb = RGBColor(0, 95, 45) if warna_status == "success" else RGBColor(150, 75, 0)
+
+    doc.add_paragraph()
+
+    # BAB I
+    doc.add_heading("I. RINGKASAN EKSEKUTIF & PARAMETER FISIK TAPAK", level=1)
+    p_b1 = doc.add_paragraph(
+        f"Evaluasi prospeksi mineral pada {nama_proyek} dilakukan melalui integrasi citra satelit optik multi-spektral "
+        f"(Sentinel-2 SR, Landsat 8/9 TIRS-SWIR), radar apertur sintetis (Sentinel-1 SAR VV/VH), model elevasi digital "
+        f"(Copernicus DEM 30 m yang dihaluskan ke {auto_scale} m), jaringan hidrologi Priority-Flood, serta basis data tanah SoilGrids."
+    )
+    p_b1.paragraph_format.space_after = Pt(6)
+
+    tbl_m = doc.add_table(rows=1, cols=3)
+    tbl_m.style = "Table Grid"
+    hdr_m = tbl_m.rows[0].cells
+    hdr_m[0].text = "Parameter Teknis"
+    hdr_m[1].text = "Nilai Terukur"
+    hdr_m[2].text = "Keterangan Interpretasi"
+    for c in hdr_m:
+        c.paragraphs[0].runs[0].bold = True
+
+    data_metrik_doc = [
+        ("Luas Wilayah Evaluasi", f"{area_km2:.2f} km²", "Sesuai batas poligon tapak proyek yang dianalisis"),
+        ("Rentang Elevasi & Relief", f"{elev_min:.1f} – {elev_max:.1f} mdpl", f"Elevasi rata-rata {elev_mean:.1f} mdpl; relief lokal {relief:.1f} m"),
+        ("Skor MPI Rata-Rata / P90", f"{mpi_mean:.3f} / {mpi_p90:.3f}", "Indeks komposit potensi mineralisasi (skala 0 – 1)"),
+        ("Luas Zona Prioritas Tinggi", f"{luas_prioritas_tinggi:.2f} km² ({persen_prioritas:.1f}%)", "Zona dengan skor MPI > 0.65 (target utama lapangan)"),
+        ("Komposisi Litologi Satelit", f"Mafik {persen_mafik:.1f}% | Silisik {persen_silisik:.1f}%", "Kontak intrusi mafik–intermediet dan vulkanik silisik"),
+        ("Batuan Tua & Saprolit", f"{persen_batuan_tua:.1f}% terbuka | ±{rata_saprolit_m:.1f} m", "Jendela batuan dasar terdislokasi & rata-rata tebal lapukan")
+    ]
+    for param, val, ket in data_metrik_doc:
+        row_c = tbl_m.add_row().cells
+        row_c[0].text = param
+        row_c[1].text = val
+        row_c[2].text = ket
+
+    doc.add_paragraph()
+
+    # BAB II
+    doc.add_heading("II. KONDISI GEOLOGI, ALTERASI HIDROTERMAL & KONTROL STRUKTUR", level=1)
+    doc.add_paragraph(
+        f"1. Tatanan Litologi & Formasi: Berdasarkan rujukan geologi regional ({teks_esdm}) dan pemetaan spektral multi-sensor, "
+        f"wilayah ini didominasi oleh satuan batuan intrusif mafik–intermediet sebesar {persen_mafik:.1f}% yang bertindak sebagai "
+        f"batuan pembawa (host rock) utama sistem hidrotermal, serta satuan vulkanik silisik/piroklastik sebesar {persen_silisik:.1f}%."
+    )
+    doc.add_paragraph(
+        f"2. Kontrol Struktur Tektonik: Analisis kelurusan radar SAR menunjukkan {persen_sesar_kuat:.1f}% area memiliki intensitas "
+        f"struktur tinggi akibat perpotongan sesar utama Orde-1 (jalur naik larutan hidrotermal) dengan rekahan bukaan sekunder Orde-2 "
+        f"(dilational jog) yang berfungsi sebagai ruang pengendapan urat kuarsa dan mineral sulfida."
+    )
+    doc.add_paragraph(
+        f"3. Zonasi Alterasi Hidrotermal: Indikasi ubahan hidrotermal paling dominan pada tapak ini adalah {alterasi_utama}, "
+        f"dengan sebaran anomali kuat masing-masing: Oksida Besi/Gossan ({persen_gossan:.1f}%), Alterasi Argilik ({persen_argilik:.1f}%), "
+        f"dan Silisifikasi/Kuarsa Termal ({persen_silika:.1f}%)."
+    )
+
+    if df_geologi_auto is not None and not df_geologi_auto.empty:
+        doc.add_heading("Tabel Satuan Batuan & Formasi Geologi Teridentifikasi", level=2)
+        tbl_g = doc.add_table(rows=1, cols=4)
+        tbl_g.style = "Table Grid"
+        hg = tbl_g.rows[0].cells
+        hg[0].text = "Sumber Data"
+        hg[1].text = "Satuan / Formasi Batuan"
+        hg[2].text = "Proporsi Area"
+        hg[3].text = "Peran Geologi & Mineralisasi"
+        for c in hg:
+            c.paragraphs[0].runs[0].bold = True
+        for _, rg in df_geologi_auto.iterrows():
+            rc = tbl_g.add_row().cells
+            rc[0].text = str(rg.get("Sumber Data", ""))
+            rc[1].text = str(rg.get("Satuan / Formasi Batuan", ""))
+            rc[2].text = str(rg.get("Proporsi Area", ""))
+            rc[3].text = str(rg.get("Peran Geologi & Mineralisasi", ""))
+
+    doc.add_paragraph()
+
+    # BAB III
+    doc.add_heading("III. EVALUASI TITIK FLOAT LAPANGAN & TARGET SINGKAPAN PRIMER", level=1)
+    if df_float is not None and not df_float.empty and df_outcrop is not None and not df_outcrop.empty:
+        jml_float = len(df_float)
+        jml_outcrop = len(df_outcrop)
+        jml_klaster = df_float["klaster"].nunique()
+        dist_keb = df_float["kebulatan"].value_counts().to_dict()
+        teks_keb = ", ".join([f"{k}: {v} titik" for k, v in dist_keb.items()])
+        top_oc = df_outcrop.sort_values("skor_mpi", ascending=False).iloc[0]
+        jarak_rata = float(df_outcrop["jarak_hulu_m"].mean())
+        naik_rata = float(df_outcrop["naik_elevasi_m"].mean())
+        tipe_dom = df_outcrop["tipe_endapan"].mode()[0]
+
+        md_lines.append("### 3. Sintesis Data Float & Target Singkapan Primer")
+        md_lines.append(
+            f"Dari **{jml_float} sampel float** pada **{jml_klaster} klaster** ({teks_keb}), pelacakan hulu menghasilkan **{jml_outcrop} titik singkapan primer unik** "
+            f"(jarak rata-rata **{jarak_rata:.0f} m** ke hulu, kenaikan elevasi rata-rata **{naik_rata:+.1f} m**). "
+            f"Target prioritas #1 adalah **`{top_oc['kode_target']}`** (`{top_oc['lat_target']:.6f}, {top_oc['lon_target']:.6f}`, elevasi **{top_oc['elev_target']:.1f} mdpl**, MPI **{top_oc['skor_mpi']:.3f}**) dengan potensi **{top_oc['mineral_target']}**."
+        )
+
+        doc.add_paragraph(
+            f"Berdasarkan {jml_float} titik temuan float lapangan yang terbagi dalam {jml_klaster} klaster ({teks_keb}), "
+            f"pemodelan pelacakan balik ke arah hulu (upstream tracing) yang dikalibrasi dengan tingkat kebulatan batuan, arah lereng DEM, "
+            f"dan gradien anomali satelit menghasilkan {jml_outcrop} titik target singkapan primer unik. Rata-rata jarak sumber singkapan "
+            f"dari titik temuan float adalah {jarak_rata:.0f} meter dengan kenaikan elevasi rata-rata {naik_rata:+.1f} meter."
+        )
+        doc.add_paragraph(
+            f"Tipe endapan mineral dominan pada blok ini adalah {tipe_dom}. Target singkapan prioritas pertama adalah "
+            f"{top_oc['kode_target']} pada koordinat {top_oc['lat_target']:.6f}, {top_oc['lon_target']:.6f} (elevasi {top_oc['elev_target']:.1f} mdpl, "
+            f"skor MPI {top_oc['skor_mpi']:.3f}) yang dilacak dari sampel {top_oc['sumber_float']} dengan target mineral {top_oc['mineral_target']}."
+        )
+
+        doc.add_heading("Tabel Koordinat Target Singkapan Primer (Prioritas Cek Lapangan)", level=2)
+        tbl_oc = doc.add_table(rows=1, cols=6)
+        tbl_oc.style = "Table Grid"
+        hoc = tbl_oc.rows[0].cells
+        hoc[0].text = "Kode Target"
+        hoc[1].text = "Sumber Float"
+        hoc[2].text = "Koordinat (Lat, Lon)"
+        hoc[3].text = "Elevasi & Jarak Hulu"
+        hoc[4].text = "Skor MPI"
+        hoc[5].text = "Tipe Endapan & Potensi Mineral"
+        for c in hoc:
+            c.paragraphs[0].runs[0].bold = True
+
+        for _, ro in df_outcrop.sort_values("skor_mpi", ascending=False).iterrows():
+            rc = tbl_oc.add_row().cells
+            rc[0].text = str(ro["kode_target"])
+            rc[1].text = f"{ro['sumber_float']} ({ro['kebulatan_float']})"
+            rc[2].text = f"{ro['lat_target']:.6f}, {ro['lon_target']:.6f}"
+            rc[3].text = f"{ro['elev_target']:.1f} mdpl\n(Jarak {ro['jarak_hulu_m']:.0f} m, ΔZ {ro['naik_elevasi_m']:+.1f} m)"
+            rc[4].text = f"{ro['skor_mpi']:.3f}"
+            rc[5].text = f"{ro['tipe_endapan']}\nTarget: {ro['mineral_target']}"
+
+        # Lampirkan foto sampel batuan jika ada di Excel
+        df_foto_ada = df_outcrop[df_outcrop["foto_b64"].notna()]
+        if not df_foto_ada.empty:
+            doc.add_heading("Dokumentasi Visual Sampel Float Terkait Target Singkapan", level=2)
+            for _, rft in df_foto_ada.iterrows():
+                try:
+                    b64_data = rft["foto_b64"].split(",", 1)[1]
+                    img_stream = io.BytesIO(base64.b64decode(b64_data))
+                    p_img = doc.add_paragraph()
+                    p_img.add_run(f"Sampel {rft['sumber_float']} ➡️ Target {rft['kode_target']} ({rft['mineral_target']})\n").bold = True
+                    p_img.add_run().add_picture(img_stream, width=Inches(2.2))
+                except Exception:
+                    continue
+    else:
+        md_lines.append("### 3. Target Survei Awal Otomatis (Satelit & Hidrologi)")
+        md_lines.append(
+            "Karena belum ada data *float* lapangan yang diunggah, sistem memetakan **6 titik prioritas cek singkapan (`RECON`)** pada simpul struktur/alterasi dan **4 titik jebakan sungai (`TRAP`)** untuk pencarian *float* & pendulangan."
+        )
+        doc.add_paragraph(
+            "Belum terdapat data titik float lapangan yang diunggah. Sistem secara otomatis mengidentifikasi titik prioritas cek singkapan "
+            "(RECON) pada zona anomali alterasi dan simpul sesar tertinggi, serta titik jebakan sungai (TRAP) untuk pengambilan sampel "
+            "sedimen aktif (stream sediment) dan pendulangan (panning)."
+        )
+        tbl_rc = doc.add_table(rows=1, cols=5)
+        tbl_rc.style = "Table Grid"
+        hrc = tbl_rc.rows[0].cells
+        hrc[0].text = "Kode Target"
+        hrc[1].text = "Kategori Titik"
+        hrc[2].text = "Koordinat (Lat, Lon)"
+        hrc[3].text = "Elevasi & MPI"
+        hrc[4].text = "Potensi Mineral & Rekomendasi"
+        for c in hrc:
+            c.paragraphs[0].runs[0].bold = True
+
+        df_gabung_tgt = pd.concat([df_recon, df_trap], ignore_index=True)
+        for _, rtg in df_gabung_tgt.iterrows():
+            rc = tbl_rc.add_row().cells
+            rc[0].text = str(rtg["kode_target"])
+            rc[1].text = str(rtg["jenis_titik"])
+            rc[2].text = f"{rtg['lat']:.6f}, {rtg['lon']:.6f}"
+            rc[3].text = f"{rtg['elevasi_mdpl']:.1f} mdpl (MPI {rtg['skor_mpi']:.3f})"
+            rc[4].text = f"{rtg['tipe_endapan']}: {rtg['potensi_mineral']}"
+
+    doc.add_paragraph()
+
+    # BAB IV
+    doc.add_heading("IV. KESIMPULAN AKHIR & REKOMENDASI TAHAPAN EKSPLORASI", level=1)
+    rekomendasi_list = [
+        f"Kelayakan Eksplorasi: {nama_proyek} diklasifikasikan sebagai {status_blok} dengan luasan zona prioritas tinggi sebesar {luas_prioritas_tinggi:.2f} km² yang layak ditindaklanjuti ke tahap verifikasi detail.",
+        "Pemetaan Singkapan & Chip Sampling: Lakukan navigasi GPS langsung ke koordinat target prioritas untuk mengidentifikasi jurus dan kemiringan (strike/dip) urat kuarsa, zona silisifikasi, atau gossan insitu, disertai pengambilan sampel batuan (chip/channel sampling).",
+        f"Pembuatan Parit Uji (Trenching): Pada zona target yang tertutup tanah pelapukan, lakukan penggalian parit uji tegak lurus arah struktur dengan kedalaman ±{max(2.0, rata_saprolit_m * 0.45):.1f} hingga {rata_saprolit_m:.1f} meter untuk menembus lapisan saprolit dan menyingkap batuan segar (bedrock).",
+        "Pengujian Laboratorium Geokimia: Lakukan analisis kadar emas metode Fire Assay (Au) serta unsur ikutan (Ag, Cu, Pb, Zn, As) menggunakan ICP-OES/AAS pada sampel urat dan gossan terpilih sebagai dasar penentuan titik pemboran eksplorasi (core drilling)."
+    ]
+    md_lines.append("### 4. Kesimpulan & Rekomendasi Langkah Lapangan")
+    for idx_r, teks_rek in enumerate(rekomendasi_list, start=1):
+        doc.add_paragraph(f"{idx_r}. {teks_rek}")
+        md_lines.append(f"{idx_r}. {teks_rek}")
+
+    buf_docx = io.BytesIO()
+    doc.save(buf_docx)
+    docx_bytes = buf_docx.getvalue()
+
+    return {
+        "status_blok": status_blok,
+        "warna_status": warna_status,
+        "teks_markdown": "\n\n".join(md_lines),
+        "mpi_mean": mpi_mean,
+        "mpi_p90": mpi_p90,
+        "luas_prioritas_tinggi": luas_prioritas_tinggi,
+        "alterasi_utama": alterasi_utama,
+        "rata_saprolit_m": rata_saprolit_m,
+        "docx_bytes": docx_bytes
+    }
+
 if jalankan:
     if uploaded_zip is None and mode_float == "Belum Survei (Cari Target Otomatis dari Satelit)":
         st.error("Unggah file Tapak_Proyek.zip terlebih dahulu agar sistem bisa memindai geologi & sejarah struktur di dalam wilayah konsesi.")
@@ -958,7 +1257,7 @@ if jalankan:
         st.error("Silakan unggah file Excel (.xlsx), .csv, atau .geojson titik float pada panel sebelah kiri.")
         st.stop()
 
-    with st.spinner(f"Memproses analisis resolusi tinggi (10–15 m), hidrologi Priority-Flood & multi-sensor untuk {nama_proyek}..."):
+    with st.spinner(f"Memproses analisis resolusi tinggi (10–15 m), hidrologi Priority-Flood & menyusun laporan Word untuk {nama_proyek}..."):
         koneksi_gee(PROJECT_ID_DEFAULT)
 
         df_float, gdf_float = proses_input_float(mode_float, uploaded_float)
@@ -1008,7 +1307,7 @@ if jalankan:
         s1_all = (ee.ImageCollection("COPERNICUS/S1_GRD")
                   .filterBounds(roi)
                   .filter(ee.Filter.eq("instrumentMode", "IW")))
-        s1_recent = s1_all.filterDate("2024-01-01", "2026-12-19").select(["VV", "VH"])
+        s1_recent = s1_all.filterDate("2024-01-01", "2026-12-20").select(["VV", "VH"])
         s1_past   = s1_all.filterDate("2018-01-01", "2021-12-31").select(["VV"])
 
         s1_med = ee.Image(ee.Algorithms.If(
@@ -1041,7 +1340,7 @@ if jalankan:
 
         s2_col = (ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
                   .filterBounds(roi_hydro)
-                  .filterDate("2024-01-01", "2026-12-19")
+                  .filterDate("2024-01-01", "2026-12-20")
                   .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 45))
                   .map(mask_s2_scl))
         s2_wide = ee.Image(ee.Algorithms.If(
@@ -1073,7 +1372,7 @@ if jalankan:
         l89_col = (ee.ImageCollection("LANDSAT/LC08/C02/T1_L2")
                    .merge(ee.ImageCollection("LANDSAT/LC09/C02/T1_L2"))
                    .filterBounds(roi)
-                   .filterDate("2023-01-01", "2026-12-19")
+                   .filterDate("2023-01-01", "2026-12-20")
                    .filter(ee.Filter.lt("CLOUD_COVER", 50))
                    .map(prep_l89))
         l89 = ee.Image(ee.Algorithms.If(
@@ -2301,3 +2600,53 @@ if "hasil_prospeksi" in st.session_state:
             mime="application/json",
             use_container_width=True
         )
+
+    # 5. KESIMPULAN OTOMATIS & EKSPOR DOKUMEN WORD (.DOCX)
+    st.divider()
+    st.subheader("📑 Kesimpulan Otomatis & Laporan Evaluasi Potensi Blok (Word .DOCX)")
+
+    hasil_laporan = buat_laporan_word_dan_sintesis(
+        nama_proyek=res["nama_proyek"],
+        area_km2=res["area_km2"],
+        auto_scale=res["auto_scale"],
+        dem_arr=dem_arr,
+        mpi_arr=mpi_arr,
+        lit_arr=lit_arr,
+        iron_arr=iron_arr,
+        clay_arr=clay_arr,
+        silica_arr=silica_arr,
+        struct_arr=struct_arr,
+        history_arr=history_arr,
+        soil_arr=soil_arr,
+        spi_arr=spi_arr,
+        df_geologi_auto=df_geologi_auto,
+        df_float=df_float,
+        df_outcrop=df_outcrop,
+        df_recon=df_recon,
+        df_trap=df_trap
+    )
+
+    if hasil_laporan["warna_status"] == "success":
+        st.success(f"**HASIL PENILAIAN KELAYAKAN BLOK:** {hasil_laporan['status_blok']}")
+    elif hasil_laporan["warna_status"] == "warning":
+        st.warning(f"**HASIL PENILAIAN KELAYAKAN BLOK:** {hasil_laporan['status_blok']}")
+    else:
+        st.info(f"**HASIL PENILAIAN KELAYAKAN BLOK:** {hasil_laporan['status_blok']}")
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("MPI Rata-Rata / P90", f"{hasil_laporan['mpi_mean']:.3f} / {hasil_laporan['mpi_p90']:.3f}")
+    k2.metric("Zona Anomali Tinggi (>0.65)", f"{hasil_laporan['luas_prioritas_tinggi']:.2f} km²")
+    k3.metric("Alterasi Dominan Tapak", hasil_laporan["alterasi_utama"].split("(")[0].strip())
+    k4.metric("Estimasi Tebal Saprolit", f"{hasil_laporan['rata_saprolit_m']:.1f} m")
+
+    with st.container(border=True):
+        st.markdown(hasil_laporan["teks_markdown"])
+
+    st.download_button(
+        label="📘 Download Laporan Kesimpulan & Analisis Lengkap (.DOCX / Word)",
+        data=hasil_laporan["docx_bytes"],
+        file_name=f"Laporan_Evaluasi_Prospeksi_{nama_file_aman}.docx",
+        mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        type="primary",
+        use_container_width=True
+    )
