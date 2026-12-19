@@ -291,7 +291,7 @@ if "hasil_prospeksi" in st.session_state:
 
     df_float["elev_z"] = ambil_elevasi(df_float["lon"], df_float["lat"])
 
-    # 1. PETA 2D INTERAKTIF BASEMAP SATELIT
+    # 1. PETA 2D INTERAKTIF BASEMAP SATELIT (MAPLIBRE / SCATTERMAP)
     st.subheader(f"🛰️ Peta 2D Citra Satelit & Overlay Prospeksi — {layer_pilihan}")
     img_b64 = raster_ke_base64_png(color_arr, layer_pilihan)
     koordinat_sudut = [
@@ -306,7 +306,7 @@ if "hasil_prospeksi" in st.session_state:
     for label_arah, gdf_l, warna_l in [("Proyeksi Hulu SE 135° (200m)", line_se, "yellow"), ("Proyeksi Hulu SSW 202.5° (200m)", line_ssw, "cyan")]:
         for idx, row_l in gdf_l.iterrows():
             lx, ly = row_l.geometry.xy
-            fig2d.add_trace(go.Scattermapbox(
+            fig2d.add_trace(go.Scattermap(
                 lon=list(lx), lat=list(ly),
                 mode="lines",
                 line=dict(color=warna_l, width=3),
@@ -314,7 +314,7 @@ if "hasil_prospeksi" in st.session_state:
                 showlegend=(idx == 0)
             ))
 
-    fig2d.add_trace(go.Scattermapbox(
+    fig2d.add_trace(go.Scattermap(
         lon=df_float["lon"], lat=df_float["lat"],
         mode="markers+text",
         text=df_float["id"],
@@ -326,7 +326,7 @@ if "hasil_prospeksi" in st.session_state:
         name="Sampel Float Lapangan"
     ))
 
-    mapbox_layers = [
+    map_layers = [
         {
             "below": "traces",
             "sourcetype": "raster",
@@ -337,7 +337,7 @@ if "hasil_prospeksi" in st.session_state:
         }
     ]
     if opasitas_2d > 0:
-        mapbox_layers.append({
+        map_layers.append({
             "below": "traces",
             "sourcetype": "image",
             "source": img_b64,
@@ -348,9 +348,9 @@ if "hasil_prospeksi" in st.session_state:
     fig2d.update_layout(
         height=600,
         margin=dict(l=0, r=0, b=0, t=10),
-        mapbox=dict(
+        map=dict(
             style="white-bg",
-            layers=mapbox_layers,
+            layers=map_layers,
             center=dict(lat=float(df_float["lat"].mean()), lon=float(df_float["lon"].mean())),
             zoom=13.5
         ),
