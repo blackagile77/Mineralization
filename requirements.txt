@@ -1,10 +1,12 @@
 streamlit
 earthengine-api
 geemap
-geopandas
-rasterio
-plotly
-scipy
 numpy
 pandas
+openpyxl
+geopandas
 shapely
+rasterio
+plotly
+matplotlib
+Pillow
