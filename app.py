@@ -33,24 +33,26 @@ def muat_data_float_default():
     ]
     return pd.DataFrame(data_float)
 
+# Parameter kalibrasi tetap (tidak memenuhi sidebar)
+PROJECT_ID_DEFAULT = "mineralization-518205"
+BUFFER_M = 600
+RESOLUSI_M = 30
+AZ1, AZ2, JARAK_HULU = 135.0, 202.5, 200
+W_IRON, W_CLAY, W_S1, W_KONTAK, W_PROX, W_NDMI = 0.22, 0.23, 0.15, 0.15, 0.15, 0.10
+Z_EXAG = 1.8
+
 with st.sidebar:
-    st.header("⚙️ Pengaturan & Koneksi GEE")
-    project_id = st.text_input("Google Cloud / GEE Project ID", value="mineralization-518205")
+    st.header("📂 Data Proyek & Tampilan")
     nama_proyek = st.text_input("Nama Blok / Proyek", value="Blok Dulupi (Acuan Awal)")
+    uploaded_zip = st.file_uploader("Upload Tapak_Proyek.zip (.shp)", type=["zip"])
 
-    st.subheader("📂 1. Input Tapak Proyek Baru")
-    uploaded_zip = st.file_uploader("Upload Tapak_Proyek.zip (.shp, .shx, .dbf, .prj)", type=["zip"])
-    buffer_m = st.slider("Radius Buffer jika tanpa SHP (meter)", 300, 2000, 600, step=100)
-    resolusi_m = st.slider("Resolusi Grid Raster (meter)", 15, 60, 30, step=5)
-
-    st.subheader("📍 2. Input Sampel Float Baru (Opsional)")
     mode_float = st.radio(
-        "Sumber Data Float:",
-        ["Gunakan Data Acuan (Dulupi)", "Upload File Float Baru (.csv / .geojson)", "Tanpa Titik Float (Hanya Satelit & Tapak)"]
+        "Data Sampel Float:",
+        ["Acuan Dulupi", "Upload Float Baru (.csv / .geojson)", "Tanpa Titik Float"]
     )
     uploaded_float = None
-    if mode_float == "Upload File Float Baru (.csv / .geojson)":
-        uploaded_float = st.file_uploader("Upload Titik Float (.csv atau .geojson)", type=["csv", "geojson", "json"])
+    if mode_float == "Upload Float Baru (.csv / .geojson)":
+        uploaded_float = st.file_uploader("Upload Titik Float", type=["csv", "geojson", "json"])
         template_csv = muat_data_float_default().to_csv(index=False).encode("utf-8")
         st.download_button(
             label="📄 Download Template CSV Float",
@@ -60,25 +62,12 @@ with st.sidebar:
             use_container_width=True
         )
 
-    st.subheader("🧭 3. Vektor Hulu & Pembobotan (MPI)")
-    az1 = st.number_input("Azimuth Proyeksi Hulu 1 (°)", min_value=0.0, max_value=360.0, value=135.0, step=2.5)
-    az2 = st.number_input("Azimuth Proyeksi Hulu 2 (°)", min_value=0.0, max_value=360.0, value=202.5, step=2.5)
-    jarak_hulu = st.slider("Jarak Proyeksi Hulu (meter)", 50, 500, 200, step=25)
-
-    w_iron   = st.slider("Bobot Oksida Besi / Gossan (S2)", 0.0, 0.5, 0.22, 0.01)
-    w_clay   = st.slider("Bobot Alterasi Lempung / Argilik (S2)", 0.0, 0.5, 0.23, 0.01)
-    w_s1     = st.slider("Bobot Struktur Sesar Radar (Sentinel-1)", 0.0, 0.5, 0.15, 0.01)
-    w_kontak = st.slider("Bobot Zona Kontak Litologi Lokal (S2)", 0.0, 0.5, 0.15, 0.01)
-    w_prox   = st.slider("Bobot Proyeksi Hulu Float", 0.0, 0.5, 0.15, 0.01)
-    w_ndmi   = st.slider("Bobot Paleochannel / Kelembapan (NDMI)", 0.0, 0.5, 0.10, 0.01)
-
-    st.subheader("🎛️ Tampilan Peta 2D, 3D & Penampang")
-    z_exag = st.slider("Vertical Exaggeration (Z-Scale 3D)", 1.0, 4.0, 1.8, 0.1)
+    st.divider()
     layer_pilihan = st.selectbox(
-        "Layer Permukaan 2D & 3D",
+        "Layer Peta 2D & 3D",
         ["Mineral Prospectivity Index (MPI)", "Peta Sebaran Litologi Lokal (Mafik vs Silisik)", "Indeks Gossan (Iron Oxide)", "Jebakan Aluvial (SPI)"]
     )
-    opasitas_2d = st.slider("Opasitas Overlay Layer pada Peta 2D", 0.0, 1.0, 0.55, 0.05)
+    opasitas_2d = st.slider("Opasitas Overlay Peta 2D", 0.0, 1.0, 0.55, 0.05)
     jalankan = st.button("🚀 Jalankan Analisis & Render Peta", type="primary", use_container_width=True)
 
 def koneksi_gee(proj_id):
@@ -93,9 +82,9 @@ def koneksi_gee(proj_id):
         ee.Initialize(project=proj_id.strip())
 
 def proses_input_float(mode, file_up):
-    if mode == "Tanpa Titik Float (Hanya Satelit & Tapak)":
+    if mode == "Tanpa Titik Float":
         return pd.DataFrame(), gpd.GeoDataFrame()
-    if mode == "Upload File Float Baru (.csv / .geojson)" and file_up is not None:
+    if mode == "Upload Float Baru (.csv / .geojson)" and file_up is not None:
         if file_up.name.endswith(".csv"):
             df = pd.read_csv(file_up)
             df.columns = [c.strip().lower() for c in df.columns]
@@ -167,19 +156,19 @@ def raster_ke_base64_png(arr, mode_layer):
     return f"data:image/png;base64,{b64}"
 
 if jalankan:
-    if uploaded_zip is None and mode_float == "Tanpa Titik Float (Hanya Satelit & Tapak)":
+    if uploaded_zip is None and mode_float == "Tanpa Titik Float":
         st.error("Unggah file Tapak_Proyek.zip terlebih dahulu jika menjalankan analisis tanpa titik sampel float.")
         st.stop()
-    if mode_float == "Upload File Float Baru (.csv / .geojson)" and uploaded_float is None:
+    if mode_float == "Upload Float Baru (.csv / .geojson)" and uploaded_float is None:
         st.error("Silakan unggah file .csv atau .geojson titik float baru pada panel sebelah kiri.")
         st.stop()
 
     with st.spinner(f"Menghubungkan ke GEE & memproses sebaran geologi untuk {nama_proyek}..."):
-        koneksi_gee(project_id)
+        koneksi_gee(PROJECT_ID_DEFAULT)
 
         df_float, gdf_float = proses_input_float(mode_float, uploaded_float)
-        line_1, target_1 = buat_proyeksi_hulu(gdf_float, az1, jarak_hulu)
-        line_2, target_2 = buat_proyeksi_hulu(gdf_float, az2, jarak_hulu)
+        line_1, target_1 = buat_proyeksi_hulu(gdf_float, AZ1, JARAK_HULU)
+        line_2, target_2 = buat_proyeksi_hulu(gdf_float, AZ2, JARAK_HULU)
 
         tmp_dir = tempfile.mkdtemp()
         if uploaded_zip is not None:
@@ -194,11 +183,11 @@ if jalankan:
             roi = geemap.gdf_to_ee(gdf_roi).geometry().bounds()
             info_roi = f"✅ **{nama_proyek}** — Menggunakan batas poligon dari `{uploaded_zip.name}`"
         else:
-            roi = geemap.gdf_to_ee(gdf_float).geometry().bounds().buffer(buffer_m)
-            info_roi = f"ℹ️ **{nama_proyek}** — Menggunakan area fokus klaster sampel (buffer {buffer_m} m)."
+            roi = geemap.gdf_to_ee(gdf_float).geometry().bounds().buffer(BUFFER_M)
+            info_roi = f"ℹ️ **{nama_proyek}** — Menggunakan area fokus klaster sampel (buffer {BUFFER_M} m)."
 
         area_km2 = roi.area(10).divide(1e6).getInfo()
-        auto_scale = max(resolusi_m, int(np.ceil(np.sqrt((area_km2 * 1e6) / 350000))))
+        auto_scale = max(RESOLUSI_M, int(np.ceil(np.sqrt((area_km2 * 1e6) / 350000))))
 
         dem = ee.ImageCollection("COPERNICUS/DEM/GLO30").filterBounds(roi).select("DEM").mosaic().clip(roi).unmask(0)
         slope = ee.Terrain.slope(dem)
@@ -234,7 +223,6 @@ if jalankan:
         clay_index = s2.select("B11").divide(s2.select("B12").max(0.001)).rename("Clay_Argillic")
         ndmi = s2.normalizedDifference(["B8", "B11"]).rename("NDMI")
 
-        # Indeks adaptif satuan batuan lokal (Mafik/Intrusif vs Silisik/Vulkanik-Sedimen)
         indeks_mafik = s2.select("B11").divide(s2.select("B8").max(0.001)).rename("Mafik_Intrusif")
         indeks_silisik = s2.select("B12").divide(s2.select("B8A").max(0.001)).rename("Silisik_Vulkanik")
 
@@ -255,7 +243,6 @@ if jalankan:
         mafik_n   = norm_ee(indeks_mafik, roi)
         silisik_n = norm_ee(indeks_silisik, roi)
 
-        # Klasifikasi sebaran litologi yang menyesuaikan tapak proyek
         peta_litologi = mafik_n.lt(silisik_n).add(1).rename("Litologi").clip(roi)
         zona_kontak = peta_litologi.convolve(ee.Kernel.laplacian8()).abs().gt(0).focal_max(radius=45, units="meters")
         kontak_n = zona_kontak.unmask(0).toFloat()
@@ -264,18 +251,18 @@ if jalankan:
             ee_targets = geemap.gdf_to_ee(pd.concat([target_1, target_2]))
             dist_target = ee_targets.distance(500).unmask(500)
             prox_n = ee.Image(500).subtract(dist_target).divide(500).clamp(0, 1)
-            eff_w_prox = w_prox
+            eff_w_prox = W_PROX
         else:
             prox_n = ee.Image.constant(0)
             eff_w_prox = 0.0
 
-        total_w = max(w_iron + w_clay + w_s1 + w_kontak + eff_w_prox + w_ndmi, 0.001)
-        mpi = (iron_n.multiply(w_iron)
-               .add(clay_n.multiply(w_clay))
-               .add(s1_n.multiply(w_s1))
-               .add(kontak_n.multiply(w_kontak))
+        total_w = max(W_IRON + W_CLAY + W_S1 + W_KONTAK + eff_w_prox + W_NDMI, 0.001)
+        mpi = (iron_n.multiply(W_IRON)
+               .add(clay_n.multiply(W_CLAY))
+               .add(s1_n.multiply(W_S1))
+               .add(kontak_n.multiply(W_KONTAK))
                .add(prox_n.multiply(eff_w_prox))
-               .add(ndmi_n.multiply(w_ndmi))).divide(total_w).rename("MPI").clip(roi)
+               .add(ndmi_n.multiply(W_NDMI))).divide(total_w).rename("MPI").clip(roi)
 
         stack = ee.Image.cat([
             dem.toFloat().rename("DEM"),
@@ -320,9 +307,9 @@ if jalankan:
             "gdf_float": gdf_float,
             "line_1": line_1,
             "line_2": line_2,
-            "az1": az1,
-            "az2": az2,
-            "jarak_hulu": jarak_hulu,
+            "az1": AZ1,
+            "az2": AZ2,
+            "jarak_hulu": JARAK_HULU,
             "tif_bytes": tif_bytes
         }
 
@@ -348,7 +335,6 @@ if "hasil_prospeksi" in st.session_state:
     ys = np.arange(rows) * transform.e + transform.f
     X, Y = np.meshgrid(xs, ys)
 
-    # Hitung persentase sebaran litologi otomatis di tapak proyek
     persen_mafik = float(np.mean(lit_arr == 1) * 100.0)
     persen_silisik = float(np.mean(lit_arr == 2) * 100.0)
 
@@ -378,7 +364,6 @@ if "hasil_prospeksi" in st.session_state:
         center_lat = float((bounds.top + bounds.bottom) / 2.0)
         center_lon = float((bounds.left + bounds.right) / 2.0)
 
-    # Ringkasan Proporsi Geologi & Zona Target di Tapak Baru
     m1, m2, m3 = st.columns(3)
     m1.metric("Sebaran Batuan Mafik / Intrusif", f"{persen_mafik:.1f} %")
     m2.metric("Sebaran Batuan Silisik / Vulkanik", f"{persen_silisik:.1f} %")
@@ -509,7 +494,7 @@ if "hasil_prospeksi" in st.session_state:
             yaxis_title="Latitude",
             zaxis_title="Elevasi (mdpl)",
             aspectmode="manual",
-            aspectratio=dict(x=1, y=1, z=0.25 * z_exag)
+            aspectratio=dict(x=1, y=1, z=0.25 * Z_EXAG)
         )
     )
     st.plotly_chart(fig3d, use_container_width=True)
