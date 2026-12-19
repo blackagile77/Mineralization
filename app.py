@@ -159,7 +159,6 @@ def ekstrak_excel_dengan_gambar(file_bytes):
     return df
 
 def klasterisasi_spasial_otomatis(df, jarak_pisah_deg=0.0045):
-    """Mengelompokkan titik koordinat secara otomatis jika kolom 'klaster' kosong di file upload."""
     labels = []
     centers = []
     for _, r in df.iterrows():
@@ -203,7 +202,6 @@ def proses_input_float(mode, file_up):
 
         df["id"] = df["id"].fillna(pd.Series([f"FLT-{i+1}" for i in range(len(df))])) if "id" in df.columns else [f"FLT-{i+1}" for i in range(len(df))]
 
-        # Jika kolom klaster tidak ada atau kosong semua, kelompokkan otomatis berdasarkan jarak koordinat di lokasi baru
         if "klaster" not in df.columns or df["klaster"].dropna().empty:
             df["klaster"] = klasterisasi_spasial_otomatis(df)
         else:
@@ -530,7 +528,7 @@ def raster_ke_base64_png(arr, mode_layer):
     elif mode_layer == "Struktur Tanah & Saprolit Lempung (SoilGrids)":
         vmin, vmax = float(np.min(arr_clean)), float(np.max(arr_clean))
         norm = (arr_clean - vmin) / max(vmax - vmin, 1e-6)
-        cmap = matplotlib.colormaps["copper"]
+        cmap = matplotlib.colormaps["YlOrBr"]
     elif mode_layer == "Perubahan Bentuk Bumi & Dinamika Sesar (SAR + TPI)":
         vmin, vmax = float(np.min(arr_clean)), float(np.max(arr_clean))
         norm = (arr_clean - vmin) / max(vmax - vmin, 1e-6)
@@ -848,7 +846,7 @@ if "hasil_prospeksi" in st.session_state:
     elif layer_pilihan == "Peta Sebaran Litologi Lokal (Mafik vs Silisik)":
         color_arr, cscale, clabel = lit_arr, [[0, "#2ecc71"], [1, "#e67e22"]], f"1: Mafik ({persen_mafik:.0f}%) | 2: Silisik ({persen_silisik:.0f}%)"
     elif layer_pilihan == "Struktur Tanah & Saprolit Lempung (SoilGrids)":
-        color_arr, cscale, clabel = soil_arr, "copper", "Indeks Saprolit / Lempung Tanah"
+        color_arr, cscale, clabel = soil_arr, "YlOrBr", "Indeks Saprolit / Lempung Tanah"
     elif layer_pilihan == "Perubahan Bentuk Bumi & Dinamika Sesar (SAR + TPI)":
         color_arr, cscale, clabel = deform_arr, "Magma", "Anomali Perubahan Bentuk Bumi & Sesar"
     elif layer_pilihan == "Indeks Kuarsa / Silika Termal (TIRS + SWIR)":
@@ -884,10 +882,9 @@ if "hasil_prospeksi" in st.session_state:
     m3.metric("Luas Zona Prioritas (MPI > 0.60)", f"{float(np.mean(mpi_arr > 0.60) * res['area_km2']):.2f} km²")
     m4.metric("Tipe Mineralisasi Dominan", mineral_dominan)
 
-    # KONTROL PENAMPANG MELINTANG DINAMIS (Ditaruh lebih awal agar garis sayatan langsung terlihat di Peta 2D)
+    # KONTROL PENAMPANG MELINTANG DINAMIS
     st.subheader("📐 Penampang Melintang (Cross-Section): Topografi, Lapisan Saprolit & Zona Target")
 
-    # Susun daftar titik fokus klaster / target secara dinamis sesuai lokasi yang di-upload
     opsi_fokus = {}
     if has_float:
         for kl in df_float["klaster"].dropna().unique().tolist():
@@ -963,7 +960,7 @@ if "hasil_prospeksi" in st.session_state:
     )
     st.plotly_chart(fig_cs, use_container_width=True)
 
-    # 1. PETA 2D INTERAKTIF BASEMAP SATELIT (MENAMPILKAN GARIS SAYATAN AKTIF)
+    # 1. PETA 2D INTERAKTIF BASEMAP SATELIT
     st.subheader(f"🛰️ Peta 2D Citra Satelit & Analisis Geologi — {layer_pilihan}")
     img_b64 = raster_ke_base64_png(color_arr, layer_pilihan)
     koordinat_sudut = [
@@ -975,7 +972,6 @@ if "hasil_prospeksi" in st.session_state:
 
     fig2d = go.Figure()
 
-    # Garis penanda sayatan cross-section di peta 2D
     fig2d.add_trace(go.Scattermap(
         lon=sayatan_lons, lat=sayatan_lats,
         mode="lines",
@@ -1201,7 +1197,7 @@ if "hasil_prospeksi" in st.session_state:
         {
             "Fase Evolusi Geologi": "3. Bukaan Urat & Reaktivasi (Rekahan Orde-2)",
             "Indikator Satelit & Morfometri": f"Simpul perpotongan sesar sekunder ({persen_simpul_sesar:.1f}% area) + anomali silika/gossan",
-            "Implikasi Eksplorasi Emas": "Zona dilatasi (dilational jog) tempat pengendapan urat kuarsa & sulfida ber kadar tinggi (prioritas trenching/bor)."
+            "Implikasi Eksplorasi Emas": "Zona dilatasi (dilational jog) tempat pengendapan urat kuarsa & sulfida berkadar tinggi (prioritas trenching/bor)."
         },
         {
             "Fase Evolusi Geologi": "4. Pasca-Mineralisasi (Batuan Penutup Muda & Aluvial)",
