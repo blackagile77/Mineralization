@@ -882,7 +882,7 @@ if "hasil_prospeksi" in st.session_state:
     m3.metric("Luas Zona Prioritas (MPI > 0.60)", f"{float(np.mean(mpi_arr > 0.60) * res['area_km2']):.2f} km²")
     m4.metric("Tipe Mineralisasi Dominan", mineral_dominan)
 
-    # KONTROL PENAMPANG MELINTANG DINAMIS + PLOT TITIK FLOAT TERPROYEKSI
+    # KONTROL PENAMPANG MELINTANG DINAMIS + PLOT TITIK FLOAT + FITUR ZOOM INTERAKTIF
     st.subheader("📐 Penampang Melintang (Cross-Section): Topografi, Lapisan Saprolit & Zona Target")
 
     opsi_fokus = {}
@@ -910,17 +910,21 @@ if "hasil_prospeksi" in st.session_state:
     opsi_fokus["Geser Garis Sayatan Bebas (Manual Slider)"] = (center_lat, center_lon)
     meta_fokus["Geser Garis Sayatan Bebas (Manual Slider)"] = {"tipe": "semua", "nilai": None}
 
-    col_cs1, col_cs2 = st.columns([2, 1])
+    col_cs1, col_cs2, col_cs3 = st.columns([1.8, 1.2, 1.2])
     with col_cs1:
         pilihan_sayatan = st.selectbox(
-            "Pilih Klaster / Titik Target untuk Disayat (Otomatis Menyesuaikan Lokasi Upload):",
+            "Pilih Klaster / Titik Target untuk Disayat:",
             list(opsi_fokus.keys())
         )
     with col_cs2:
         arah_sayatan = st.radio(
             "Arah Garis Sayatan:",
-            ["Barat ↔ Timur (Potong Latitude)", "Selatan ↔ Utara (Potong Longitude)"],
-            horizontal=True
+            ["Barat ↔ Timur (Potong Latitude)", "Selatan ↔ Utara (Potong Longitude)"]
+        )
+    with col_cs3:
+        mode_zoom_cs = st.radio(
+            "🔍 Fokus Zoom Penampang:",
+            ["Zoom Detail ke Titik Terpilih", "Seluruh Panjang Tapak (Full)"]
         )
 
     lat_fokus, lon_fokus = opsi_fokus[pilihan_sayatan]
@@ -949,6 +953,8 @@ if "hasil_prospeksi" in st.session_state:
         sayatan_lats = [lat_fokus, lat_fokus]
         kolom_koordinat_profil = "lon"
         kolom_koordinat_outcrop = "lon_target"
+        pusat_x_zoom = lon_fokus
+        batas_kiri_full, batas_kanan_full = float(xs.min()), float(xs.max())
     else:
         col_idx = int(np.clip((lon_fokus - transform.c) / transform.a, 0, cols - 1))
         profil_sumbu = ys
@@ -960,11 +966,12 @@ if "hasil_prospeksi" in st.session_state:
         sayatan_lats = [float(bounds.bottom), float(bounds.top)]
         kolom_koordinat_profil = "lat"
         kolom_koordinat_outcrop = "lat_target"
+        pusat_x_zoom = lat_fokus
+        batas_kiri_full, batas_kanan_full = float(ys.min()), float(ys.max())
 
     batas_saprolit = profil_elev - (4.0 + profil_soil * 12.0)
     estimasi_zona_bawah = profil_elev - (18.0 + (1.0 - profil_mpi) * 35.0)
 
-    # Fungsi bantu memproyeksikan elevasi titik tepat di atas garis permukaan profil
     def proyeksi_ke_garis_profil(vals_x):
         if profil_sumbu[0] <= profil_sumbu[-1]:
             return np.interp(vals_x, profil_sumbu, profil_elev)
@@ -976,7 +983,7 @@ if "hasil_prospeksi" in st.session_state:
     fig_cs.add_trace(go.Scatter(x=profil_sumbu, y=batas_saprolit, name="Estimasi Dasar Lapisan Tanah / Saprolit (SoilGrids)", line=dict(color="#d35400", width=2, dash="dash")))
     fig_cs.add_trace(go.Scatter(x=profil_sumbu, y=estimasi_zona_bawah, name="Estimasi Zona Target Bedrock Termineralisasi", line=dict(color="#e74c3c", width=2, dash="dot")))
 
-    # Tambahkan titik float & target singkapan yang terpilih ke grafik penampang
+    kumpulan_x_aktif = []
     if has_float:
         if info_pilihan["tipe"] == "klaster":
             df_flt_plot = df_float[df_float["klaster"] == info_pilihan["nilai"]].copy()
@@ -991,6 +998,7 @@ if "hasil_prospeksi" in st.session_state:
         if not df_flt_plot.empty:
             x_flt = df_flt_plot[kolom_koordinat_profil].values
             y_flt = proyeksi_ke_garis_profil(x_flt)
+            kumpulan_x_aktif.extend(x_flt.tolist())
             fig_cs.add_trace(go.Scatter(
                 x=x_flt,
                 y=y_flt,
@@ -1013,6 +1021,7 @@ if "hasil_prospeksi" in st.session_state:
         if not df_out_plot.empty:
             x_out = df_out_plot[kolom_koordinat_outcrop].values
             y_out = proyeksi_ke_garis_profil(x_out)
+            kumpulan_x_aktif.extend(x_out.tolist())
             fig_cs.add_trace(go.Scatter(
                 x=x_out,
                 y=y_out,
@@ -1040,6 +1049,7 @@ if "hasil_prospeksi" in st.session_state:
         if not df_tgt_plot.empty:
             x_tgt = df_tgt_plot[kolom_koordinat_profil].values
             y_tgt = proyeksi_ke_garis_profil(x_tgt)
+            kumpulan_x_aktif.extend(x_tgt.tolist())
             fig_cs.add_trace(go.Scatter(
                 x=x_tgt,
                 y=y_tgt,
@@ -1058,13 +1068,43 @@ if "hasil_prospeksi" in st.session_state:
                 name="🎯 Proyeksi Titik Target Terpilih"
             ))
 
+    # Hitung rentang zoom otomatis di sekitar titik/klaster terpilih
+    if mode_zoom_cs == "Zoom Detail ke Titik Terpilih":
+        if kumpulan_x_aktif:
+            x_min_pt, x_max_pt = float(np.min(kumpulan_x_aktif)), float(np.max(kumpulan_x_aktif))
+            span_pt = max(x_max_pt - x_min_pt, 0.0025)
+            pad_x = span_pt * 1.2
+            x_range_zoom = [max(batas_kiri_full, x_min_pt - pad_x), min(batas_kanan_full, x_max_pt + pad_x)]
+        else:
+            x_range_zoom = [max(batas_kiri_full, pusat_x_zoom - 0.004), min(batas_kanan_full, pusat_x_zoom + 0.004)]
+
+        mask_zoom = (profil_sumbu >= x_range_zoom[0]) & (profil_sumbu <= x_range_zoom[1])
+        if np.any(mask_zoom):
+            y_min_z = float(np.min(estimasi_zona_bawah[mask_zoom])) - 15.0
+            y_max_z = float(np.max(profil_elev[mask_zoom])) + 20.0
+            y_range_zoom = [max(0.0, y_min_z), y_max_z]
+        else:
+            y_range_zoom = None
+    else:
+        x_range_zoom = [batas_kiri_full, batas_kanan_full]
+        y_range_zoom = None
+
     fig_cs.update_layout(
-        height=380,
-        xaxis_title=label_sumbu_x,
-        yaxis_title="Elevasi (mdpl)",
+        height=420,
+        xaxis=dict(
+            title=label_sumbu_x,
+            range=x_range_zoom,
+            rangeslider=dict(visible=True, thickness=0.06)
+        ),
+        yaxis=dict(
+            title="Elevasi (mdpl)",
+            range=y_range_zoom
+        ),
+        dragmode="zoom",
         hovermode="closest"
     )
-    st.plotly_chart(fig_cs, use_container_width=True)
+    st.plotly_chart(fig_cs, use_container_width=True, config={"scrollZoom": True, "displayModeBar": True})
+    st.caption("💡 **Kontrol Zoom Penampang:** Putar **scroll roda mouse** di atas grafik untuk zoom-in/out di titik kursor, **seret kotak** untuk memperbesar area tertentu, geser **slider bawah** untuk menyusuri jalur, atau **klik 2x** untuk reset.")
 
     # 1. PETA 2D INTERAKTIF BASEMAP SATELIT
     st.subheader(f"🛰️ Peta 2D Citra Satelit & Analisis Geologi — {layer_pilihan}")
@@ -1201,7 +1241,7 @@ if "hasil_prospeksi" in st.session_state:
             style="white-bg",
             layers=map_layers,
             center=dict(lat=lat_fokus, lon=lon_fokus),
-            zoom=13.5
+            zoom=14.2 if mode_zoom_cs == "Zoom Detail ke Titik Terpilih" else 13.0
         ),
         legend=dict(bgcolor="rgba(0,0,0,0.7)", font=dict(color="white"), x=0.01, y=0.99)
     )
