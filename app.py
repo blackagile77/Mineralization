@@ -137,10 +137,14 @@ def baca_sungai_upload(file_sungai):
                 f.write(file_sungai.read())
             with zipfile.ZipFile(zp, "r") as z:
                 z.extractall(tmp_s)
-            shps = [f for f in os.listdir(tmp_s) if f.endswith(".shp")]
+            shps = [
+                os.path.join(root, f)
+                for root, _, files in os.walk(tmp_s)
+                for f in files if f.lower().endswith(".shp") and not f.startswith("._")
+            ]
             if not shps:
                 return [], []
-            gdf_s = gpd.read_file(os.path.join(tmp_s, shps[0])).to_crs("EPSG:4326")
+            gdf_s = gpd.read_file(shps[0]).to_crs("EPSG:4326")
         else:
             gdf_s = gpd.read_file(file_sungai).to_crs("EPSG:4326")
 
@@ -299,7 +303,6 @@ def ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, resolusi_m):
         dem_pad[2:, :-2] + dem_pad[2:, 1:-1] + dem_pad[2:, 2:]
     ) / 10.0
 
-    # Pahat dasar sungai (thalweg) di sepanjang koridor sungai yang terdeteksi optik & lembah
     dem_carved = dem_smooth - (water_clean * 14.0)
     dem_filled = priority_flood_fill(dem_carved)
 
@@ -969,10 +972,19 @@ if jalankan:
                 f.write(uploaded_zip.read())
             with zipfile.ZipFile(zip_path, "r") as z:
                 z.extractall(tmp_dir)
-            shp_list = [f for f in os.listdir(tmp_dir) if f.endswith(".shp")]
-            gdf_roi = gpd.read_file(os.path.join(tmp_dir, shp_list[0])).to_crs("EPSG:4326")
-            gdf_roi["geometry"] = gdf_roi.geometry.simplify(0.0001)
-            roi = geemap.gdf_to_ee(gdf_roi).geometry().bounds()
+            shp_list = [
+                os.path.join(root, f)
+                for root, _, files in os.walk(tmp_dir)
+                for f in files if f.lower().endswith(".shp") and not f.startswith("._")
+            ]
+            if not shp_list:
+                st.error("File .shp tidak ditemukan di dalam arsip .zip yang diunggah.")
+                st.stop()
+            gdf_roi = gpd.read_file(shp_list[0]).to_crs("EPSG:4326")
+            gdf_roi = gdf_roi[gdf_roi.geometry.notnull() & ~gdf_roi.geometry.is_empty].copy()
+            gdf_roi["geometry"] = gpd.GeoSeries.from_wkb(gdf_roi.geometry.to_wkb(output_dimension=2), crs="EPSG:4326").simplify(0.0001)
+            minx, miny, maxx, maxy = gdf_roi.total_bounds
+            roi = ee.Geometry.Rectangle([float(minx), float(miny), float(maxx), float(maxy)])
             info_roi = f"✅ **{nama_proyek}** — Menggunakan batas poligon dari `{uploaded_zip.name}`"
         else:
             roi = geemap.gdf_to_ee(gdf_float).geometry().bounds().buffer(BUFFER_M)
@@ -981,7 +993,6 @@ if jalankan:
         area_km2 = roi.area(10).divide(1e6).getInfo()
         auto_scale = 10 if area_km2 <= 45.0 else min(15, max(RESOLUSI_M, int(np.ceil(np.sqrt((area_km2 * 1e6) / 650000)))))
 
-        # Perluas area penarikan DEM & spektral 1.2 km agar sungai dari hulu di luar tapak mengalir masuk
         roi_hydro = roi.buffer(1200)
 
         dem = ee.ImageCollection("COPERNICUS/DEM/GLO30").filterBounds(roi_hydro).select("DEM").mosaic().clip(roi_hydro).unmask(0)
@@ -992,7 +1003,7 @@ if jalankan:
 
         valley_concavity = dem.focal_mean(radius=180, units="meters").subtract(dem).max(0)
         slope_inv = ee.Image(1.0).divide(slope.add(1.0))
-        spi = valley_concavity.multiply(slope_inv).log1p().rename("SPI")
+        spi = valley_concavity.multiply(slope_inv).add(1.0).log().rename("SPI")
 
         s1_all = (ee.ImageCollection("COPERNICUS/S1_GRD")
                   .filterBounds(roi)
@@ -1040,7 +1051,6 @@ if jalankan:
         )).clip(roi_hydro).unmask(0.1)
         s2 = s2_wide.clip(roi)
 
-        # Sinyal koridor lembah & air keruh/gosong pasir pada area luas (roi_hydro)
         mndwi_w = s2_wide.normalizedDifference(["B3", "B11"])
         ndvi_w  = s2_wide.normalizedDifference(["B8", "B4"])
         jrc_w   = ee.Image("JRC/GSW1_4/GlobalSurfaceWater").select("occurrence").clip(roi_hydro).unmask(0)
@@ -1143,7 +1153,6 @@ if jalankan:
             url = stack.getDownloadURL({"scale": max(15, auto_scale), "region": roi, "format": "GEO_TIFF"})
             urllib.request.urlretrieve(url, tif_path)
 
-        # Unduh DEM + Water_Wide ber-buffer hulu khusus untuk routing sungai yang utuh
         hydro_stack = ee.Image.cat([dem.toFloat().rename("DEM_W"), water_wide.toFloat().rename("WAT_W")]).unmask(0)
         hydro_tif = os.path.join(tmp_dir, "Hydro_Buffer.tif")
         geemap.ee_export_image(hydro_stack, filename=hydro_tif, scale=max(15, auto_scale), region=roi_hydro, file_per_band=False)
