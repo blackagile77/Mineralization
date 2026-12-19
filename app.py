@@ -15,7 +15,7 @@ st.caption("Blok Dulupi (Formasi Diorit Boliohuto & Batuan Gunungapi Pinogu) | K
 
 with st.sidebar:
     st.header("⚙️ Pengaturan & Koneksi GEE")
-    project_id = st.text_input("Google Cloud / GEE Project ID", value="intense-reactor-292305")
+    project_id = st.text_input("Google Cloud / GEE Project ID", value="mineralization-518205")
     
     st.subheader("📂 Batas Area Fokus (Opsional)")
     uploaded_zip = st.file_uploader("Upload Tapak_Proyek.zip (.shp, .shx, .dbf, .prj)", type=["zip"])
