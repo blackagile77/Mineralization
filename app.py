@@ -7,10 +7,13 @@ import geopandas as gpd
 from shapely.geometry import Point, LineString
 import rasterio
 import plotly.graph_objects as go
-import os, zipfile, tempfile, urllib.request, json
+import matplotlib.cm as cm
+from matplotlib.colors import ListedColormap
+from PIL import Image
+import os, zipfile, tempfile, urllib.request, json, io, base64
 
 st.set_page_config(page_title="3D Prospeksi Emas - Koperasi Buhuta Mining Gold", layout="wide")
-st.title("⛏️ Pemodelan Prospeksi Emas 3D Multi-Satelit (GEE + DEM + Kalibrasi Float)")
+st.title("⛏️ Pemodelan Prospeksi Emas 2D & 3D Multi-Satelit (GEE + DEM + Kalibrasi Float)")
 st.caption("Blok Dulupi (Formasi Diorit Boliohuto & Batuan Gunungapi Pinogu) | Koperasi Buhuta Mining Gold")
 
 with st.sidebar:
@@ -30,13 +33,14 @@ with st.sidebar:
     w_prox   = st.slider("Bobot Proyeksi Hulu Float (200m)", 0.0, 0.5, 0.15, 0.01)
     w_ndmi   = st.slider("Bobot Paleochannel / Kelembapan (NDMI)", 0.0, 0.5, 0.10, 0.01)
 
-    st.subheader("🎛️ Tampilan 3D & Penampang")
+    st.subheader("🎛️ Tampilan Peta 2D, 3D & Penampang")
     z_exag = st.slider("Vertical Exaggeration (Z-Scale 3D)", 1.0, 4.0, 1.8, 0.1)
     layer_pilihan = st.selectbox(
-        "Layer Permukaan 3D",
+        "Layer Permukaan 2D & 3D",
         ["Mineral Prospectivity Index (MPI)", "Peta Sebaran Litologi (Diorit vs Pinogu)", "Indeks Gossan (Iron Oxide)", "Jebakan Aluvial (SPI)"]
     )
-    jalankan = st.button("🚀 Jalankan Analisis & Render 3D", type="primary", use_container_width=True)
+    opasitas_2d = st.slider("Opasitas Overlay Layer pada Peta 2D", 0.0, 1.0, 0.55, 0.05)
+    jalankan = st.button("🚀 Jalankan Analisis & Render Peta", type="primary", use_container_width=True)
 
 def koneksi_gee(proj_id):
     if "gee_service_account" in st.secrets:
@@ -78,6 +82,31 @@ def buat_proyeksi_hulu(gdf, azimuth_deg, jarak_m=200):
     gdf_lines = gpd.GeoDataFrame(gdf_utm[["id", "klaster"]], geometry=lines, crs="EPSG:32651").to_crs("EPSG:4326")
     gdf_targets = gpd.GeoDataFrame(gdf_utm[["id", "klaster"]], geometry=targets, crs="EPSG:32651").to_crs("EPSG:4326")
     return gdf_lines, gdf_targets
+
+def raster_ke_base64_png(arr, mode_layer):
+    arr_clean = np.nan_to_num(arr, nan=0.0)
+    if mode_layer == "Peta Sebaran Litologi (Diorit vs Pinogu)":
+        norm = np.clip((arr_clean - 1.0), 0.0, 1.0)
+        cmap = ListedColormap(["#2ecc71", "#e67e22"])
+    elif mode_layer == "Indeks Gossan (Iron Oxide)":
+        vmin, vmax = float(np.min(arr_clean)), float(np.max(arr_clean))
+        norm = (arr_clean - vmin) / max(vmax - vmin, 1e-6)
+        cmap = cm.get_cmap("YlOrRd")
+    elif mode_layer == "Jebakan Aluvial (SPI)":
+        vmin, vmax = float(np.min(arr_clean)), float(np.max(arr_clean))
+        norm = (arr_clean - vmin) / max(vmax - vmin, 1e-6)
+        cmap = cm.get_cmap("Blues")
+    else:
+        vmin, vmax = float(np.min(arr_clean)), float(np.max(arr_clean))
+        norm = (arr_clean - vmin) / max(vmax - vmin, 1e-6)
+        cmap = cm.get_cmap("turbo")
+
+    rgba = (cmap(norm) * 255).astype(np.uint8)
+    img = Image.fromarray(rgba, mode="RGBA")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+    return f"data:image/png;base64,{b64}"
 
 if jalankan:
     with st.spinner("Menghubungkan ke Google Earth Engine & memproses multi-satelit..."):
@@ -198,6 +227,7 @@ if jalankan:
             iron_arr  = src.read(4)
             spi_arr   = src.read(5)
             transform = src.transform
+            bounds    = src.bounds
 
         with open(tif_path, "rb") as f_tif:
             tif_bytes = f_tif.read()
@@ -212,6 +242,7 @@ if jalankan:
             "iron_arr": iron_arr,
             "spi_arr": spi_arr,
             "transform": transform,
+            "bounds": bounds,
             "df_float": df_float,
             "gdf_float": gdf_float,
             "line_se": line_se,
@@ -230,6 +261,7 @@ if "hasil_prospeksi" in st.session_state:
     iron_arr  = res["iron_arr"]
     spi_arr   = res["spi_arr"]
     transform = res["transform"]
+    bounds    = res["bounds"]
     df_float  = res["df_float"].copy()
     gdf_float = res["gdf_float"]
     line_se   = res["line_se"]
@@ -259,6 +291,74 @@ if "hasil_prospeksi" in st.session_state:
 
     df_float["elev_z"] = ambil_elevasi(df_float["lon"], df_float["lat"])
 
+    # 1. PETA 2D INTERAKTIF BASEMAP SATELIT
+    st.subheader(f"🛰️ Peta 2D Citra Satelit & Overlay Prospeksi — {layer_pilihan}")
+    img_b64 = raster_ke_base64_png(color_arr, layer_pilihan)
+    koordinat_sudut = [
+        [bounds.left, bounds.top],
+        [bounds.right, bounds.top],
+        [bounds.right, bounds.bottom],
+        [bounds.left, bounds.bottom]
+    ]
+
+    fig2d = go.Figure()
+
+    for label_arah, gdf_l, warna_l in [("Proyeksi Hulu SE 135° (200m)", line_se, "yellow"), ("Proyeksi Hulu SSW 202.5° (200m)", line_ssw, "cyan")]:
+        for idx, row_l in gdf_l.iterrows():
+            lx, ly = row_l.geometry.xy
+            fig2d.add_trace(go.Scattermapbox(
+                lon=list(lx), lat=list(ly),
+                mode="lines",
+                line=dict(color=warna_l, width=3),
+                name=label_arah,
+                showlegend=(idx == 0)
+            ))
+
+    fig2d.add_trace(go.Scattermapbox(
+        lon=df_float["lon"], lat=df_float["lat"],
+        mode="markers+text",
+        text=df_float["id"],
+        textposition="top center",
+        textfont=dict(color="white", size=11),
+        marker=dict(size=10, color="red"),
+        customdata=np.stack((df_float["klaster"], df_float["litologi"], df_float["elev_z"].round(1)), axis=-1),
+        hovertemplate="<b>%{text}</b><br>%{customdata[0]}<br>Litologi: %{customdata[1]}<br>Elevasi: %{customdata[2]} mdpl<extra></extra>",
+        name="Sampel Float Lapangan"
+    ))
+
+    mapbox_layers = [
+        {
+            "below": "traces",
+            "sourcetype": "raster",
+            "sourceattribution": "Esri World Imagery",
+            "source": [
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+            ]
+        }
+    ]
+    if opasitas_2d > 0:
+        mapbox_layers.append({
+            "below": "traces",
+            "sourcetype": "image",
+            "source": img_b64,
+            "coordinates": koordinat_sudut,
+            "opacity": float(opasitas_2d)
+        })
+
+    fig2d.update_layout(
+        height=600,
+        margin=dict(l=0, r=0, b=0, t=10),
+        mapbox=dict(
+            style="white-bg",
+            layers=mapbox_layers,
+            center=dict(lat=float(df_float["lat"].mean()), lon=float(df_float["lon"].mean())),
+            zoom=13.5
+        ),
+        legend=dict(bgcolor="rgba(0,0,0,0.65)", font=dict(color="white"), x=0.01, y=0.99)
+    )
+    st.plotly_chart(fig2d, use_container_width=True)
+
+    # 2. MODEL MEDAN 3D INTERAKTIF
     st.subheader(f"🌐 Model Medan 3D Interaktif — {layer_pilihan}")
     fig3d = go.Figure()
 
@@ -306,6 +406,7 @@ if "hasil_prospeksi" in st.session_state:
     )
     st.plotly_chart(fig3d, use_container_width=True)
 
+    # 3. PENAMPANG MELINTANG
     st.subheader("📐 Penampang Melintang (Cross-Section) & Estimasi Kedalaman Target")
     klaster_pilih = st.radio(
         "Pilih Penampang Klaster:",
@@ -332,6 +433,7 @@ if "hasil_prospeksi" in st.session_state:
     )
     st.plotly_chart(fig_cs, use_container_width=True)
 
+    # 4. TABEL & EKSPOR DATA
     col1, col2 = st.columns([2, 1])
     with col1:
         st.subheader("📋 Tabel Kalibrasi Sampel Float Lapangan")
