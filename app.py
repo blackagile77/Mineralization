@@ -12,9 +12,9 @@ from matplotlib.colors import ListedColormap
 from PIL import Image
 import os, zipfile, tempfile, urllib.request, json, io, base64
 
-st.set_page_config(page_title="3D Prospeksi Emas Multi-Lokasi", layout="wide")
-st.title("⛏️ Pemodelan Prospeksi Emas 2D & 3D Multi-Satelit (GEE + DEM + Kalibrasi Float)")
-st.caption("Platform Evaluasi Eksplorasi Dinamis (Multi-Tapak Proyek & Kalibrasi Sampel Lapangan)")
+st.set_page_config(page_title="3D Prospeksi Emas & Pelacakan Singkapan", layout="wide")
+st.title("⛏️ Pemodelan Prospeksi Emas 2D/3D & Pelacakan Singkapan Sumber (GEE + DEM + Float)")
+st.caption("Platform Evaluasi Eksplorasi Dinamis (Pelacakan Hulu Otomatis ke Target Singkapan Primer)")
 
 @st.cache_data
 def muat_data_float_default():
@@ -33,7 +33,6 @@ def muat_data_float_default():
     ]
     return pd.DataFrame(data_float)
 
-# Parameter kalibrasi tetap (tidak memenuhi sidebar)
 PROJECT_ID_DEFAULT = "mineralization-518205"
 BUFFER_M = 600
 RESOLUSI_M = 30
@@ -68,7 +67,7 @@ with st.sidebar:
         ["Mineral Prospectivity Index (MPI)", "Peta Sebaran Litologi Lokal (Mafik vs Silisik)", "Indeks Gossan (Iron Oxide)", "Jebakan Aluvial (SPI)"]
     )
     opasitas_2d = st.slider("Opasitas Overlay Peta 2D", 0.0, 1.0, 0.55, 0.05)
-    jalankan = st.button("🚀 Jalankan Analisis & Render Peta", type="primary", use_container_width=True)
+    jalankan = st.button("🚀 Jalankan Analisis & Cari Singkapan", type="primary", use_container_width=True)
 
 def koneksi_gee(proj_id):
     if "gee_service_account" in st.secrets:
@@ -86,7 +85,7 @@ def proses_input_float(mode, file_up):
         return pd.DataFrame(), gpd.GeoDataFrame()
     if mode == "Upload Float Baru (.csv / .geojson)" and file_up is not None:
         if file_up.name.endswith(".csv"):
-            df = pd.read_csv(file_up)
+            df = pd.read_csv(file_up, sep=None, engine="python")
             df.columns = [c.strip().lower() for c in df.columns]
             if "id" not in df.columns:
                 df["id"] = [f"FLT-{i+1}" for i in range(len(df))]
@@ -96,6 +95,9 @@ def proses_input_float(mode, file_up):
                 df["litologi"] = "Sampel Lapangan"
             if "bobot" not in df.columns:
                 df["bobot"] = 1.0
+            df["klaster"] = df["klaster"].fillna("Klaster Utama")
+            df["litologi"] = df["litologi"].fillna("Sampel Lapangan")
+            df["bobot"] = pd.to_numeric(df["bobot"], errors="coerce").fillna(1.0)
             gdf = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(df["lon"], df["lat"]), crs="EPSG:4326")
             return df, gdf
         else:
@@ -130,6 +132,110 @@ def buat_proyeksi_hulu(gdf, azimuth_deg, jarak_m=200):
     gdf_targets = gpd.GeoDataFrame(gdf_utm[["id", "klaster"]], geometry=targets, crs=epsg_utm).to_crs("EPSG:4326")
     return gdf_lines, gdf_targets
 
+def lacak_singkapan_hulu(df_float, dem_arr, mpi_arr, iron_arr, lit_arr, transform, resolusi_m, radius_cari_m=350):
+    """Melacak jalur naik lereng (upstream) dari titik float menuju titik puncak anomali singkapan."""
+    rows, cols = dem_arr.shape
+    radius_px = max(3, int(radius_cari_m / max(resolusi_m, 10)))
+    hasil_singkapan = []
+    jalur_lacak = []
+
+    for idx, row in df_float.iterrows():
+        c0 = int(np.clip((row["lon"] - transform.c) / transform.a, 0, cols - 1))
+        r0 = int(np.clip((row["lat"] - transform.f) / transform.e, 0, rows - 1))
+        elev_awal = float(dem_arr[r0, c0])
+
+        # Penelusuran lereng naik (gradient ascent + skor mineralisasi) hingga 15 langkah
+        r_curr, c_curr = r0, c0
+        path_lon = [float(transform.c + c_curr * transform.a)]
+        path_lat = [float(transform.f + r_curr * transform.e)]
+        visited = {(r_curr, c_curr)}
+
+        best_score = -1.0
+        best_r, best_c = r0, c0
+
+        for step in range(15):
+            kandidat = []
+            for dr in [-1, 0, 1]:
+                for dc in [-1, 0, 1]:
+                    if dr == 0 and dc == 0:
+                        continue
+                    nr, nc = r_curr + dr, c_curr + dc
+                    if 0 <= nr < rows and 0 <= nc < cols and (nr, nc) not in visited:
+                        dz = float(dem_arr[nr, nc] - dem_arr[r_curr, c_curr])
+                        dist_step = np.hypot(dr, dc) * resolusi_m
+                        # Prioritaskan arah naik lereng (hulu) yang memiliki skor MPI & Gossan tinggi
+                        if dz >= -1.5:
+                            skor_langkah = (dz / max(dist_step, 1.0)) * 0.4 + float(mpi_arr[nr, nc]) * 1.2 + float(iron_arr[nr, nc]) * 0.6
+                            kandidat.append((skor_langkah, nr, nc))
+            if not kandidat:
+                break
+            kandidat.sort(key=lambda x: x[0], reverse=True)
+            _, r_next, c_next = kandidat[0]
+            visited.add((r_next, c_next))
+            r_curr, c_curr = r_next, c_next
+
+            lon_pt = float(transform.c + c_curr * transform.a)
+            lat_pt = float(transform.f + r_curr * transform.e)
+            path_lon.append(lon_pt)
+            path_lat.append(lat_pt)
+
+            elev_pt = float(dem_arr[r_curr, c_curr])
+            if elev_pt > elev_awal + 3.0:
+                skor_target = float(mpi_arr[r_curr, c_curr]) * 0.65 + float(iron_arr[r_curr, c_curr]) * 0.35
+                if skor_target > best_score:
+                    best_score = skor_target
+                    best_r, best_c = r_curr, c_curr
+
+        # Jika jalur lereng datar, cari piksel MPI tertinggi di radius hulu sekitar titik
+        if best_r == r0 and best_c == c0:
+            r_min, r_max = max(0, r0 - radius_px), min(rows, r0 + radius_px + 1)
+            c_min, c_max = max(0, c0 - radius_px), min(cols, c0 + radius_px + 1)
+            sub_mpi = mpi_arr[r_min:r_max, c_min:c_max]
+            sub_dem = dem_arr[r_min:r_max, c_min:c_max]
+            mask_hulu = sub_dem >= elev_awal
+            if np.any(mask_hulu):
+                masked_scores = np.where(mask_hulu, sub_mpi, -1.0)
+                idx_max = np.unravel_index(np.argmax(masked_scores), masked_scores.shape)
+                best_r, best_c = r_min + idx_max[0], c_min + idx_max[1]
+                path_lon.append(float(transform.c + best_c * transform.a))
+                path_lat.append(float(transform.f + best_r * transform.e))
+
+        target_lon = float(transform.c + best_c * transform.a)
+        target_lat = float(transform.f + best_r * transform.e)
+        target_elev = float(dem_arr[best_r, best_c])
+        jarak_m = float(np.hypot((best_c - c0) * resolusi_m, (best_r - r0) * resolusi_m))
+        beda_tinggi = target_elev - elev_awal
+        satuan_batuan = "Mafik / Intrusif" if int(lit_arr[best_r, best_c]) == 1 else "Silisik / Vulkanik"
+
+        # Potong jalur tepat sampai titik singkapan terbaik
+        if (target_lon, target_lat) in zip(path_lon, path_lat):
+            cut_idx = list(zip(path_lon, path_lat)).index((target_lon, target_lat))
+            path_lon = path_lon[:cut_idx + 1]
+            path_lat = path_lat[:cut_idx + 1]
+
+        jalur_lacak.append({"id": row["id"], "lons": path_lon, "lats": path_lat})
+        hasil_singkapan.append({
+            "kode_target": f"OUTCROP-{idx+1:02d}",
+            "sumber_float": row["id"],
+            "klaster": row["klaster"],
+            "lat_target": round(target_lat, 6),
+            "lon_target": round(target_lon, 6),
+            "elev_target": round(target_elev, 1),
+            "jarak_hulu_m": round(jarak_m, 0),
+            "naik_elevasi_m": round(beda_tinggi, 1),
+            "skor_mpi": round(float(mpi_arr[best_r, best_c]), 3),
+            "indeks_gossan": round(float(iron_arr[best_r, best_c]), 3),
+            "litologi_target": satuan_batuan
+        })
+
+    df_outcrop = pd.DataFrame(hasil_singkapan)
+    gdf_outcrop = gpd.GeoDataFrame(
+        df_outcrop,
+        geometry=gpd.points_from_xy(df_outcrop["lon_target"], df_outcrop["lat_target"]),
+        crs="EPSG:4326"
+    )
+    return df_outcrop, gdf_outcrop, jalur_lacak
+
 def raster_ke_base64_png(arr, mode_layer):
     arr_clean = np.nan_to_num(arr, nan=0.0)
     if mode_layer == "Peta Sebaran Litologi Lokal (Mafik vs Silisik)":
@@ -163,7 +269,7 @@ if jalankan:
         st.error("Silakan unggah file .csv atau .geojson titik float baru pada panel sebelah kiri.")
         st.stop()
 
-    with st.spinner(f"Menghubungkan ke GEE & memproses sebaran geologi untuk {nama_proyek}..."):
+    with st.spinner(f"Memproses multi-satelit & melacak jalur hulu ke singkapan sumber untuk {nama_proyek}..."):
         koneksi_gee(PROJECT_ID_DEFAULT)
 
         df_float, gdf_float = proses_input_float(mode_float, uploaded_float)
@@ -291,6 +397,13 @@ if jalankan:
         with open(tif_path, "rb") as f_tif:
             tif_bytes = f_tif.read()
 
+        if not df_float.empty:
+            df_outcrop, gdf_outcrop, jalur_lacak = lacak_singkapan_hulu(
+                df_float, dem_arr, mpi_arr, iron_arr, lit_arr, transform, auto_scale
+            )
+        else:
+            df_outcrop, gdf_outcrop, jalur_lacak = pd.DataFrame(), gpd.GeoDataFrame(), []
+
         st.session_state["hasil_prospeksi"] = {
             "nama_proyek": nama_proyek,
             "info_roi": info_roi,
@@ -305,11 +418,9 @@ if jalankan:
             "bounds": bounds,
             "df_float": df_float,
             "gdf_float": gdf_float,
-            "line_1": line_1,
-            "line_2": line_2,
-            "az1": AZ1,
-            "az2": AZ2,
-            "jarak_hulu": JARAK_HULU,
+            "df_outcrop": df_outcrop,
+            "gdf_outcrop": gdf_outcrop,
+            "jalur_lacak": jalur_lacak,
             "tif_bytes": tif_bytes
         }
 
@@ -318,17 +429,18 @@ if "hasil_prospeksi" in st.session_state:
     st.info(res["info_roi"])
     st.caption(f"Luas area analisis: **{res['area_km2']:.2f} km²** | Resolusi pemrosesan efektif: **{res['auto_scale']} meter**")
 
-    dem_arr   = res["dem_arr"]
-    mpi_arr   = res["mpi_arr"]
-    lit_arr   = res["lit_arr"]
-    iron_arr  = res["iron_arr"]
-    spi_arr   = res["spi_arr"]
-    transform = res["transform"]
-    bounds    = res["bounds"]
-    df_float  = res["df_float"].copy()
-    gdf_float = res["gdf_float"]
-    line_1    = res["line_1"]
-    line_2    = res["line_2"]
+    dem_arr     = res["dem_arr"]
+    mpi_arr     = res["mpi_arr"]
+    lit_arr     = res["lit_arr"]
+    iron_arr    = res["iron_arr"]
+    spi_arr     = res["spi_arr"]
+    transform   = res["transform"]
+    bounds      = res["bounds"]
+    df_float    = res["df_float"].copy()
+    gdf_float   = res["gdf_float"]
+    df_outcrop  = res["df_outcrop"].copy()
+    gdf_outcrop = res["gdf_outcrop"]
+    jalur_lacak = res["jalur_lacak"]
 
     rows, cols = dem_arr.shape
     xs = np.arange(cols) * transform.a + transform.c
@@ -358,19 +470,21 @@ if "hasil_prospeksi" in st.session_state:
     has_float = not df_float.empty
     if has_float:
         df_float["elev_z"] = ambil_elevasi(df_float["lon"], df_float["lat"])
+        df_outcrop["elev_z"] = ambil_elevasi(df_outcrop["lon_target"], df_outcrop["lat_target"])
         center_lat = float(df_float["lat"].mean())
         center_lon = float(df_float["lon"].mean())
     else:
         center_lat = float((bounds.top + bounds.bottom) / 2.0)
         center_lon = float((bounds.left + bounds.right) / 2.0)
 
-    m1, m2, m3 = st.columns(3)
+    m1, m2, m3, m4 = st.columns(4)
     m1.metric("Sebaran Batuan Mafik / Intrusif", f"{persen_mafik:.1f} %")
     m2.metric("Sebaran Batuan Silisik / Vulkanik", f"{persen_silisik:.1f} %")
     m3.metric("Luas Zona Prioritas (MPI > 0.60)", f"{float(np.mean(mpi_arr > 0.60) * res['area_km2']):.2f} km²")
+    m4.metric("Titik Target Singkapan Terlacak", f"{len(df_outcrop)} Titik" if has_float else "0 (Tanpa Float)")
 
-    # 1. PETA 2D INTERAKTIF BASEMAP SATELIT
-    st.subheader(f"🛰️ Peta 2D Citra Satelit & Overlay Prospeksi — {layer_pilihan}")
+    # 1. PETA 2D INTERAKTIF BASEMAP SATELIT + PELACAKAN SINGKAPAN
+    st.subheader(f"🛰️ Peta 2D Citra Satelit & Pelacakan Sumber Singkapan — {layer_pilihan}")
     img_b64 = raster_ke_base64_png(color_arr, layer_pilihan)
     koordinat_sudut = [
         [bounds.left, bounds.top],
@@ -382,30 +496,53 @@ if "hasil_prospeksi" in st.session_state:
     fig2d = go.Figure()
 
     if has_float:
-        for label_arah, gdf_l, warna_l in [
-            (f"Proyeksi Hulu {res['az1']}° ({res['jarak_hulu']}m)", line_1, "yellow"),
-            (f"Proyeksi Hulu {res['az2']}° ({res['jarak_hulu']}m)", line_2, "cyan")
-        ]:
-            for idx, row_l in gdf_l.iterrows():
-                lx, ly = row_l.geometry.xy
-                fig2d.add_trace(go.Scattermap(
-                    lon=list(lx), lat=list(ly),
-                    mode="lines",
-                    line=dict(color=warna_l, width=3),
-                    name=label_arah,
-                    showlegend=(idx == 0)
-                ))
+        # Jalur pelacakan lereng naik (upstream trace)
+        for idx_j, tr in enumerate(jalur_lacak):
+            fig2d.add_trace(go.Scattermap(
+                lon=tr["lons"], lat=tr["lats"],
+                mode="lines",
+                line=dict(color="#ff00ff", width=3),
+                name="Jalur Pelacakan Hulu (Float ➡️ Singkapan)",
+                showlegend=(idx_j == 0)
+            ))
 
+        # Titik sampel float
         fig2d.add_trace(go.Scattermap(
             lon=df_float["lon"], lat=df_float["lat"],
             mode="markers+text",
             text=df_float["id"],
-            textposition="top center",
-            textfont=dict(color="white", size=11),
-            marker=dict(size=10, color="red"),
+            textposition="bottom center",
+            textfont=dict(color="white", size=10),
+            marker=dict(size=9, color="#ff3b30"),
             customdata=np.stack((df_float["klaster"], df_float["litologi"], df_float["elev_z"].round(1)), axis=-1),
-            hovertemplate="<b>%{text}</b><br>%{customdata[0]}<br>Litologi: %{customdata[1]}<br>Elevasi: %{customdata[2]} mdpl<extra></extra>",
-            name="Sampel Float Lapangan"
+            hovertemplate="<b>Float: %{text}</b><br>%{customdata[0]}<br>Litologi: %{customdata[1]}<br>Elevasi: %{customdata[2]} mdpl<extra></extra>",
+            name="Sampel Float (Lembah/Sungai)"
+        ))
+
+        # Titik target singkapan primer hasil pelacakan
+        fig2d.add_trace(go.Scattermap(
+            lon=df_outcrop["lon_target"], lat=df_outcrop["lat_target"],
+            mode="markers+text",
+            text=df_outcrop["kode_target"],
+            textposition="top center",
+            textfont=dict(color="#00ff88", size=11),
+            marker=dict(size=13, color="#00ff88"),
+            customdata=np.stack((
+                df_outcrop["sumber_float"],
+                df_outcrop["litologi_target"],
+                df_outcrop["elev_target"],
+                df_outcrop["jarak_hulu_m"],
+                df_outcrop["naik_elevasi_m"],
+                df_outcrop["skor_mpi"]
+            ), axis=-1),
+            hovertemplate=(
+                "<b>🎯 Target Singkapan: %{text}</b><br>"
+                "Sumber dari Float: %{customdata[0]}<br>"
+                "Litologi Target: %{customdata[1]}<br>"
+                "Elevasi Target: %{customdata[2]} mdpl (+%{customdata[4]} m di atas float)<br>"
+                "Jarak Hulu: %{customdata[3]} m | Skor MPI: %{customdata[5]}<extra></extra>"
+            ),
+            name="🎯 Target Singkapan Primer (Prioritas Cek Lapangan)"
         ))
     else:
         fig2d.add_trace(go.Scattermap(
@@ -435,15 +572,15 @@ if "hasil_prospeksi" in st.session_state:
         })
 
     fig2d.update_layout(
-        height=600,
+        height=620,
         margin=dict(l=0, r=0, b=0, t=10),
         map=dict(
             style="white-bg",
             layers=map_layers,
             center=dict(lat=center_lat, lon=center_lon),
-            zoom=13.0
+            zoom=13.5
         ),
-        legend=dict(bgcolor="rgba(0,0,0,0.65)", font=dict(color="white"), x=0.01, y=0.99)
+        legend=dict(bgcolor="rgba(0,0,0,0.7)", font=dict(color="white"), x=0.01, y=0.99)
     )
     st.plotly_chart(fig2d, use_container_width=True)
 
@@ -465,26 +602,31 @@ if "hasil_prospeksi" in st.session_state:
             x=df_float["lon"], y=df_float["lat"], z=df_float["elev_z"],
             mode="markers+text",
             text=df_float["id"],
-            textposition="top center",
-            marker=dict(size=6, color="red", symbol="diamond", line=dict(color="white", width=1)),
+            textposition="bottom center",
+            marker=dict(size=5, color="red", symbol="circle"),
             hovertext=df_float["litologi"],
             name="Sampel Float Lapangan"
         ))
 
-        for label_arah, gdf_l, warna_l in [
-            (f"Proyeksi Hulu {res['az1']}° ({res['jarak_hulu']}m)", line_1, "yellow"),
-            (f"Proyeksi Hulu {res['az2']}° ({res['jarak_hulu']}m)", line_2, "cyan")
-        ]:
-            for idx, row_l in gdf_l.iterrows():
-                lx, ly = row_l.geometry.xy
-                lz = ambil_elevasi(lx, ly)
-                fig3d.add_trace(go.Scatter3d(
-                    x=list(lx), y=list(ly), z=lz,
-                    mode="lines",
-                    line=dict(color=warna_l, width=4, dash="dash"),
-                    name=label_arah,
-                    showlegend=(idx == 0)
-                ))
+        fig3d.add_trace(go.Scatter3d(
+            x=df_outcrop["lon_target"], y=df_outcrop["lat_target"], z=df_outcrop["elev_z"] + 3.0,
+            mode="markers+text",
+            text=df_outcrop["kode_target"],
+            textposition="top center",
+            marker=dict(size=7, color="#00ff88", symbol="diamond", line=dict(color="black", width=1)),
+            hovertext=df_outcrop["litologi_target"],
+            name="🎯 Target Singkapan Primer"
+        ))
+
+        for idx_j, tr in enumerate(jalur_lacak):
+            lz = ambil_elevasi(tr["lons"], tr["lats"])
+            fig3d.add_trace(go.Scatter3d(
+                x=tr["lons"], y=tr["lats"], z=lz,
+                mode="lines",
+                line=dict(color="#ff00ff", width=5),
+                name="Jalur Pelacakan Hulu",
+                showlegend=(idx_j == 0)
+            ))
 
     fig3d.update_layout(
         height=680,
@@ -529,18 +671,20 @@ if "hasil_prospeksi" in st.session_state:
     )
     st.plotly_chart(fig_cs, use_container_width=True)
 
-    # 4. TABEL & EKSPOR DATA
-    col1, col2 = st.columns([2, 1])
+    # 4. TABEL TARGET SINGKAPAN & EKSPOR DATA
+    nama_file_aman = res["nama_proyek"].replace(" ", "_")
+    if has_float:
+        st.subheader("🎯 Koordinat Target Singkapan Primer (Prioritas Pengecekan Lapangan / Trenching)")
+        st.dataframe(
+            df_outcrop[[
+                "kode_target", "sumber_float", "klaster", "lat_target", "lon_target",
+                "elev_target", "jarak_hulu_m", "naik_elevasi_m", "skor_mpi", "indeks_gossan", "litologi_target"
+            ]],
+            use_container_width=True
+        )
+
+    col1, col2, col3 = st.columns(3)
     with col1:
-        if has_float:
-            st.subheader("📋 Tabel Kalibrasi Sampel Float Lapangan")
-            st.dataframe(df_float[["id", "klaster", "lat", "lon", "litologi", "bobot", "elev_z"]], use_container_width=True)
-        else:
-            st.subheader("ℹ️ Ringkasan Pemrosesan Tapak")
-            st.write("Analisis dijalankan berbasis pemrosesan multi-satelit penuh pada poligon tapak proyek tanpa kalibrasi titik *float* lapangan.")
-    with col2:
-        st.subheader("💾 Ekspor Data Spasial")
-        nama_file_aman = res["nama_proyek"].replace(" ", "_")
         st.download_button(
             label="⬇️ Download Multi-Band GeoTIFF (ArcGIS/QGIS)",
             data=res["tif_bytes"],
@@ -548,11 +692,21 @@ if "hasil_prospeksi" in st.session_state:
             mime="image/tiff",
             use_container_width=True
         )
+    with col2:
         if has_float:
             st.download_button(
-                label="⬇️ Download Titik Kalibrasi (.GeoJSON)",
+                label="⬇️ Download Titik Float (.GeoJSON)",
                 data=gdf_float.to_json(),
                 file_name=f"Titik_Float_{nama_file_aman}.geojson",
+                mime="application/json",
+                use_container_width=True
+            )
+    with col3:
+        if has_float:
+            st.download_button(
+                label="🎯 Download Target Singkapan (.GeoJSON)",
+                data=gdf_outcrop.to_json(),
+                file_name=f"Target_Singkapan_{nama_file_aman}.geojson",
                 mime="application/json",
                 use_container_width=True
             )
