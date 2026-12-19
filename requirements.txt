@@ -10,3 +10,4 @@ rasterio
 plotly
 matplotlib
 Pillow
+python-docx
