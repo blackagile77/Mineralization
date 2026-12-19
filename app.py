@@ -15,7 +15,7 @@ import os, zipfile, tempfile, urllib.request, urllib.parse, json, io, base64
 
 st.set_page_config(page_title="3D Prospeksi Emas, Sejarah Struktur & Geologi Satelit", layout="wide")
 st.title("⛏️ Pemodelan Prospeksi Emas 2D/3D, Sejarah Struktur Bumi & Geologi Satelit")
-st.caption("Integrasi Multi-Sensor: Resolusi Tinggi 10–15 m, Kebulatan Float (Angularity), Geologi Otomatis & Sejarah Struktur")
+st.caption("Integrasi Multi-Sensor: Resolusi Tinggi 10–15 m, Jaringan Sungai/Alur Air & Jalan, Kebulatan Float, Geologi Otomatis & Sejarah Struktur")
 
 @st.cache_data
 def muat_data_float_default():
@@ -101,6 +101,11 @@ with st.sidebar:
         ]
     )
     opasitas_2d = st.slider("Opasitas Overlay Peta 2D", 0.0, 1.0, 0.55, 0.05)
+
+    st.subheader("🗺️ Overlay Jaringan Sungai & Jalan")
+    tampilkan_sungai = st.checkbox("🌊 Tampilkan Sungai Besar, Anak Sungai & Alur Air", value=True)
+    tampilkan_jalan = st.checkbox("🛣️ Tampilkan Jalan Utama, Jalan Lokal & Setapak", value=True)
+
     jalankan = st.button("🚀 Jalankan Analisis Presisi 10–15 m", type="primary", use_container_width=True)
 
 def koneksi_gee(proj_id):
@@ -113,6 +118,116 @@ def koneksi_gee(proj_id):
         ee.Initialize(credentials=credentials, project=creds_dict["project_id"])
     else:
         ee.Initialize(project=proj_id.strip())
+
+def ambil_jaringan_jalan_dan_sungai_osm(bounds):
+    """
+    Mengambil jaringan jalan (utama, lokal, setapak/kebun) dan jalan air/sungai dari OpenStreetMap Overpass API.
+    """
+    pad = 0.004
+    south = bounds.bottom - pad
+    west = bounds.left - pad
+    north = bounds.top + pad
+    east = bounds.right + pad
+
+    query_overpass = f"""
+    [out:json][timeout:18];
+    (
+      way["highway"]({south},{west},{north},{east});
+      way["waterway"]({south},{west},{north},{east});
+    );
+    out geom;
+    """
+    jalan_utama_lon, jalan_utama_lat = [], []
+    jalan_lokal_lon, jalan_lokal_lat = [], []
+    sungai_osm_lon, sungai_osm_lat = [], []
+
+    kelas_utama = {"motorway", "trunk", "primary", "secondary", "tertiary", "primary_link", "secondary_link", "tertiary_link"}
+    endpoints_osm = [
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter"
+    ]
+
+    for url_ep in endpoints_osm:
+        try:
+            data_post = urllib.parse.urlencode({"data": query_overpass}).encode("utf-8")
+            req = urllib.request.Request(url_ep, data=data_post, headers={"User-Agent": "GeoProspeksiApp/1.0"})
+            with urllib.request.urlopen(req, timeout=14) as resp:
+                res_json = json.loads(resp.read().decode("utf-8"))
+                for el in res_json.get("elements", []):
+                    if el.get("type") != "way":
+                        continue
+                    geom = el.get("geometry", [])
+                    if len(geom) < 2:
+                        continue
+                    tags = el.get("tags", {})
+                    lons = [pt["lon"] for pt in geom] + [None]
+                    lats = [pt["lat"] for pt in geom] + [None]
+
+                    if "highway" in tags:
+                        hw = str(tags.get("highway", "")).lower()
+                        if hw in kelas_utama:
+                            jalan_utama_lon.extend(lons)
+                            jalan_utama_lat.extend(lats)
+                        else:
+                            jalan_lokal_lon.extend(lons)
+                            jalan_lokal_lat.extend(lats)
+                    elif "waterway" in tags:
+                        sungai_osm_lon.extend(lons)
+                        sungai_osm_lat.extend(lats)
+                break
+        except Exception:
+            continue
+
+    return {
+        "jalan_utama_lon": jalan_utama_lon,
+        "jalan_utama_lat": jalan_utama_lat,
+        "jalan_lokal_lon": jalan_lokal_lon,
+        "jalan_lokal_lat": jalan_lokal_lat,
+        "sungai_osm_lon": sungai_osm_lon,
+        "sungai_osm_lat": sungai_osm_lat
+    }
+
+def ekstrak_alur_sungai_dem(flow_arr, spi_arr, transform, ambang_kecil=1.8, ambang_besar=4.2):
+    """
+    Mengekstrak jaringan sungai besar & anak sungai kecil (gully/tributary) langsung dari raster DEM/HydroSHEDS
+    agar jalur transportasi float di daerah terpencil tetap tergambar meski belum ada di peta jalan umum.
+    """
+    rows, cols = flow_arr.shape
+    alur_besar_lon, alur_besar_lat = [], []
+    alur_kecil_lon, alur_kecil_lat = [], []
+
+    # Hitung skor sungai gabungan dari log akumulasi aliran dan SPI
+    stream_score = np.log1p(np.maximum(flow_arr, 0)) * 0.75 + spi_arr * 2.5
+
+    for r in range(1, rows - 1):
+        for c in range(1, cols - 1):
+            val = float(stream_score[r, c])
+            if val < ambang_kecil:
+                continue
+            # Hubungkan ke tetangga dengan skor aliran tertinggi (hilir)
+            sub = stream_score[r-1:r+2, c-1:c+2]
+            dr, dc = np.unravel_index(np.argmax(sub), sub.shape)
+            nr, nc = r + dr - 1, c + dc - 1
+            if (nr, nc) == (r, c):
+                continue
+            lon1 = float(transform.c + c * transform.a)
+            lat1 = float(transform.f + r * transform.e)
+            lon2 = float(transform.c + nc * transform.a)
+            lat2 = float(transform.f + nr * transform.e)
+
+            if val >= ambang_besar:
+                alur_besar_lon.extend([lon1, lon2, None])
+                alur_besar_lat.extend([lat1, lat2, None])
+            else:
+                alur_kecil_lon.extend([lon1, lon2, None])
+                alur_kecil_lat.extend([lat1, lat2, None])
+
+    return {
+        "alur_besar_lon": alur_besar_lon,
+        "alur_besar_lat": alur_besar_lat,
+        "alur_kecil_lon": alur_kecil_lon,
+        "alur_kecil_lat": alur_kecil_lat
+    }
 
 def analisis_visual_foto_batuan(pil_img):
     img_rgb = pil_img.convert("RGB").resize((160, 160))
@@ -567,7 +682,6 @@ def lacak_singkapan_berbasis_data(df_float, dem_arr, mpi_arr, iron_arr, clay_arr
             iron_arr[r_min:r_max, c_min:c_max] * 0.15 +
             np.maximum(clay_arr[r_min:r_max, c_min:c_max], silica_arr[r_min:r_max, c_min:c_max]) * 0.15
         )
-        # Batasi masker melingkar sesuai radius_cari_m dari kebulatan batu
         yy_sub, xx_sub = np.ogrid[r_min:r_max, c_min:c_max]
         jarak_mask = np.hypot((xx_sub - c0) * resolusi_m, (yy_sub - r0) * resolusi_m) <= radius_cari_m
         sub_skor = np.where(jarak_mask, sub_skor, -1.0)
@@ -678,7 +792,7 @@ if jalankan:
         st.error("Silakan unggah file Excel (.xlsx), .csv, atau .geojson titik float pada panel sebelah kiri.")
         st.stop()
 
-    with st.spinner(f"Memproses analisis resolusi tinggi (10–15 m), kebulatan float & multi-sensor untuk {nama_proyek}..."):
+    with st.spinner(f"Memproses analisis resolusi tinggi (10–15 m), jaringan sungai/jalan & multi-sensor untuk {nama_proyek}..."):
         koneksi_gee(PROJECT_ID_DEFAULT)
 
         df_float, gdf_float = proses_input_float(mode_float, uploaded_float)
@@ -702,7 +816,6 @@ if jalankan:
             info_roi = f"ℹ️ **{nama_proyek}** — Menggunakan area fokus klaster sampel (buffer {BUFFER_M} m, resolusi 10 m)."
 
         area_km2 = roi.area(10).divide(1e6).getInfo()
-        # Skala otomatis menjaga resolusi 10 m untuk area <= 45 km², atau maksimal 15 m untuk area lebih luas
         auto_scale = 10 if area_km2 <= 45.0 else min(15, max(RESOLUSI_M, int(np.ceil(np.sqrt((area_km2 * 1e6) / 650000)))))
 
         dem = ee.ImageCollection("COPERNICUS/DEM/GLO30").filterBounds(roi).select("DEM").mosaic().clip(roi).unmask(0)
@@ -844,7 +957,7 @@ if jalankan:
             soil_n.toFloat().rename("SOIL"),
             struct_n.toFloat().rename("STRUCT_HIER"),
             history_n.toFloat().rename("CHRONO_AGE"),
-            f1_n.toFloat().rename("FAULT_ORDE1")
+            flow_acc.toFloat().rename("FLOW_ACC")
         ]).unmask(0)
 
         tif_path = os.path.join(tmp_dir, "Hasil_Prospeksi_Geologi_Presisi10m.tif")
@@ -866,7 +979,7 @@ if jalankan:
             soil_arr    = src.read(9)
             struct_arr  = src.read(10)
             history_arr = src.read(11)
-            fault1_arr  = src.read(12)
+            flow_arr    = src.read(12)
             transform   = src.transform
             bounds      = src.bounds
 
@@ -876,6 +989,10 @@ if jalankan:
         geo_grid, df_geologi_auto = ambil_geologi_otomatis_esdm_dan_satelit(
             bounds, area_km2, lit_arr, clay_arr, silica_arr, spi_arr, history_arr
         )
+
+        # Ekstrak Jaringan Jalan (OSM) & Jaringan Sungai/Alur Air (OSM + HydroSHEDS DEM)
+        jaringan_osm = ambil_jaringan_jalan_dan_sungai_osm(bounds)
+        jaringan_alur_dem = ekstrak_alur_sungai_dem(flow_arr, spi_arr, transform)
 
         if not df_float.empty:
             df_outcrop, gdf_outcrop, jalur_lacak = lacak_singkapan_berbasis_data(
@@ -906,7 +1023,9 @@ if jalankan:
             "soil_arr": soil_arr,
             "struct_arr": struct_arr,
             "history_arr": history_arr,
-            "fault1_arr": fault1_arr,
+            "flow_arr": flow_arr,
+            "jaringan_osm": jaringan_osm,
+            "jaringan_alur_dem": jaringan_alur_dem,
             "transform": transform,
             "bounds": bounds,
             "df_float": df_float,
@@ -924,7 +1043,7 @@ if jalankan:
 if "hasil_prospeksi" in st.session_state:
     res = st.session_state["hasil_prospeksi"]
     st.info(res["info_roi"])
-    st.caption(f"Luas area analisis: **{res['area_km2']:.2f} km²** | Resolusi efektif presisi tinggi: **{res['auto_scale']} m** | 12-Band Geologi Otomatis, Kebulatan Float, Sejarah Struktur & Multi-Satelit")
+    st.caption(f"Luas area analisis: **{res['area_km2']:.2f} km²** | Resolusi efektif presisi tinggi: **{res['auto_scale']} m** | 12-Band Geologi Otomatis, Jaringan Sungai/Jalan & Multi-Satelit")
 
     dem_arr         = res["dem_arr"]
     mpi_arr         = res["mpi_arr"]
@@ -937,6 +1056,7 @@ if "hasil_prospeksi" in st.session_state:
     soil_arr        = res["soil_arr"]
     struct_arr      = res["struct_arr"]
     history_arr     = res["history_arr"]
+    flow_arr        = res.get("flow_arr", np.ones_like(dem_arr))
     transform       = res["transform"]
     bounds          = res["bounds"]
     df_float        = res["df_float"].copy()
@@ -948,6 +1068,9 @@ if "hasil_prospeksi" in st.session_state:
     df_trap         = res["df_trap"].copy()
     df_all_targets  = res["df_all_targets"].copy()
     gdf_all_targets = res["gdf_all_targets"]
+
+    jaringan_osm = res.get("jaringan_osm") or ambil_jaringan_jalan_dan_sungai_osm(bounds)
+    jaringan_alur_dem = res.get("jaringan_alur_dem") or ekstrak_alur_sungai_dem(flow_arr, spi_arr, transform)
 
     if "geo_grid" in res and "df_geologi_auto" in res:
         geo_grid = res["geo_grid"]
@@ -997,6 +1120,9 @@ if "hasil_prospeksi" in st.session_state:
     def ambil_elevasi_murni(lons, lats):
         z_vals = []
         for lo, la in zip(lons, lats):
+            if lo is None or la is None:
+                z_vals.append(None)
+                continue
             c = int(np.clip((lo - transform.c) / transform.a, 0, cols - 1))
             r = int(np.clip((la - transform.f) / transform.e, 0, rows - 1))
             z_vals.append(float(dem_arr[r, c]))
@@ -1496,6 +1622,52 @@ if "hasil_prospeksi" in st.session_state:
 
     fig2d = go.Figure()
 
+    # LAYER JARINGAN SUNGAI BESAR, ANAK SUNGAI & ALUR AIR (2D)
+    if tampilkan_sungai:
+        if jaringan_alur_dem["alur_kecil_lon"]:
+            fig2d.add_trace(go.Scattermap(
+                lon=jaringan_alur_dem["alur_kecil_lon"],
+                lat=jaringan_alur_dem["alur_kecil_lat"],
+                mode="lines",
+                line=dict(color="#4fc3f7", width=1.4),
+                name="💧 Anak Sungai Kecil / Alur Lembah (DEM)"
+            ))
+        if jaringan_alur_dem["alur_besar_lon"]:
+            fig2d.add_trace(go.Scattermap(
+                lon=jaringan_alur_dem["alur_besar_lon"],
+                lat=jaringan_alur_dem["alur_besar_lat"],
+                mode="lines",
+                line=dict(color="#0288d1", width=3.0),
+                name="🌊 Sungai Utama / Alur Besar (DEM)"
+            ))
+        if jaringan_osm["sungai_osm_lon"]:
+            fig2d.add_trace(go.Scattermap(
+                lon=jaringan_osm["sungai_osm_lon"],
+                lat=jaringan_osm["sungai_osm_lat"],
+                mode="lines",
+                line=dict(color="#00e5ff", width=2.6),
+                name="🌊 Sungai & Anak Sungai (Peta OSM)"
+            ))
+
+    # LAYER JARINGAN JALAN UTAMA & LOKAL / SETAPAK (2D)
+    if tampilkan_jalan:
+        if jaringan_osm["jalan_lokal_lon"]:
+            fig2d.add_trace(go.Scattermap(
+                lon=jaringan_osm["jalan_lokal_lon"],
+                lat=jaringan_osm["jalan_lokal_lat"],
+                mode="lines",
+                line=dict(color="#ffab40", width=1.8),
+                name="🛤️ Jalan Lokal / Jalan Kebun / Setapak"
+            ))
+        if jaringan_osm["jalan_utama_lon"]:
+            fig2d.add_trace(go.Scattermap(
+                lon=jaringan_osm["jalan_utama_lon"],
+                lat=jaringan_osm["jalan_utama_lat"],
+                mode="lines",
+                line=dict(color="#ffd600", width=3.2),
+                name="🛣️ Jalan Utama / Kolektor"
+            ))
+
     fig2d.add_trace(go.Scattermap(
         lon=sayatan_lons, lat=sayatan_lats,
         mode="lines",
@@ -1671,6 +1843,62 @@ if "hasil_prospeksi" in st.session_state:
         opacity=0.95,
         name="Permukaan Topografi"
     ))
+
+    # LAYER JARINGAN SUNGAI BESAR & ANAK SUNGAI KECIL (3D MENEMPEL TOPOGRAFI)
+    if tampilkan_sungai:
+        if jaringan_alur_dem["alur_kecil_lon"]:
+            z_ak = [z + 1.8 if z is not None else None for z in ambil_elevasi_murni(jaringan_alur_dem["alur_kecil_lon"], jaringan_alur_dem["alur_kecil_lat"])]
+            fig3d.add_trace(go.Scatter3d(
+                x=jaringan_alur_dem["alur_kecil_lon"],
+                y=jaringan_alur_dem["alur_kecil_lat"],
+                z=z_ak,
+                mode="lines",
+                line=dict(color="#4fc3f7", width=2.5),
+                name="💧 Anak Sungai Kecil / Alur Lembah"
+            ))
+        if jaringan_alur_dem["alur_besar_lon"]:
+            z_ab = [z + 2.2 if z is not None else None for z in ambil_elevasi_murni(jaringan_alur_dem["alur_besar_lon"], jaringan_alur_dem["alur_besar_lat"])]
+            fig3d.add_trace(go.Scatter3d(
+                x=jaringan_alur_dem["alur_besar_lon"],
+                y=jaringan_alur_dem["alur_besar_lat"],
+                z=z_ab,
+                mode="lines",
+                line=dict(color="#0288d1", width=5.0),
+                name="🌊 Sungai Utama / Alur Besar"
+            ))
+        if jaringan_osm["sungai_osm_lon"]:
+            z_so = [z + 2.5 if z is not None else None for z in ambil_elevasi_murni(jaringan_osm["sungai_osm_lon"], jaringan_osm["sungai_osm_lat"])]
+            fig3d.add_trace(go.Scatter3d(
+                x=jaringan_osm["sungai_osm_lon"],
+                y=jaringan_osm["sungai_osm_lat"],
+                z=z_so,
+                mode="lines",
+                line=dict(color="#00e5ff", width=4.5),
+                name="🌊 Sungai & Anak Sungai (OSM)"
+            ))
+
+    # LAYER JARINGAN JALAN UTAMA & LOKAL / SETAPAK (3D MENEMPEL TOPOGRAFI)
+    if tampilkan_jalan:
+        if jaringan_osm["jalan_lokal_lon"]:
+            z_jl = [z + 2.5 if z is not None else None for z in ambil_elevasi_murni(jaringan_osm["jalan_lokal_lon"], jaringan_osm["jalan_lokal_lat"])]
+            fig3d.add_trace(go.Scatter3d(
+                x=jaringan_osm["jalan_lokal_lon"],
+                y=jaringan_osm["jalan_lokal_lat"],
+                z=z_jl,
+                mode="lines",
+                line=dict(color="#ffab40", width=3.0),
+                name="🛤️ Jalan Lokal / Kebun / Setapak"
+            ))
+        if jaringan_osm["jalan_utama_lon"]:
+            z_ju = [z + 3.0 if z is not None else None for z in ambil_elevasi_murni(jaringan_osm["jalan_utama_lon"], jaringan_osm["jalan_utama_lat"])]
+            fig3d.add_trace(go.Scatter3d(
+                x=jaringan_osm["jalan_utama_lon"],
+                y=jaringan_osm["jalan_utama_lat"],
+                z=z_ju,
+                mode="lines",
+                line=dict(color="#ffd600", width=5.5),
+                name="🛣️ Jalan Utama / Kolektor"
+            ))
 
     if has_float:
         fig3d.add_trace(go.Scatter3d(
