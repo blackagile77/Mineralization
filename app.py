@@ -882,23 +882,33 @@ if "hasil_prospeksi" in st.session_state:
     m3.metric("Luas Zona Prioritas (MPI > 0.60)", f"{float(np.mean(mpi_arr > 0.60) * res['area_km2']):.2f} km²")
     m4.metric("Tipe Mineralisasi Dominan", mineral_dominan)
 
-    # KONTROL PENAMPANG MELINTANG DINAMIS
+    # KONTROL PENAMPANG MELINTANG DINAMIS + PLOT TITIK FLOAT TERPROYEKSI
     st.subheader("📐 Penampang Melintang (Cross-Section): Topografi, Lapisan Saprolit & Zona Target")
 
     opsi_fokus = {}
+    meta_fokus = {}
     if has_float:
         for kl in df_float["klaster"].dropna().unique().tolist():
             sub_k = df_float[df_float["klaster"] == kl]
-            opsi_fokus[f"Klaster: {kl} ({len(sub_k)} sampel)"] = (float(sub_k["lat"].mean()), float(sub_k["lon"].mean()))
+            label_opsi = f"Klaster: {kl} ({len(sub_k)} sampel)"
+            opsi_fokus[label_opsi] = (float(sub_k["lat"].mean()), float(sub_k["lon"].mean()))
+            meta_fokus[label_opsi] = {"tipe": "klaster", "nilai": kl}
         for _, r_oc in df_outcrop.iterrows():
-            opsi_fokus[f"Target Singkapan: {r_oc['kode_target']} ({r_oc['klaster']})"] = (float(r_oc["lat_target"]), float(r_oc["lon_target"]))
+            label_opsi = f"Target Singkapan: {r_oc['kode_target']} ({r_oc['klaster']})"
+            opsi_fokus[label_opsi] = (float(r_oc["lat_target"]), float(r_oc["lon_target"]))
+            meta_fokus[label_opsi] = {"tipe": "outcrop", "nilai": r_oc["kode_target"], "sumber": r_oc["sumber_float"]}
     else:
         for _, r_rc in df_recon.iterrows():
-            opsi_fokus[f"{r_rc['kode_target']} — {r_rc['klaster_zona']}"] = (float(r_rc["lat"]), float(r_rc["lon"]))
+            label_opsi = f"{r_rc['kode_target']} — {r_rc['klaster_zona']}"
+            opsi_fokus[label_opsi] = (float(r_rc["lat"]), float(r_rc["lon"]))
+            meta_fokus[label_opsi] = {"tipe": "recon", "nilai": r_rc["kode_target"]}
         for _, r_tr in df_trap.iterrows():
-            opsi_fokus[f"{r_tr['kode_target']} — {r_tr['klaster_zona']}"] = (float(r_tr["lat"]), float(r_tr["lon"]))
+            label_opsi = f"{r_tr['kode_target']} — {r_tr['klaster_zona']}"
+            opsi_fokus[label_opsi] = (float(r_tr["lat"]), float(r_tr["lon"]))
+            meta_fokus[label_opsi] = {"tipe": "trap", "nilai": r_tr["kode_target"]}
 
     opsi_fokus["Geser Garis Sayatan Bebas (Manual Slider)"] = (center_lat, center_lon)
+    meta_fokus["Geser Garis Sayatan Bebas (Manual Slider)"] = {"tipe": "semua", "nilai": None}
 
     col_cs1, col_cs2 = st.columns([2, 1])
     with col_cs1:
@@ -914,6 +924,8 @@ if "hasil_prospeksi" in st.session_state:
         )
 
     lat_fokus, lon_fokus = opsi_fokus[pilihan_sayatan]
+    info_pilihan = meta_fokus[pilihan_sayatan]
+
     if pilihan_sayatan == "Geser Garis Sayatan Bebas (Manual Slider)":
         if arah_sayatan == "Barat ↔ Timur (Potong Latitude)":
             lat_fokus = st.slider(
@@ -935,6 +947,8 @@ if "hasil_prospeksi" in st.session_state:
         label_sumbu_x = f"Longitude (Barat ➡️ Timur) pada Latitude {lat_fokus:.5f}°"
         sayatan_lons = [float(bounds.left), float(bounds.right)]
         sayatan_lats = [lat_fokus, lat_fokus]
+        kolom_koordinat_profil = "lon"
+        kolom_koordinat_outcrop = "lon_target"
     else:
         col_idx = int(np.clip((lon_fokus - transform.c) / transform.a, 0, cols - 1))
         profil_sumbu = ys
@@ -944,19 +958,111 @@ if "hasil_prospeksi" in st.session_state:
         label_sumbu_x = f"Latitude (Selatan ➡️ Utara) pada Longitude {lon_fokus:.5f}°"
         sayatan_lons = [lon_fokus, lon_fokus]
         sayatan_lats = [float(bounds.bottom), float(bounds.top)]
+        kolom_koordinat_profil = "lat"
+        kolom_koordinat_outcrop = "lat_target"
 
     batas_saprolit = profil_elev - (4.0 + profil_soil * 12.0)
     estimasi_zona_bawah = profil_elev - (18.0 + (1.0 - profil_mpi) * 35.0)
+
+    # Fungsi bantu memproyeksikan elevasi titik tepat di atas garis permukaan profil
+    def proyeksi_ke_garis_profil(vals_x):
+        if profil_sumbu[0] <= profil_sumbu[-1]:
+            return np.interp(vals_x, profil_sumbu, profil_elev)
+        else:
+            return np.interp(vals_x, profil_sumbu[::-1], profil_elev[::-1])
 
     fig_cs = go.Figure()
     fig_cs.add_trace(go.Scatter(x=profil_sumbu, y=profil_elev, fill="tozeroy", name="Permukaan Topografi (mdpl)", line=dict(color="#2c3e50", width=3)))
     fig_cs.add_trace(go.Scatter(x=profil_sumbu, y=batas_saprolit, name="Estimasi Dasar Lapisan Tanah / Saprolit (SoilGrids)", line=dict(color="#d35400", width=2, dash="dash")))
     fig_cs.add_trace(go.Scatter(x=profil_sumbu, y=estimasi_zona_bawah, name="Estimasi Zona Target Bedrock Termineralisasi", line=dict(color="#e74c3c", width=2, dash="dot")))
+
+    # Tambahkan titik float & target singkapan yang terpilih ke grafik penampang
+    if has_float:
+        if info_pilihan["tipe"] == "klaster":
+            df_flt_plot = df_float[df_float["klaster"] == info_pilihan["nilai"]].copy()
+            df_out_plot = df_outcrop[df_outcrop["klaster"] == info_pilihan["nilai"]].copy()
+        elif info_pilihan["tipe"] == "outcrop":
+            df_flt_plot = df_float[df_float["id"] == info_pilihan["sumber"]].copy()
+            df_out_plot = df_outcrop[df_outcrop["kode_target"] == info_pilihan["nilai"]].copy()
+        else:
+            df_flt_plot = df_float.copy()
+            df_out_plot = df_outcrop.copy()
+
+        if not df_flt_plot.empty:
+            x_flt = df_flt_plot[kolom_koordinat_profil].values
+            y_flt = proyeksi_ke_garis_profil(x_flt)
+            fig_cs.add_trace(go.Scatter(
+                x=x_flt,
+                y=y_flt,
+                mode="markers+text",
+                text=df_flt_plot["id"],
+                textposition="top center",
+                textfont=dict(color="#ff5252", size=11),
+                marker=dict(size=10, color="#ff3b30", symbol="circle", line=dict(color="white", width=1.5)),
+                customdata=np.stack((df_flt_plot["klaster"], df_flt_plot["litologi"], df_flt_plot["lat"].round(6), df_flt_plot["lon"].round(6)), axis=-1),
+                hovertemplate=(
+                    "<b>🔴 Sampel Float: %{text}</b><br>"
+                    "<b>Klaster:</b> %{customdata[0]}<br>"
+                    "<b>Litologi:</b> %{customdata[1]}<br>"
+                    "<b>Koordinat:</b> %{customdata[2]}, %{customdata[3]}<br>"
+                    "<b>Elevasi Profil:</b> %{y:.1f} mdpl<extra></extra>"
+                ),
+                name="🔴 Proyeksi Titik Float Terpilih"
+            ))
+
+        if not df_out_plot.empty:
+            x_out = df_out_plot[kolom_koordinat_outcrop].values
+            y_out = proyeksi_ke_garis_profil(x_out)
+            fig_cs.add_trace(go.Scatter(
+                x=x_out,
+                y=y_out,
+                mode="markers+text",
+                text=df_out_plot["kode_target"],
+                textposition="bottom center",
+                textfont=dict(color="#00ff88", size=11),
+                marker=dict(size=11, color="#00ff88", symbol="diamond", line=dict(color="black", width=1)),
+                customdata=np.stack((df_out_plot["sumber_float"], df_out_plot["mineral_target"], df_out_plot["jarak_hulu_m"]), axis=-1),
+                hovertemplate=(
+                    "<b>🎯 Target Singkapan: %{text}</b> (dari %{customdata[0]})<br>"
+                    "<b>Potensi Mineral:</b> %{customdata[1]}<br>"
+                    "<b>Jarak ke Hulu:</b> %{customdata[2]} m | Elevasi Profil: %{y:.1f} mdpl<extra></extra>"
+                ),
+                name="🎯 Proyeksi Target Singkapan Hulu"
+            ))
+    else:
+        if info_pilihan["tipe"] == "recon" and not df_recon.empty:
+            df_tgt_plot = df_recon[df_recon["kode_target"] == info_pilihan["nilai"]].copy()
+        elif info_pilihan["tipe"] == "trap" and not df_trap.empty:
+            df_tgt_plot = df_trap[df_trap["kode_target"] == info_pilihan["nilai"]].copy()
+        else:
+            df_tgt_plot = df_all_targets.copy()
+
+        if not df_tgt_plot.empty:
+            x_tgt = df_tgt_plot[kolom_koordinat_profil].values
+            y_tgt = proyeksi_ke_garis_profil(x_tgt)
+            fig_cs.add_trace(go.Scatter(
+                x=x_tgt,
+                y=y_tgt,
+                mode="markers+text",
+                text=df_tgt_plot["kode_target"],
+                textposition="top center",
+                textfont=dict(color="#00ff88", size=11),
+                marker=dict(size=11, color="#00ff88", symbol="diamond", line=dict(color="black", width=1)),
+                customdata=np.stack((df_tgt_plot["klaster_zona"], df_tgt_plot["potensi_mineral"]), axis=-1),
+                hovertemplate=(
+                    "<b>🎯 Target Survei: %{text}</b><br>"
+                    "<b>Zona:</b> %{customdata[0]}<br>"
+                    "<b>Potensi:</b> %{customdata[1]}<br>"
+                    "<b>Elevasi Profil:</b> %{y:.1f} mdpl<extra></extra>"
+                ),
+                name="🎯 Proyeksi Titik Target Terpilih"
+            ))
+
     fig_cs.update_layout(
-        height=350,
+        height=380,
         xaxis_title=label_sumbu_x,
         yaxis_title="Elevasi (mdpl)",
-        hovermode="x unified"
+        hovermode="closest"
     )
     st.plotly_chart(fig_cs, use_container_width=True)
 
