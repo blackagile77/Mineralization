@@ -7,7 +7,7 @@ import geopandas as gpd
 from shapely.geometry import Point, LineString
 import rasterio
 import plotly.graph_objects as go
-import matplotlib.cm as cm
+import matplotlib
 from matplotlib.colors import ListedColormap
 from PIL import Image
 import os, zipfile, tempfile, urllib.request, json, io, base64
@@ -91,15 +91,15 @@ def raster_ke_base64_png(arr, mode_layer):
     elif mode_layer == "Indeks Gossan (Iron Oxide)":
         vmin, vmax = float(np.min(arr_clean)), float(np.max(arr_clean))
         norm = (arr_clean - vmin) / max(vmax - vmin, 1e-6)
-        cmap = cm.get_cmap("YlOrRd")
+        cmap = matplotlib.colormaps["YlOrRd"]
     elif mode_layer == "Jebakan Aluvial (SPI)":
         vmin, vmax = float(np.min(arr_clean)), float(np.max(arr_clean))
         norm = (arr_clean - vmin) / max(vmax - vmin, 1e-6)
-        cmap = cm.get_cmap("Blues")
+        cmap = matplotlib.colormaps["Blues"]
     else:
         vmin, vmax = float(np.min(arr_clean)), float(np.max(arr_clean))
         norm = (arr_clean - vmin) / max(vmax - vmin, 1e-6)
-        cmap = cm.get_cmap("turbo")
+        cmap = matplotlib.colormaps["turbo"]
 
     rgba = (cmap(norm) * 255).astype(np.uint8)
     img = Image.fromarray(rgba, mode="RGBA")
