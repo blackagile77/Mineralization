@@ -40,16 +40,15 @@ RESOLUSI_M = 30
 AZ1, AZ2, JARAK_HULU = 135.0, 202.5, 200
 Z_EXAG = 1.8
 
-# Bobot Multi-Parameter Terpadu (Geologi, Struktur Tanah, Sejarah Struktur & Morfotektonik)
-W_IRON    = 0.16  # Oksida Besi / Gossan (Sentinel-2)
-W_CLAY    = 0.16  # Alterasi Lempung Argilik (Sentinel-2)
-W_SILICA  = 0.11  # Silika / Kuarsa Termal (Landsat TIRS + SWIR)
-W_STRUCT  = 0.15  # Hierarki Sesar Utama & Rekahan Sekunder (Orde-1 & Orde-2)
-W_HISTORY = 0.12  # Indeks Kronologi & Dislokasi Batuan Tua (Geomorphic Age Index)
-W_DEFORM  = 0.08  # Perubahan Bentuk Bumi / Aktivitas Tektonik-Erosi (Multi-Year SAR + TPI)
-W_SOIL    = 0.08  # Struktur Tanah Saprolit Lempung Dalam (SoilGrids 250m)
-W_KONTAK  = 0.07  # Batas Kontak Litologi (Mafik vs Silisik)
-W_PROX    = 0.07  # Proksimitas Hulu Sampel Float
+W_IRON    = 0.16
+W_CLAY    = 0.16
+W_SILICA  = 0.11
+W_STRUCT  = 0.15
+W_HISTORY = 0.12
+W_DEFORM  = 0.08
+W_SOIL    = 0.08
+W_KONTAK  = 0.07
+W_PROX    = 0.07
 
 with st.sidebar:
     st.header("📂 Data Proyek & Geologi")
@@ -159,6 +158,23 @@ def ekstrak_excel_dengan_gambar(file_bytes):
     df = pd.concat([df.reset_index(drop=True), pd.DataFrame(vis_metrics_list).reset_index(drop=True)], axis=1)
     return df
 
+def klasterisasi_spasial_otomatis(df, jarak_pisah_deg=0.0045):
+    """Mengelompokkan titik koordinat secara otomatis jika kolom 'klaster' kosong di file upload."""
+    labels = []
+    centers = []
+    for _, r in df.iterrows():
+        lat, lon = float(r["lat"]), float(r["lon"])
+        assigned = None
+        for idx_c, (clat, clon) in enumerate(centers):
+            if np.hypot(lat - clat, lon - clon) <= jarak_pisah_deg:
+                assigned = idx_c
+                break
+        if assigned is None:
+            centers.append((lat, lon))
+            assigned = len(centers) - 1
+        labels.append(f"Klaster {assigned + 1}")
+    return labels
+
 def proses_input_float(mode, file_up):
     if mode == "Belum Survei (Cari Target Otomatis dari Satelit)":
         return pd.DataFrame(), gpd.GeoDataFrame()
@@ -186,7 +202,14 @@ def proses_input_float(mode, file_up):
         df = df.dropna(subset=["lat", "lon"]).reset_index(drop=True)
 
         df["id"] = df["id"].fillna(pd.Series([f"FLT-{i+1}" for i in range(len(df))])) if "id" in df.columns else [f"FLT-{i+1}" for i in range(len(df))]
-        df["klaster"] = df["klaster"].fillna("Klaster Utama") if "klaster" in df.columns else "Klaster Utama"
+
+        # Jika kolom klaster tidak ada atau kosong semua, kelompokkan otomatis berdasarkan jarak koordinat di lokasi baru
+        if "klaster" not in df.columns or df["klaster"].dropna().empty:
+            df["klaster"] = klasterisasi_spasial_otomatis(df)
+        else:
+            auto_k = klasterisasi_spasial_otomatis(df)
+            df["klaster"] = df["klaster"].fillna(pd.Series(auto_k))
+
         df["litologi"] = df["litologi"].fillna("Sampel Lapangan") if "litologi" in df.columns else "Sampel Lapangan"
         df["bobot"] = pd.to_numeric(df["bobot"], errors="coerce").fillna(1.0) if "bobot" in df.columns else 1.0
 
@@ -200,7 +223,6 @@ def proses_input_float(mode, file_up):
     return df, gdf
 
 def ekstrak_peta_geologi_esdm(geo_zip_file, roi_bounds):
-    """Membaca shapefile Peta Geologi ESDM (opsional) & merangkum formasi/umur batuan."""
     if geo_zip_file is None:
         return pd.DataFrame(), gpd.GeoDataFrame()
     tmp_g = tempfile.mkdtemp()
@@ -322,6 +344,7 @@ def deteksi_target_belum_survei(dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr
 
         recon_rows.append({
             "kode_target": f"RECON-{i+1:02d}",
+            "klaster_zona": f"Zona Prospek {i+1} ({satuan_batuan.split('/')[0].strip()})",
             "jenis_titik": "Target Singkapan / Simpul Struktur (Prioritas Cek)",
             "lat": round(lat_pt, 6),
             "lon": round(lon_pt, 6),
@@ -355,6 +378,7 @@ def deteksi_target_belum_survei(dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr
 
         trap_rows.append({
             "kode_target": f"TRAP-{j+1:02d}",
+            "klaster_zona": f"Jebakan Sungai {j+1}",
             "jenis_titik": "Titik Sungai / Jebakan Float & Pendulangan",
             "lat": round(lat_tr, 6),
             "lon": round(lon_tr, 6),
@@ -565,19 +589,16 @@ if jalankan:
         area_km2 = roi.area(10).divide(1e6).getInfo()
         auto_scale = max(RESOLUSI_M, int(np.ceil(np.sqrt((area_km2 * 1e6) / 350000))))
 
-        # 1. TOPOGRAFI, MORFOTEKTONIK & INDEKS DISLOKASI/UMUR LAHAN
         dem = ee.ImageCollection("COPERNICUS/DEM/GLO30").filterBounds(roi).select("DEM").mosaic().clip(roi).unmask(0)
         slope = ee.Terrain.slope(dem)
         dem_mean_nb = dem.focal_mean(radius=150, units="meters")
         tpi_ridge = dem.subtract(dem_mean_nb).abs().rename("TPI_Morfotektonik")
-        # Kekasaran & torehan erosi (Terrain Ruggedness) untuk membedakan batuan tua terdislokasi vs penutup muda mulus
         terrain_dissection = dem.subtract(dem.focal_mean(radius=90, units="meters")).abs().add(slope.divide(45.0))
 
         flow_acc = ee.Image("WWF/HydroSHEDS/15ACC").clip(roi).unmask(1)
         slope_rad = slope.multiply(np.pi / 180.0).tan().max(0.001)
         spi = flow_acc.multiply(slope_rad).log().rename("SPI")
 
-        # 2. RADAR SENTINEL-1: SEJARAH STRUKTUR (SESAR UTAMA ORDE-1 VS REKAHAN ORDE-2) & PERUBAHAN BENTUK BUMI
         s1_all = (ee.ImageCollection("COPERNICUS/S1_GRD")
                   .filterBounds(roi)
                   .filter(ee.Filter.eq("instrumentMode", "IW")))
@@ -596,21 +617,17 @@ if jalankan:
             s1_med.select("VV")
         )).clip(roi).unmask(-10)
 
-        # Sesar Utama Regional (Orde-1, skala makro 360m) vs Rekahan Sekunder Bukaan Urat (Orde-2, skala lokal 60m)
         fault_major_orde1 = s1_med.select("VV").focal_mean(radius=360, units="meters").convolve(ee.Kernel.laplacian8()).abs()
         fracture_minor_orde2 = s1_med.select("VV").focal_mean(radius=60, units="meters").convolve(ee.Kernel.laplacian8()).abs()
-
         sar_change = s1_med.select("VV").subtract(s1_old_vv).abs().rename("SAR_Earth_Change")
         sar_soil_roughness = s1_med.select("VH").subtract(s1_med.select("VV")).rename("SAR_Soil_Structure")
 
-        # 3. STRUKTUR TANAH BAWAH PERMUKAAN (ISRIC SoilGrids 250m v2.0)
         try:
             sg_clay = ee.Image("projects/soilgrids-isric/clay_mean").clip(roi).unmask(0)
             soil_clay_deep = sg_clay.select("clay_60-100cm_mean").add(sg_clay.select("clay_15-30cm_mean")).divide(2.0)
         except Exception:
             soil_clay_deep = ee.Image.constant(0).clip(roi)
 
-        # 4. OPTIK SENTINEL-2: ALTERASI HIDROTERMAL & LITOLOGI LOKAL
         def mask_s2_scl(img):
             scl = img.select("SCL")
             mask = scl.gte(4).And(scl.lte(7))
@@ -632,7 +649,6 @@ if jalankan:
         indeks_mafik = s2.select("B11").divide(s2.select("B8").max(0.001)).rename("Mafik_Intrusif")
         indeks_silisik = s2.select("B12").divide(s2.select("B8A").max(0.001)).rename("Silisik_Vulkanik")
 
-        # 5. TERMAL & SWIR LANDSAT 8/9: DETEKSI KUARSA / SILIKA DALAM
         def prep_l89(img):
             qa = img.select("QA_PIXEL")
             mask = qa.bitwiseAnd(1 << 3).eq(0).And(qa.bitwiseAnd(1 << 4).eq(0))
@@ -667,12 +683,9 @@ if jalankan:
         silica_n  = norm_ee(silica_thermal, roi)
         f1_n      = norm_ee(fault_major_orde1, roi)
         f2_n      = norm_ee(fracture_minor_orde2, roi)
-        # Hierarki Struktur: Bobot gabungan Sesar Utama (45%) + Rekahan Sekunder (35%) + Simpul Perpotongan (20%)
         struct_n  = f1_n.multiply(0.45).add(f2_n.multiply(0.35)).add(f1_n.multiply(f2_n).sqrt().multiply(0.20))
-
         deform_n  = norm_ee(sar_change, roi).multiply(0.6).add(norm_ee(tpi_ridge, roi).multiply(0.4))
         soil_n    = norm_ee(soil_clay_deep, roi).multiply(0.65).add(norm_ee(sar_soil_roughness, roi).multiply(0.35))
-        # Kronologi Lahan / Sejarah Pelapukan & Dislokasi Batuan Tua
         history_n = norm_ee(terrain_dissection, roi).multiply(0.65).add(soil_n.multiply(0.35))
 
         spi_n     = norm_ee(spi, roi)
@@ -871,7 +884,86 @@ if "hasil_prospeksi" in st.session_state:
     m3.metric("Luas Zona Prioritas (MPI > 0.60)", f"{float(np.mean(mpi_arr > 0.60) * res['area_km2']):.2f} km²")
     m4.metric("Tipe Mineralisasi Dominan", mineral_dominan)
 
-    # 1. PETA 2D INTERAKTIF BASEMAP SATELIT
+    # KONTROL PENAMPANG MELINTANG DINAMIS (Ditaruh lebih awal agar garis sayatan langsung terlihat di Peta 2D)
+    st.subheader("📐 Penampang Melintang (Cross-Section): Topografi, Lapisan Saprolit & Zona Target")
+
+    # Susun daftar titik fokus klaster / target secara dinamis sesuai lokasi yang di-upload
+    opsi_fokus = {}
+    if has_float:
+        for kl in df_float["klaster"].dropna().unique().tolist():
+            sub_k = df_float[df_float["klaster"] == kl]
+            opsi_fokus[f"Klaster: {kl} ({len(sub_k)} sampel)"] = (float(sub_k["lat"].mean()), float(sub_k["lon"].mean()))
+        for _, r_oc in df_outcrop.iterrows():
+            opsi_fokus[f"Target Singkapan: {r_oc['kode_target']} ({r_oc['klaster']})"] = (float(r_oc["lat_target"]), float(r_oc["lon_target"]))
+    else:
+        for _, r_rc in df_recon.iterrows():
+            opsi_fokus[f"{r_rc['kode_target']} — {r_rc['klaster_zona']}"] = (float(r_rc["lat"]), float(r_rc["lon"]))
+        for _, r_tr in df_trap.iterrows():
+            opsi_fokus[f"{r_tr['kode_target']} — {r_tr['klaster_zona']}"] = (float(r_tr["lat"]), float(r_tr["lon"]))
+
+    opsi_fokus["Geser Garis Sayatan Bebas (Manual Slider)"] = (center_lat, center_lon)
+
+    col_cs1, col_cs2 = st.columns([2, 1])
+    with col_cs1:
+        pilihan_sayatan = st.selectbox(
+            "Pilih Klaster / Titik Target untuk Disayat (Otomatis Menyesuaikan Lokasi Upload):",
+            list(opsi_fokus.keys())
+        )
+    with col_cs2:
+        arah_sayatan = st.radio(
+            "Arah Garis Sayatan:",
+            ["Barat ↔ Timur (Potong Latitude)", "Selatan ↔ Utara (Potong Longitude)"],
+            horizontal=True
+        )
+
+    lat_fokus, lon_fokus = opsi_fokus[pilihan_sayatan]
+    if pilihan_sayatan == "Geser Garis Sayatan Bebas (Manual Slider)":
+        if arah_sayatan == "Barat ↔ Timur (Potong Latitude)":
+            lat_fokus = st.slider(
+                "Geser Posisi Garis Sayatan (Selatan ↔ Utara):",
+                float(bounds.bottom), float(bounds.top), center_lat, format="%.5f"
+            )
+        else:
+            lon_fokus = st.slider(
+                "Geser Posisi Garis Sayatan (Barat ↔ Timur):",
+                float(bounds.left), float(bounds.right), center_lon, format="%.5f"
+            )
+
+    if arah_sayatan == "Barat ↔ Timur (Potong Latitude)":
+        row_idx = int(np.clip((lat_fokus - transform.f) / transform.e, 0, rows - 1))
+        profil_sumbu = xs
+        profil_elev = dem_arr[row_idx, :]
+        profil_mpi = mpi_arr[row_idx, :]
+        profil_soil = soil_arr[row_idx, :]
+        label_sumbu_x = f"Longitude (Barat ➡️ Timur) pada Latitude {lat_fokus:.5f}°"
+        sayatan_lons = [float(bounds.left), float(bounds.right)]
+        sayatan_lats = [lat_fokus, lat_fokus]
+    else:
+        col_idx = int(np.clip((lon_fokus - transform.c) / transform.a, 0, cols - 1))
+        profil_sumbu = ys
+        profil_elev = dem_arr[:, col_idx]
+        profil_mpi = mpi_arr[:, col_idx]
+        profil_soil = soil_arr[:, col_idx]
+        label_sumbu_x = f"Latitude (Selatan ➡️ Utara) pada Longitude {lon_fokus:.5f}°"
+        sayatan_lons = [lon_fokus, lon_fokus]
+        sayatan_lats = [float(bounds.bottom), float(bounds.top)]
+
+    batas_saprolit = profil_elev - (4.0 + profil_soil * 12.0)
+    estimasi_zona_bawah = profil_elev - (18.0 + (1.0 - profil_mpi) * 35.0)
+
+    fig_cs = go.Figure()
+    fig_cs.add_trace(go.Scatter(x=profil_sumbu, y=profil_elev, fill="tozeroy", name="Permukaan Topografi (mdpl)", line=dict(color="#2c3e50", width=3)))
+    fig_cs.add_trace(go.Scatter(x=profil_sumbu, y=batas_saprolit, name="Estimasi Dasar Lapisan Tanah / Saprolit (SoilGrids)", line=dict(color="#d35400", width=2, dash="dash")))
+    fig_cs.add_trace(go.Scatter(x=profil_sumbu, y=estimasi_zona_bawah, name="Estimasi Zona Target Bedrock Termineralisasi", line=dict(color="#e74c3c", width=2, dash="dot")))
+    fig_cs.update_layout(
+        height=350,
+        xaxis_title=label_sumbu_x,
+        yaxis_title="Elevasi (mdpl)",
+        hovermode="x unified"
+    )
+    st.plotly_chart(fig_cs, use_container_width=True)
+
+    # 1. PETA 2D INTERAKTIF BASEMAP SATELIT (MENAMPILKAN GARIS SAYATAN AKTIF)
     st.subheader(f"🛰️ Peta 2D Citra Satelit & Analisis Geologi — {layer_pilihan}")
     img_b64 = raster_ke_base64_png(color_arr, layer_pilihan)
     koordinat_sudut = [
@@ -882,6 +974,14 @@ if "hasil_prospeksi" in st.session_state:
     ]
 
     fig2d = go.Figure()
+
+    # Garis penanda sayatan cross-section di peta 2D
+    fig2d.add_trace(go.Scattermap(
+        lon=sayatan_lons, lat=sayatan_lats,
+        mode="lines",
+        line=dict(color="#ffff00", width=2),
+        name="✂️ Garis Sayatan Penampang Aktif"
+    ))
 
     if has_float:
         for idx_j, tr in enumerate(jalur_lacak):
@@ -998,8 +1098,8 @@ if "hasil_prospeksi" in st.session_state:
         map=dict(
             style="white-bg",
             layers=map_layers,
-            center=dict(lat=center_lat, lon=center_lon),
-            zoom=13.2
+            center=dict(lat=lat_fokus, lon=lon_fokus),
+            zoom=13.5
         ),
         legend=dict(bgcolor="rgba(0,0,0,0.7)", font=dict(color="white"), x=0.01, y=0.99)
     )
@@ -1085,41 +1185,6 @@ if "hasil_prospeksi" in st.session_state:
     )
     st.plotly_chart(fig3d, use_container_width=True)
 
-    # 3. PENAMPANG MELINTANG DINAMIS
-    st.subheader("📐 Penampang Melintang (Cross-Section): Topografi, Lapisan Saprolit & Zona Target")
-    if has_float:
-        daftar_klaster = df_float["klaster"].dropna().unique().tolist()
-        klaster_pilih = st.radio("Pilih Penampang Klaster:", daftar_klaster, horizontal=True)
-        sub_df = df_float[df_float["klaster"] == klaster_pilih]
-        lat_tengah = float(sub_df["lat"].mean()) if not sub_df.empty else center_lat
-    else:
-        lat_tengah = st.slider(
-            "Geser Garis Sayatan Latitude (Utara ↔ Selatan):",
-            float(bounds.bottom), float(bounds.top),
-            float(df_recon["lat"].iloc[0]) if not df_recon.empty else center_lat,
-            format="%.5f"
-        )
-
-    row_idx = int(np.clip((lat_tengah - transform.f) / transform.e, 0, rows - 1))
-    profil_x = xs
-    profil_elev = dem_arr[row_idx, :]
-    profil_mpi = mpi_arr[row_idx, :]
-    profil_soil = soil_arr[row_idx, :]
-    batas_saprolit = profil_elev - (4.0 + profil_soil * 12.0)
-    estimasi_zona_bawah = profil_elev - (18.0 + (1.0 - profil_mpi) * 35.0)
-
-    fig_cs = go.Figure()
-    fig_cs.add_trace(go.Scatter(x=profil_x, y=profil_elev, fill="tozeroy", name="Permukaan Topografi (mdpl)", line=dict(color="#2c3e50", width=3)))
-    fig_cs.add_trace(go.Scatter(x=profil_x, y=batas_saprolit, name="Estimasi Dasar Lapisan Tanah / Saprolit (SoilGrids)", line=dict(color="#d35400", width=2, dash="dash")))
-    fig_cs.add_trace(go.Scatter(x=profil_x, y=estimasi_zona_bawah, name="Estimasi Zona Target Bedrock Termineralisasi", line=dict(color="#e74c3c", width=2, dash="dot")))
-    fig_cs.update_layout(
-        height=350,
-        xaxis_title="Longitude (Barat ➡️ Timur)",
-        yaxis_title="Elevasi (mdpl)",
-        hovermode="x unified"
-    )
-    st.plotly_chart(fig_cs, use_container_width=True)
-
     # 4. HASIL DATA ANALISIS SEJARAH STRUKTUR BUMI & EVOLUSI TEKTONIK
     st.subheader("🕰️ Hasil Analisis Sejarah Struktur Bumi, Evolusi Tektonik & Kronologi Lahan")
     df_sejarah_sintesis = pd.DataFrame([
@@ -1156,7 +1221,7 @@ if "hasil_prospeksi" in st.session_state:
         st.subheader("🎯 Hasil Analisis Mineral Target & Koordinat Singkapan Primer")
         st.dataframe(
             df_outcrop[[
-                "kode_target", "sumber_float", "tipe_endapan", "mineral_target",
+                "kode_target", "sumber_float", "klaster", "tipe_endapan", "mineral_target",
                 "kronologi_lahan", "kontrol_struktur", "dasar_analisis",
                 "lat_target", "lon_target", "elev_target", "jarak_hulu_m", "naik_elevasi_m", "skor_mpi"
             ]],
@@ -1176,7 +1241,7 @@ if "hasil_prospeksi" in st.session_state:
         st.subheader("🧭 Panduan Titik Survei Awal (Belum Ada Data Float)")
         st.dataframe(
             df_all_targets[[
-                "kode_target", "jenis_titik", "lat", "lon", "elevasi_mdpl",
+                "kode_target", "klaster_zona", "jenis_titik", "lat", "lon", "elevasi_mdpl",
                 "skor_mpi", "kontrol_struktur", "kronologi_lahan", "litologi_lokal", "tipe_endapan", "potensi_mineral"
             ]],
             use_container_width=True
