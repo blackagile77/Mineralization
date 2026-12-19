@@ -1,0 +1,10 @@
+streamlit
+earthengine-api
+geemap
+geopandas
+rasterio
+plotly
+scipy
+numpy
+pandas
+shapely
