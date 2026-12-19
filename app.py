@@ -15,7 +15,7 @@ import os, zipfile, tempfile, urllib.request, urllib.parse, json, io, base64
 
 st.set_page_config(page_title="3D Prospeksi Emas, Sejarah Struktur & Geologi Satelit", layout="wide")
 st.title("⛏️ Pemodelan Prospeksi Emas 2D/3D, Sejarah Struktur Bumi & Geologi Satelit")
-st.caption("Integrasi Multi-Sensor: Resolusi Tinggi 10–15 m, Jaringan Sungai Optik-DEM & Jalan, Kebulatan Float, Geologi Otomatis & Sejarah Struktur")
+st.caption("Integrasi Multi-Sensor: Resolusi Tinggi 10–15 m, Ekstraksi Sungai Lembah-Spektral & Jalan, Kebulatan Float, Geologi Otomatis & Sejarah Struktur")
 
 @st.cache_data
 def muat_data_float_default():
@@ -103,7 +103,7 @@ with st.sidebar:
     opasitas_2d = st.slider("Opasitas Overlay Peta 2D", 0.0, 1.0, 0.55, 0.05)
 
     st.subheader("🗺️ Overlay Jaringan Sungai & Jalan")
-    tampilkan_sungai = st.checkbox("🌊 Tampilkan Sungai Utama & Anak Sungai (Optik + DEM)", value=True)
+    tampilkan_sungai = st.checkbox("🌊 Tampilkan Sungai Utama & Anak Sungai (Lembah + Optik)", value=True)
     tampilkan_jalan = st.checkbox("🛣️ Tampilkan Jalan Utama, Jalan Lokal & Setapak", value=True)
 
     jalankan = st.button("🚀 Jalankan Analisis Presisi 10–15 m", type="primary", use_container_width=True)
@@ -213,11 +213,119 @@ def ambil_jaringan_jalan_dan_sungai_osm(bounds):
         "sungai_osm_lat": sungai_osm_lat
     }
 
+def tipis_skeleton_biner(mask_bin):
+    """
+    Menipiskan koridor sungai biner menjadi garis tengah (centerline) 1-piksel
+    menggunakan Zhang-Suen thinning tanpa ketergantungan library tambahan.
+    """
+    img = mask_bin.astype(np.uint8).copy()
+    changing = True
+    while changing:
+        changing = False
+        for step in (0, 1):
+            p2 = img[:-2, 1:-1]
+            p3 = img[:-2, 2:]
+            p4 = img[1:-1, 2:]
+            p5 = img[2:, 2:]
+            p6 = img[2:, 1:-1]
+            p7 = img[2:, :-2]
+            p8 = img[1:-1, :-2]
+            p9 = img[:-2, :-2]
+            center = img[1:-1, 1:-1]
+
+            neighbors = p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9
+            transitions = (
+                ((p2 == 0) & (p3 == 1)).astype(np.uint8) +
+                ((p3 == 0) & (p4 == 1)).astype(np.uint8) +
+                ((p4 == 0) & (p5 == 1)).astype(np.uint8) +
+                ((p5 == 0) & (p6 == 1)).astype(np.uint8) +
+                ((p6 == 0) & (p7 == 1)).astype(np.uint8) +
+                ((p7 == 0) & (p8 == 1)).astype(np.uint8) +
+                ((p8 == 0) & (p9 == 1)).astype(np.uint8) +
+                ((p9 == 0) & (p2 == 1)).astype(np.uint8)
+            )
+            if step == 0:
+                cond1 = (p2 * p4 * p6) == 0
+                cond2 = (p4 * p6 * p8) == 0
+            else:
+                cond1 = (p2 * p4 * p8) == 0
+                cond2 = (p2 * p6 * p8) == 0
+
+            rem = (center == 1) & (neighbors >= 2) & (neighbors <= 6) & (transitions == 1) & cond1 & cond2
+            if np.any(rem):
+                center[rem] = 0
+                changing = True
+    return img
+
 def ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, resolusi_m):
+    """
+    1. Mengekstrak langsung garis tengah sungai utama berkelok dari koridor
+       Lembah Datar + Spektral Air Keruh/Pasir (band WATER_MASK) via skeletonization.
+    2. Mengekstrak anak sungai perbukitan dari DEM yang dipahat koridor sungai utama.
+    """
     rows, cols = dem_arr.shape
     if rows < 12 or cols < 12:
         return {"alur_besar_lon": [], "alur_besar_lat": [], "alur_kecil_lon": [], "alur_kecil_lat": []}
 
+    water_clean = np.nan_to_num(water_arr.astype(np.float32), nan=0.0)
+    alur_besar_lon, alur_besar_lat = [], []
+
+    # BAGIAN A: Rangkai garis tengah langsung dari koridor sungai lembah-spektral yang terdeteksi
+    mask_koridor = (water_clean >= 0.45).astype(np.uint8)
+    # Tutup celah kecil (closing 3x3) agar sungai yang tertutup kanopi pohon tetap tersambung
+    m_pad = np.pad(mask_koridor, 1, mode="constant")
+    dilated = (
+        m_pad[:-2, :-2] | m_pad[:-2, 1:-1] | m_pad[:-2, 2:] |
+        m_pad[1:-1, :-2] | m_pad[1:-1, 1:-1] | m_pad[1:-1, 2:] |
+        m_pad[2:, :-2] | m_pad[2:, 1:-1] | m_pad[2:, 2:]
+    )
+    d_pad = np.pad(dilated, 1, mode="constant")
+    closed = (
+        d_pad[:-2, :-2] & d_pad[:-2, 1:-1] & d_pad[:-2, 2:] &
+        d_pad[1:-1, :-2] & d_pad[1:-1, 1:-1] & d_pad[1:-1, 2:] &
+        d_pad[2:, :-2] & d_pad[2:, 1:-1] & d_pad[2:, 2:]
+    )
+
+    skel = tipis_skeleton_biner(closed)
+    skel_pts = set(zip(*np.where(skel == 1)))
+
+    # Urutkan piksel skeleton menjadi poliline berkelok
+    adj = {}
+    for (r, c) in skel_pts:
+        nbrs = []
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                if dr == 0 and dc == 0:
+                    continue
+                if (r + dr, c + dc) in skel_pts:
+                    nbrs.append((r + dr, c + dc))
+        adj[(r, c)] = nbrs
+
+    visited_nodes = set()
+    endpoints = [pt for pt, nb in adj.items() if len(nb) != 2] + list(adj.keys())
+    for start_pt in endpoints:
+        if start_pt in visited_nodes or not adj.get(start_pt):
+            continue
+        chain = [start_pt]
+        visited_nodes.add(start_pt)
+        curr = start_pt
+        while True:
+            next_cands = [n for n in adj.get(curr, []) if n not in visited_nodes]
+            if not next_cands:
+                break
+            nxt = next_cands[0]
+            visited_nodes.add(nxt)
+            chain.append(nxt)
+            curr = nxt
+
+        if len(chain) >= 6:
+            raw_lons = [float(transform.c + c * transform.a) for (_, c) in chain]
+            raw_lats = [float(transform.f + r * transform.e) for (r, _) in chain]
+            sm_lons, sm_lats = haluskan_poliline_koordinat(raw_lons, raw_lats, iterasi=2)
+            alur_besar_lon.extend(sm_lons + [None])
+            alur_besar_lat.extend(sm_lats + [None])
+
+    # BAGIAN B: Ekstrak anak sungai perbukitan dari DEM yang dipahat koridor sungai
     dem_pad = np.pad(dem_arr.astype(np.float64), 1, mode="edge")
     dem_smooth = (
         dem_pad[:-2, :-2] + dem_pad[:-2, 1:-1] + dem_pad[:-2, 2:] +
@@ -225,16 +333,8 @@ def ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, resolusi_m):
         dem_pad[2:, :-2] + dem_pad[2:, 1:-1] + dem_pad[2:, 2:]
     ) / 10.0
 
-    water_clean = np.nan_to_num(water_arr.astype(np.float64), nan=0.0)
-    w_pad = np.pad(water_clean, 1, mode="edge")
-    water_smooth = (
-        w_pad[:-2, :-2] + w_pad[:-2, 1:-1] + w_pad[:-2, 2:] +
-        w_pad[1:-1, :-2] + w_pad[1:-1, 1:-1] * 2.0 + w_pad[1:-1, 2:] +
-        w_pad[2:, :-2] + w_pad[2:, 1:-1] + w_pad[2:, 2:]
-    ) / 10.0
-
     rr_idx, cc_idx = np.meshgrid(np.arange(rows), np.arange(cols), indexing="ij")
-    dem_hydro = dem_smooth - (water_smooth * 15.0) + (rr_idx * 1e-4 + cc_idx * 7e-5)
+    dem_hydro = dem_smooth - (water_clean * 18.0) + (rr_idx * 1e-4 + cc_idx * 7e-5)
 
     next_r = np.full((rows, cols), -1, dtype=np.int32)
     next_c = np.full((rows, cols), -1, dtype=np.int32)
@@ -256,7 +356,7 @@ def ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, resolusi_m):
             next_r[r, c] = br
             next_c[r, c] = bc
 
-    acc = np.where(water_smooth > 0.25, 25.0, 1.0).astype(np.float32)
+    acc = np.ones((rows, cols), dtype=np.float32)
     flat_order = np.argsort(dem_hydro.ravel())[::-1]
     for idx_flat in flat_order:
         r = idx_flat // cols
@@ -266,8 +366,8 @@ def ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, resolusi_m):
             acc[nr, nc] += acc[r, c]
 
     total_px = rows * cols
-    ambang_kecil = max(40.0, total_px * 0.0014)
-    ambang_besar = max(160.0, total_px * 0.0065)
+    ambang_kecil = max(45.0, total_px * 0.0016)
+    ambang_besar = max(220.0, total_px * 0.009)
 
     in_deg_kecil = np.zeros((rows, cols), dtype=np.int32)
     for r in range(1, rows - 1):
@@ -277,9 +377,7 @@ def ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, resolusi_m):
                 if nr >= 0 and nc >= 0 and acc[nr, nc] >= ambang_kecil:
                     in_deg_kecil[nr, nc] += 1
 
-    alur_besar_lon, alur_besar_lat = [], []
     alur_kecil_lon, alur_kecil_lat = [], []
-
     visited_edge = set()
     start_nodes = []
     for r in range(1, rows - 1):
@@ -290,22 +388,19 @@ def ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, resolusi_m):
 
     for _, sr, sc in start_nodes:
         curr_r, curr_c = sr, sc
-        seg_lons, seg_lats, seg_acc, seg_water = [], [], [], []
+        seg_lons, seg_lats, seg_acc = [], [], []
         while 0 <= curr_r < rows and 0 <= curr_c < cols and acc[curr_r, curr_c] >= ambang_kecil:
-            lon_pt = float(transform.c + curr_c * transform.a)
-            lat_pt = float(transform.f + curr_r * transform.e)
-            seg_lons.append(lon_pt)
-            seg_lats.append(lat_pt)
+            if closed[curr_r, curr_c] == 1 and len(alur_besar_lon) > 0:
+                seg_lons.append(float(transform.c + curr_c * transform.a))
+                seg_lats.append(float(transform.f + curr_r * transform.e))
+                seg_acc.append(float(acc[curr_r, curr_c]))
+                break
+            seg_lons.append(float(transform.c + curr_c * transform.a))
+            seg_lats.append(float(transform.f + curr_r * transform.e))
             seg_acc.append(float(acc[curr_r, curr_c]))
-            seg_water.append(float(water_smooth[curr_r, curr_c]))
 
             nr, nc = next_r[curr_r, curr_c], next_c[curr_r, curr_c]
             if nr < 0 or nc < 0 or (curr_r, curr_c, nr, nc) in visited_edge:
-                if nr >= 0 and nc >= 0:
-                    seg_lons.append(float(transform.c + nc * transform.a))
-                    seg_lats.append(float(transform.f + nr * transform.e))
-                    seg_acc.append(float(acc[nr, nc]))
-                    seg_water.append(float(water_smooth[nr, nc]))
                 break
             visited_edge.add((curr_r, curr_c, nr, nc))
             curr_r, curr_c = nr, nc
@@ -313,17 +408,13 @@ def ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, resolusi_m):
                 seg_lons.append(float(transform.c + curr_c * transform.a))
                 seg_lats.append(float(transform.f + curr_r * transform.e))
                 seg_acc.append(float(acc[curr_r, curr_c]))
-                seg_water.append(float(water_smooth[curr_r, curr_c]))
                 break
 
         if len(seg_lons) < 4:
             continue
 
         sm_lons, sm_lats = haluskan_poliline_koordinat(seg_lons, seg_lats, iterasi=2)
-        median_acc = float(np.median(seg_acc))
-        max_water = float(np.max(seg_water))
-
-        if median_acc >= ambang_besar or max_water > 0.25:
+        if float(np.median(seg_acc)) >= ambang_besar and len(alur_besar_lon) == 0:
             alur_besar_lon.extend(sm_lons + [None])
             alur_besar_lat.extend(sm_lats + [None])
         else:
@@ -900,7 +991,7 @@ if jalankan:
         st.error("Silakan unggah file Excel (.xlsx), .csv, atau .geojson titik float pada panel sebelah kiri.")
         st.stop()
 
-    with st.spinner(f"Memproses analisis resolusi tinggi (10–15 m), jaringan sungai optik-DEM & multi-sensor untuk {nama_proyek}..."):
+    with st.spinner(f"Memproses analisis resolusi tinggi (10–15 m), ekstraksi sungai lembah-spektral & multi-sensor untuk {nama_proyek}..."):
         koneksi_gee(PROJECT_ID_DEFAULT)
 
         df_float, gdf_float = proses_input_float(mode_float, uploaded_float)
@@ -932,7 +1023,7 @@ if jalankan:
         tpi_ridge = dem.subtract(dem_mean_nb).abs().rename("TPI_Morfotektonik")
         terrain_dissection = dem.subtract(dem.focal_mean(radius=90, units="meters")).abs().add(slope.divide(45.0))
 
-        valley_concavity = dem.focal_mean(radius=120, units="meters").subtract(dem).max(0)
+        valley_concavity = dem.focal_mean(radius=150, units="meters").subtract(dem).max(0)
         slope_inv = ee.Image(1.0).divide(slope.add(1.0))
         spi = valley_concavity.multiply(slope_inv).log1p().rename("SPI")
 
@@ -981,12 +1072,20 @@ if jalankan:
             ee.Image.constant([0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.2, 0.2]).rename(["B2", "B3", "B4", "B8", "B8A", "B11", "B12", "SCL"])
         )).clip(roi).unmask(0.1)
 
-        # Deteksi Badan Air Optik (MNDWI + NDWI Sentinel-2) & JRC Global Surface Water
+        # FUSI DETEKSI SUNGAI KERUH, GOSONG PASIR & LEMBAH DATAR (TROPIS)
         mndwi = s2.normalizedDifference(["B3", "B11"]).rename("MNDWI")
         ndwi  = s2.normalizedDifference(["B3", "B8"]).rename("NDWI")
+        ndvi  = s2.normalizedDifference(["B8", "B4"]).rename("NDVI")
         jrc_occ = ee.Image("JRC/GSW1_4/GlobalSurfaceWater").select("occurrence").clip(roi).unmask(0)
-        water_optik = mndwi.gt(-0.08).Or(ndwi.gt(-0.05)).Or(jrc_occ.gt(5))
-        water_mask = water_optik.focal_max(radius=15, units="meters").focal_min(radius=10, units="meters").toFloat().rename("WATER_MASK")
+
+        # Koridor dasar lembah (elevasi lebih rendah dari rata-rata sekitar 180m & kemiringan landai < 12 derajat)
+        is_valley_floor = dem_mean_nb.subtract(dem).gt(1.2).And(slope.lt(12.0))
+        # Di dalam dasar lembah, piksel dengan vegetasi rendah (NDVI < 0.48) atau sinyal air/lumpur adalah badan sungai & gosong pasir
+        river_valley_spectral = is_valley_floor.And(ndvi.lt(0.48).Or(mndwi.gt(-0.22)).Or(ndwi.gt(-0.20)))
+        water_open = mndwi.gt(-0.08).Or(ndwi.gt(-0.05)).Or(jrc_occ.gt(5))
+
+        water_combined = river_valley_spectral.Or(water_open)
+        water_mask = water_combined.focal_max(radius=15, units="meters").focal_min(radius=10, units="meters").toFloat().rename("WATER_MASK")
 
         iron_oxide = s2.select("B4").divide(s2.select("B2").max(0.001)).rename("Iron_Oxide")
         clay_index = s2.select("B11").divide(s2.select("B12").max(0.001)).rename("Clay_Argillic")
@@ -1141,7 +1240,7 @@ if jalankan:
             "history_arr": history_arr,
             "water_arr": water_arr,
             "jaringan_osm": jaringan_osm,
-            "jaringan_alur_dem_optik": jaringan_alur_dem,
+            "jaringan_alur_lembah_v3": jaringan_alur_dem,
             "transform": transform,
             "bounds": bounds,
             "df_float": df_float,
@@ -1159,7 +1258,7 @@ if jalankan:
 if "hasil_prospeksi" in st.session_state:
     res = st.session_state["hasil_prospeksi"]
     st.info(res["info_roi"])
-    st.caption(f"Luas area analisis: **{res['area_km2']:.2f} km²** | Resolusi efektif presisi tinggi: **{res['auto_scale']} m** | 13-Band Geologi Otomatis, Jaringan Sungai Optik-DEM & Multi-Satelit")
+    st.caption(f"Luas area analisis: **{res['area_km2']:.2f} km²** | Resolusi efektif presisi tinggi: **{res['auto_scale']} m** | 13-Band Geologi Otomatis, Ekstraksi Sungai Lembah-Spektral & Multi-Satelit")
 
     dem_arr         = res["dem_arr"]
     mpi_arr         = res["mpi_arr"]
@@ -1186,7 +1285,7 @@ if "hasil_prospeksi" in st.session_state:
     gdf_all_targets = res["gdf_all_targets"]
 
     jaringan_osm = res.get("jaringan_osm") or ambil_jaringan_jalan_dan_sungai_osm(bounds)
-    jaringan_alur_dem = res.get("jaringan_alur_dem_optik") or ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, res["auto_scale"])
+    jaringan_alur_dem = res.get("jaringan_alur_lembah_v3") or ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, res["auto_scale"])
 
     if "geo_grid" in res and "df_geologi_auto" in res:
         geo_grid = res["geo_grid"]
@@ -1750,8 +1849,8 @@ if "hasil_prospeksi" in st.session_state:
                 lon=jaringan_alur_dem["alur_besar_lon"],
                 lat=jaringan_alur_dem["alur_besar_lat"],
                 mode="lines",
-                line=dict(color="rgba(41, 182, 246, 0.90)", width=2.2),
-                name="🌊 Sungai Utama (Optik + DEM)"
+                line=dict(color="rgba(41, 182, 246, 0.92)", width=2.4),
+                name="🌊 Sungai Utama (Lembah + Spektral)"
             ))
         if jaringan_osm["sungai_osm_lon"]:
             fig2d.add_trace(go.Scattermap(
@@ -1975,7 +2074,7 @@ if "hasil_prospeksi" in st.session_state:
                 z=z_ab,
                 mode="lines",
                 line=dict(color="rgba(41, 182, 246, 0.92)", width=3.4),
-                name="🌊 Sungai Utama (Optik + DEM)"
+                name="🌊 Sungai Utama (Lembah + Spektral)"
             ))
         if jaringan_osm["sungai_osm_lon"]:
             z_so = [z + 1.6 if z is not None else None for z in ambil_elevasi_murni(jaringan_osm["sungai_osm_lon"], jaringan_osm["sungai_osm_lat"])]
