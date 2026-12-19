@@ -12,32 +12,71 @@ from matplotlib.colors import ListedColormap
 from PIL import Image
 import os, zipfile, tempfile, urllib.request, json, io, base64
 
-st.set_page_config(page_title="3D Prospeksi Emas - Koperasi Buhuta Mining Gold", layout="wide")
+st.set_page_config(page_title="3D Prospeksi Emas Multi-Lokasi", layout="wide")
 st.title("⛏️ Pemodelan Prospeksi Emas 2D & 3D Multi-Satelit (GEE + DEM + Kalibrasi Float)")
-st.caption("Blok Dulupi (Formasi Diorit Boliohuto & Batuan Gunungapi Pinogu) | Koperasi Buhuta Mining Gold")
+st.caption("Platform Evaluasi Eksplorasi Dinamis (Multi-Tapak Proyek & Kalibrasi Sampel Lapangan)")
+
+@st.cache_data
+def muat_data_float_default():
+    data_float = [
+        {"id": "DLP-1", "klaster": "Klaster 1 (Diorit)", "lat": 0.540902, "lon": 122.441890, "litologi": "Gossan - Kuarsa Limonitik", "bobot": 0.75},
+        {"id": "DLP-2", "klaster": "Klaster 1 (Diorit)", "lat": 0.540784, "lon": 122.442004, "litologi": "Gossan / Iron Cap (Hematit)", "bobot": 0.85},
+        {"id": "DLP-3", "klaster": "Klaster 1 (Diorit)", "lat": 0.540716, "lon": 122.442025, "litologi": "Gossan Argilik (Angular)", "bobot": 0.95},
+        {"id": "DLP-4", "klaster": "Klaster 1 (Diorit)", "lat": 0.540646, "lon": 122.442069, "litologi": "Gossan Hematit-Magnetit (<100m)", "bobot": 1.00},
+        {"id": "DLP-5", "klaster": "Klaster 1 (Diorit)", "lat": 0.540596, "lon": 122.442086, "litologi": "Gossan Vuggy Eks-Sulfida", "bobot": 0.95},
+        {"id": "DLP-6", "klaster": "Klaster 1 (Diorit)", "lat": 0.540686, "lon": 122.442044, "litologi": "Quartz Vein Breccia", "bobot": 1.00},
+        {"id": "DLP-1-A", "klaster": "Klaster 2 (Pinogu)", "lat": 0.525398, "lon": 122.424415, "litologi": "Milky Quartz Vein", "bobot": 0.80},
+        {"id": "DLP-2-A", "klaster": "Klaster 2 (Pinogu)", "lat": 0.525199, "lon": 122.424814, "litologi": "Alterasi Silika Kuat", "bobot": 0.85},
+        {"id": "DLP-3-A", "klaster": "Klaster 2 (Pinogu)", "lat": 0.524881, "lon": 122.424679, "litologi": "Vuggy Quartz Vein Epitermal", "bobot": 1.00},
+        {"id": "DLP-4-A", "klaster": "Klaster 2 (Pinogu)", "lat": 0.524469, "lon": 122.424661, "litologi": "Oxidized Quartz Vein", "bobot": 0.95},
+        {"id": "DLP-5-A", "klaster": "Klaster 2 (Pinogu)", "lat": 0.524444, "lon": 122.424795, "litologi": "Gossan Hematit-Limonitik", "bobot": 0.85},
+    ]
+    return pd.DataFrame(data_float)
 
 with st.sidebar:
     st.header("⚙️ Pengaturan & Koneksi GEE")
     project_id = st.text_input("Google Cloud / GEE Project ID", value="mineralization-518205")
-    
-    st.subheader("📂 Batas Area Fokus (Opsional)")
+    nama_proyek = st.text_input("Nama Blok / Proyek", value="Blok Dulupi (Acuan Awal)")
+
+    st.subheader("📂 1. Input Tapak Proyek Baru")
     uploaded_zip = st.file_uploader("Upload Tapak_Proyek.zip (.shp, .shx, .dbf, .prj)", type=["zip"])
-    buffer_m = st.slider("Radius Buffer jika tanpa SHP (meter)", 300, 1500, 600, step=100)
+    buffer_m = st.slider("Radius Buffer jika tanpa SHP (meter)", 300, 2000, 600, step=100)
     resolusi_m = st.slider("Resolusi Grid Raster (meter)", 15, 60, 30, step=5)
-    
-    st.subheader("⚖️ Pembobotan Model (MPI)")
+
+    st.subheader("📍 2. Input Sampel Float Baru (Opsional)")
+    mode_float = st.radio(
+        "Sumber Data Float:",
+        ["Gunakan Data Acuan (Dulupi)", "Upload File Float Baru (.csv / .geojson)", "Tanpa Titik Float (Hanya Satelit & Tapak)"]
+    )
+    uploaded_float = None
+    if mode_float == "Upload File Float Baru (.csv / .geojson)":
+        uploaded_float = st.file_uploader("Upload Titik Float (.csv atau .geojson)", type=["csv", "geojson", "json"])
+        template_csv = muat_data_float_default().to_csv(index=False).encode("utf-8")
+        st.download_button(
+            label="📄 Download Template CSV Float",
+            data=template_csv,
+            file_name="Template_Input_Float_Baru.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+
+    st.subheader("🧭 3. Vektor Hulu & Pembobotan (MPI)")
+    az1 = st.number_input("Azimuth Proyeksi Hulu 1 (°)", min_value=0.0, max_value=360.0, value=135.0, step=2.5)
+    az2 = st.number_input("Azimuth Proyeksi Hulu 2 (°)", min_value=0.0, max_value=360.0, value=202.5, step=2.5)
+    jarak_hulu = st.slider("Jarak Proyeksi Hulu (meter)", 50, 500, 200, step=25)
+
     w_iron   = st.slider("Bobot Oksida Besi / Gossan (S2)", 0.0, 0.5, 0.22, 0.01)
     w_clay   = st.slider("Bobot Alterasi Lempung / Argilik (S2)", 0.0, 0.5, 0.23, 0.01)
     w_s1     = st.slider("Bobot Struktur Sesar Radar (Sentinel-1)", 0.0, 0.5, 0.15, 0.01)
-    w_kontak = st.slider("Bobot Zona Kontak Diorit-Pinogu (S2)", 0.0, 0.5, 0.15, 0.01)
-    w_prox   = st.slider("Bobot Proyeksi Hulu Float (200m)", 0.0, 0.5, 0.15, 0.01)
+    w_kontak = st.slider("Bobot Zona Kontak Litologi Lokal (S2)", 0.0, 0.5, 0.15, 0.01)
+    w_prox   = st.slider("Bobot Proyeksi Hulu Float", 0.0, 0.5, 0.15, 0.01)
     w_ndmi   = st.slider("Bobot Paleochannel / Kelembapan (NDMI)", 0.0, 0.5, 0.10, 0.01)
 
     st.subheader("🎛️ Tampilan Peta 2D, 3D & Penampang")
     z_exag = st.slider("Vertical Exaggeration (Z-Scale 3D)", 1.0, 4.0, 1.8, 0.1)
     layer_pilihan = st.selectbox(
         "Layer Permukaan 2D & 3D",
-        ["Mineral Prospectivity Index (MPI)", "Peta Sebaran Litologi (Diorit vs Pinogu)", "Indeks Gossan (Iron Oxide)", "Jebakan Aluvial (SPI)"]
+        ["Mineral Prospectivity Index (MPI)", "Peta Sebaran Litologi Lokal (Mafik vs Silisik)", "Indeks Gossan (Iron Oxide)", "Jebakan Aluvial (SPI)"]
     )
     opasitas_2d = st.slider("Opasitas Overlay Layer pada Peta 2D", 0.0, 1.0, 0.55, 0.05)
     jalankan = st.button("🚀 Jalankan Analisis & Render Peta", type="primary", use_container_width=True)
@@ -53,39 +92,58 @@ def koneksi_gee(proj_id):
     else:
         ee.Initialize(project=proj_id.strip())
 
-@st.cache_data
-def muat_data_float():
-    data_float = [
-        {"id": "DLP-1", "klaster": "Klaster 1 (Diorit)", "lat": 0.540902, "lon": 122.441890, "litologi": "Gossan - Kuarsa Limonitik", "bobot": 0.75},
-        {"id": "DLP-2", "klaster": "Klaster 1 (Diorit)", "lat": 0.540784, "lon": 122.442004, "litologi": "Gossan / Iron Cap (Hematit)", "bobot": 0.85},
-        {"id": "DLP-3", "klaster": "Klaster 1 (Diorit)", "lat": 0.540716, "lon": 122.442025, "litologi": "Gossan Argilik (Angular)", "bobot": 0.95},
-        {"id": "DLP-4", "klaster": "Klaster 1 (Diorit)", "lat": 0.540646, "lon": 122.442069, "litologi": "Gossan Hematit-Magnetit (<100m)", "bobot": 1.00},
-        {"id": "DLP-5", "klaster": "Klaster 1 (Diorit)", "lat": 0.540596, "lon": 122.442086, "litologi": "Gossan Vuggy Eks-Sulfida", "bobot": 0.95},
-        {"id": "DLP-6", "klaster": "Klaster 1 (Diorit)", "lat": 0.540686, "lon": 122.442044, "litologi": "Quartz Vein Breccia", "bobot": 1.00},
-        {"id": "DLP-1-A", "klaster": "Klaster 2 (Pinogu)", "lat": 0.525398, "lon": 122.424415, "litologi": "Milky Quartz Vein", "bobot": 0.80},
-        {"id": "DLP-2-A", "klaster": "Klaster 2 (Pinogu)", "lat": 0.525199, "lon": 122.424814, "litologi": "Alterasi Silika Kuat", "bobot": 0.85},
-        {"id": "DLP-3-A", "klaster": "Klaster 2 (Pinogu)", "lat": 0.524881, "lon": 122.424679, "litologi": "Vuggy Quartz Vein Epitermal", "bobot": 1.00},
-        {"id": "DLP-4-A", "klaster": "Klaster 2 (Pinogu)", "lat": 0.524469, "lon": 122.424661, "litologi": "Oxidized Quartz Vein", "bobot": 0.95},
-        {"id": "DLP-5-A", "klaster": "Klaster 2 (Pinogu)", "lat": 0.524444, "lon": 122.424795, "litologi": "Gossan Hematit-Limonitik", "bobot": 0.85},
-    ]
-    df = pd.DataFrame(data_float)
+def proses_input_float(mode, file_up):
+    if mode == "Tanpa Titik Float (Hanya Satelit & Tapak)":
+        return pd.DataFrame(), gpd.GeoDataFrame()
+    if mode == "Upload File Float Baru (.csv / .geojson)" and file_up is not None:
+        if file_up.name.endswith(".csv"):
+            df = pd.read_csv(file_up)
+            df.columns = [c.strip().lower() for c in df.columns]
+            if "id" not in df.columns:
+                df["id"] = [f"FLT-{i+1}" for i in range(len(df))]
+            if "klaster" not in df.columns:
+                df["klaster"] = "Klaster Utama"
+            if "litologi" not in df.columns:
+                df["litologi"] = "Sampel Lapangan"
+            if "bobot" not in df.columns:
+                df["bobot"] = 1.0
+            gdf = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(df["lon"], df["lat"]), crs="EPSG:4326")
+            return df, gdf
+        else:
+            gdf = gpd.read_file(file_up).to_crs("EPSG:4326")
+            gdf["lon"] = gdf.geometry.x
+            gdf["lat"] = gdf.geometry.y
+            if "id" not in gdf.columns:
+                gdf["id"] = [f"FLT-{i+1}" for i in range(len(gdf))]
+            if "klaster" not in gdf.columns:
+                gdf["klaster"] = "Klaster Utama"
+            if "litologi" not in gdf.columns:
+                gdf["litologi"] = "Sampel Lapangan"
+            if "bobot" not in gdf.columns:
+                gdf["bobot"] = 1.0
+            df = pd.DataFrame(gdf.drop(columns="geometry"))
+            return df, gdf
+    df = muat_data_float_default()
     gdf = gpd.GeoDataFrame(df, geometry=gpd.points_from_xy(df.lon, df.lat), crs="EPSG:4326")
     return df, gdf
 
 def buat_proyeksi_hulu(gdf, azimuth_deg, jarak_m=200):
-    gdf_utm = gdf.to_crs("EPSG:32651")
+    if gdf.empty:
+        return gpd.GeoDataFrame(), gpd.GeoDataFrame()
+    epsg_utm = gdf.estimate_utm_crs()
+    gdf_utm = gdf.to_crs(epsg_utm)
     rad = np.radians(azimuth_deg)
     dx = jarak_m * np.sin(rad)
     dy = jarak_m * np.cos(rad)
     lines = [LineString([(pt.x, pt.y), (pt.x + dx, pt.y + dy)]) for pt in gdf_utm.geometry]
     targets = [Point(pt.x + dx, pt.y + dy) for pt in gdf_utm.geometry]
-    gdf_lines = gpd.GeoDataFrame(gdf_utm[["id", "klaster"]], geometry=lines, crs="EPSG:32651").to_crs("EPSG:4326")
-    gdf_targets = gpd.GeoDataFrame(gdf_utm[["id", "klaster"]], geometry=targets, crs="EPSG:32651").to_crs("EPSG:4326")
+    gdf_lines = gpd.GeoDataFrame(gdf_utm[["id", "klaster"]], geometry=lines, crs=epsg_utm).to_crs("EPSG:4326")
+    gdf_targets = gpd.GeoDataFrame(gdf_utm[["id", "klaster"]], geometry=targets, crs=epsg_utm).to_crs("EPSG:4326")
     return gdf_lines, gdf_targets
 
 def raster_ke_base64_png(arr, mode_layer):
     arr_clean = np.nan_to_num(arr, nan=0.0)
-    if mode_layer == "Peta Sebaran Litologi (Diorit vs Pinogu)":
+    if mode_layer == "Peta Sebaran Litologi Lokal (Mafik vs Silisik)":
         norm = np.clip((arr_clean - 1.0), 0.0, 1.0)
         cmap = ListedColormap(["#2ecc71", "#e67e22"])
     elif mode_layer == "Indeks Gossan (Iron Oxide)":
@@ -109,12 +167,19 @@ def raster_ke_base64_png(arr, mode_layer):
     return f"data:image/png;base64,{b64}"
 
 if jalankan:
-    with st.spinner("Menghubungkan ke Google Earth Engine & memproses multi-satelit..."):
+    if uploaded_zip is None and mode_float == "Tanpa Titik Float (Hanya Satelit & Tapak)":
+        st.error("Unggah file Tapak_Proyek.zip terlebih dahulu jika menjalankan analisis tanpa titik sampel float.")
+        st.stop()
+    if mode_float == "Upload File Float Baru (.csv / .geojson)" and uploaded_float is None:
+        st.error("Silakan unggah file .csv atau .geojson titik float baru pada panel sebelah kiri.")
+        st.stop()
+
+    with st.spinner(f"Menghubungkan ke GEE & memproses sebaran geologi untuk {nama_proyek}..."):
         koneksi_gee(project_id)
 
-        df_float, gdf_float = muat_data_float()
-        line_se, target_se = buat_proyeksi_hulu(gdf_float, 135.0, 200)
-        line_ssw, target_ssw = buat_proyeksi_hulu(gdf_float, 202.5, 200)
+        df_float, gdf_float = proses_input_float(mode_float, uploaded_float)
+        line_1, target_1 = buat_proyeksi_hulu(gdf_float, az1, jarak_hulu)
+        line_2, target_2 = buat_proyeksi_hulu(gdf_float, az2, jarak_hulu)
 
         tmp_dir = tempfile.mkdtemp()
         if uploaded_zip is not None:
@@ -127,10 +192,10 @@ if jalankan:
             gdf_roi = gpd.read_file(os.path.join(tmp_dir, shp_list[0])).to_crs("EPSG:4326")
             gdf_roi["geometry"] = gdf_roi.geometry.simplify(0.0001)
             roi = geemap.gdf_to_ee(gdf_roi).geometry().bounds()
-            info_roi = "✅ Menggunakan batas poligon dari Tapak_Proyek.zip"
+            info_roi = f"✅ **{nama_proyek}** — Menggunakan batas poligon dari `{uploaded_zip.name}`"
         else:
             roi = geemap.gdf_to_ee(gdf_float).geometry().bounds().buffer(buffer_m)
-            info_roi = f"ℹ️ Menggunakan area fokus kedua klaster sampel (buffer {buffer_m} m)."
+            info_roi = f"ℹ️ **{nama_proyek}** — Menggunakan area fokus klaster sampel (buffer {buffer_m} m)."
 
         area_km2 = roi.area(10).divide(1e6).getInfo()
         auto_scale = max(resolusi_m, int(np.ceil(np.sqrt((area_km2 * 1e6) / 350000))))
@@ -169,8 +234,9 @@ if jalankan:
         clay_index = s2.select("B11").divide(s2.select("B12").max(0.001)).rename("Clay_Argillic")
         ndmi = s2.normalizedDifference(["B8", "B11"]).rename("NDMI")
 
-        mafic_diorite = s2.select("B11").divide(s2.select("B8").max(0.001)).rename("Mafic_Diorite")
-        silica_pinogu = s2.select("B12").divide(s2.select("B8A").max(0.001)).rename("Silica_Pinogu")
+        # Indeks adaptif satuan batuan lokal (Mafik/Intrusif vs Silisik/Vulkanik-Sedimen)
+        indeks_mafik = s2.select("B11").divide(s2.select("B8").max(0.001)).rename("Mafik_Intrusif")
+        indeks_silisik = s2.select("B12").divide(s2.select("B8A").max(0.001)).rename("Silisik_Vulkanik")
 
         def norm_ee(img, region, scale=auto_scale):
             img_clean = img.rename("val").unmask(0)
@@ -181,28 +247,34 @@ if jalankan:
             safe_diff = ee.Number(ee.Algorithms.If(diff.abs().lt(1e-6), 1.0, diff))
             return img_clean.subtract(p2).divide(safe_diff).clamp(0, 1)
 
-        iron_n   = norm_ee(iron_oxide, roi)
-        clay_n   = norm_ee(clay_index, roi)
-        s1_n     = norm_ee(lineament_s1, roi)
-        ndmi_n   = norm_ee(ndmi, roi)
-        spi_n    = norm_ee(spi, roi)
-        diorit_n = norm_ee(mafic_diorite, roi)
-        pinogu_n = norm_ee(silica_pinogu, roi)
+        iron_n    = norm_ee(iron_oxide, roi)
+        clay_n    = norm_ee(clay_index, roi)
+        s1_n      = norm_ee(lineament_s1, roi)
+        ndmi_n    = norm_ee(ndmi, roi)
+        spi_n     = norm_ee(spi, roi)
+        mafik_n   = norm_ee(indeks_mafik, roi)
+        silisik_n = norm_ee(indeks_silisik, roi)
 
-        peta_litologi = diorit_n.lt(pinogu_n).add(1).rename("Litologi").clip(roi)
+        # Klasifikasi sebaran litologi yang menyesuaikan tapak proyek
+        peta_litologi = mafik_n.lt(silisik_n).add(1).rename("Litologi").clip(roi)
         zona_kontak = peta_litologi.convolve(ee.Kernel.laplacian8()).abs().gt(0).focal_max(radius=45, units="meters")
         kontak_n = zona_kontak.unmask(0).toFloat()
 
-        ee_targets = geemap.gdf_to_ee(pd.concat([target_se, target_ssw]))
-        dist_target = ee_targets.distance(500).unmask(500)
-        prox_n = ee.Image(500).subtract(dist_target).divide(500).clamp(0, 1)
+        if not gdf_float.empty:
+            ee_targets = geemap.gdf_to_ee(pd.concat([target_1, target_2]))
+            dist_target = ee_targets.distance(500).unmask(500)
+            prox_n = ee.Image(500).subtract(dist_target).divide(500).clamp(0, 1)
+            eff_w_prox = w_prox
+        else:
+            prox_n = ee.Image.constant(0)
+            eff_w_prox = 0.0
 
-        total_w = max(w_iron + w_clay + w_s1 + w_kontak + w_prox + w_ndmi, 0.001)
+        total_w = max(w_iron + w_clay + w_s1 + w_kontak + eff_w_prox + w_ndmi, 0.001)
         mpi = (iron_n.multiply(w_iron)
                .add(clay_n.multiply(w_clay))
                .add(s1_n.multiply(w_s1))
                .add(kontak_n.multiply(w_kontak))
-               .add(prox_n.multiply(w_prox))
+               .add(prox_n.multiply(eff_w_prox))
                .add(ndmi_n.multiply(w_ndmi))).divide(total_w).rename("MPI").clip(roi)
 
         stack = ee.Image.cat([
@@ -213,7 +285,7 @@ if jalankan:
             spi_n.toFloat().rename("SPI")
         ]).unmask(0)
 
-        tif_path = os.path.join(tmp_dir, "Hasil_Prospeksi_3D_Dulupi.tif")
+        tif_path = os.path.join(tmp_dir, "Hasil_Prospeksi_MultiSatelit.tif")
         geemap.ee_export_image(stack, filename=tif_path, scale=auto_scale, region=roi, file_per_band=False)
 
         if not os.path.exists(tif_path):
@@ -233,6 +305,7 @@ if jalankan:
             tif_bytes = f_tif.read()
 
         st.session_state["hasil_prospeksi"] = {
+            "nama_proyek": nama_proyek,
             "info_roi": info_roi,
             "area_km2": area_km2,
             "auto_scale": auto_scale,
@@ -245,8 +318,11 @@ if jalankan:
             "bounds": bounds,
             "df_float": df_float,
             "gdf_float": gdf_float,
-            "line_se": line_se,
-            "line_ssw": line_ssw,
+            "line_1": line_1,
+            "line_2": line_2,
+            "az1": az1,
+            "az2": az2,
+            "jarak_hulu": jarak_hulu,
             "tif_bytes": tif_bytes
         }
 
@@ -264,18 +340,22 @@ if "hasil_prospeksi" in st.session_state:
     bounds    = res["bounds"]
     df_float  = res["df_float"].copy()
     gdf_float = res["gdf_float"]
-    line_se   = res["line_se"]
-    line_ssw  = res["line_ssw"]
+    line_1    = res["line_1"]
+    line_2    = res["line_2"]
 
     rows, cols = dem_arr.shape
     xs = np.arange(cols) * transform.a + transform.c
     ys = np.arange(rows) * transform.e + transform.f
     X, Y = np.meshgrid(xs, ys)
 
+    # Hitung persentase sebaran litologi otomatis di tapak proyek
+    persen_mafik = float(np.mean(lit_arr == 1) * 100.0)
+    persen_silisik = float(np.mean(lit_arr == 2) * 100.0)
+
     if layer_pilihan == "Mineral Prospectivity Index (MPI)":
         color_arr, cscale, clabel = mpi_arr, "Turbo", "Skor Prospeksi (MPI)"
-    elif layer_pilihan == "Peta Sebaran Litologi (Diorit vs Pinogu)":
-        color_arr, cscale, clabel = lit_arr, [[0, "#2ecc71"], [1, "#e67e22"]], "1: Diorit | 2: Pinogu"
+    elif layer_pilihan == "Peta Sebaran Litologi Lokal (Mafik vs Silisik)":
+        color_arr, cscale, clabel = lit_arr, [[0, "#2ecc71"], [1, "#e67e22"]], f"1: Mafik ({persen_mafik:.0f}%) | 2: Silisik ({persen_silisik:.0f}%)"
     elif layer_pilihan == "Indeks Gossan (Iron Oxide)":
         color_arr, cscale, clabel = iron_arr, "YlOrRd", "Indeks Gossan"
     else:
@@ -289,9 +369,22 @@ if "hasil_prospeksi" in st.session_state:
             z_vals.append(float(dem_arr[r, c]) + 4.0)
         return z_vals
 
-    df_float["elev_z"] = ambil_elevasi(df_float["lon"], df_float["lat"])
+    has_float = not df_float.empty
+    if has_float:
+        df_float["elev_z"] = ambil_elevasi(df_float["lon"], df_float["lat"])
+        center_lat = float(df_float["lat"].mean())
+        center_lon = float(df_float["lon"].mean())
+    else:
+        center_lat = float((bounds.top + bounds.bottom) / 2.0)
+        center_lon = float((bounds.left + bounds.right) / 2.0)
 
-    # 1. PETA 2D INTERAKTIF BASEMAP SATELIT (MAPLIBRE / SCATTERMAP)
+    # Ringkasan Proporsi Geologi & Zona Target di Tapak Baru
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Sebaran Batuan Mafik / Intrusif", f"{persen_mafik:.1f} %")
+    m2.metric("Sebaran Batuan Silisik / Vulkanik", f"{persen_silisik:.1f} %")
+    m3.metric("Luas Zona Prioritas (MPI > 0.60)", f"{float(np.mean(mpi_arr > 0.60) * res['area_km2']):.2f} km²")
+
+    # 1. PETA 2D INTERAKTIF BASEMAP SATELIT
     st.subheader(f"🛰️ Peta 2D Citra Satelit & Overlay Prospeksi — {layer_pilihan}")
     img_b64 = raster_ke_base64_png(color_arr, layer_pilihan)
     koordinat_sudut = [
@@ -303,28 +396,39 @@ if "hasil_prospeksi" in st.session_state:
 
     fig2d = go.Figure()
 
-    for label_arah, gdf_l, warna_l in [("Proyeksi Hulu SE 135° (200m)", line_se, "yellow"), ("Proyeksi Hulu SSW 202.5° (200m)", line_ssw, "cyan")]:
-        for idx, row_l in gdf_l.iterrows():
-            lx, ly = row_l.geometry.xy
-            fig2d.add_trace(go.Scattermap(
-                lon=list(lx), lat=list(ly),
-                mode="lines",
-                line=dict(color=warna_l, width=3),
-                name=label_arah,
-                showlegend=(idx == 0)
-            ))
+    if has_float:
+        for label_arah, gdf_l, warna_l in [
+            (f"Proyeksi Hulu {res['az1']}° ({res['jarak_hulu']}m)", line_1, "yellow"),
+            (f"Proyeksi Hulu {res['az2']}° ({res['jarak_hulu']}m)", line_2, "cyan")
+        ]:
+            for idx, row_l in gdf_l.iterrows():
+                lx, ly = row_l.geometry.xy
+                fig2d.add_trace(go.Scattermap(
+                    lon=list(lx), lat=list(ly),
+                    mode="lines",
+                    line=dict(color=warna_l, width=3),
+                    name=label_arah,
+                    showlegend=(idx == 0)
+                ))
 
-    fig2d.add_trace(go.Scattermap(
-        lon=df_float["lon"], lat=df_float["lat"],
-        mode="markers+text",
-        text=df_float["id"],
-        textposition="top center",
-        textfont=dict(color="white", size=11),
-        marker=dict(size=10, color="red"),
-        customdata=np.stack((df_float["klaster"], df_float["litologi"], df_float["elev_z"].round(1)), axis=-1),
-        hovertemplate="<b>%{text}</b><br>%{customdata[0]}<br>Litologi: %{customdata[1]}<br>Elevasi: %{customdata[2]} mdpl<extra></extra>",
-        name="Sampel Float Lapangan"
-    ))
+        fig2d.add_trace(go.Scattermap(
+            lon=df_float["lon"], lat=df_float["lat"],
+            mode="markers+text",
+            text=df_float["id"],
+            textposition="top center",
+            textfont=dict(color="white", size=11),
+            marker=dict(size=10, color="red"),
+            customdata=np.stack((df_float["klaster"], df_float["litologi"], df_float["elev_z"].round(1)), axis=-1),
+            hovertemplate="<b>%{text}</b><br>%{customdata[0]}<br>Litologi: %{customdata[1]}<br>Elevasi: %{customdata[2]} mdpl<extra></extra>",
+            name="Sampel Float Lapangan"
+        ))
+    else:
+        fig2d.add_trace(go.Scattermap(
+            lon=[center_lon], lat=[center_lat],
+            mode="markers",
+            marker=dict(size=8, color="white"),
+            name="Pusat Tapak Proyek"
+        ))
 
     map_layers = [
         {
@@ -351,8 +455,8 @@ if "hasil_prospeksi" in st.session_state:
         map=dict(
             style="white-bg",
             layers=map_layers,
-            center=dict(lat=float(df_float["lat"].mean()), lon=float(df_float["lon"].mean())),
-            zoom=13.5
+            center=dict(lat=center_lat, lon=center_lon),
+            zoom=13.0
         ),
         legend=dict(bgcolor="rgba(0,0,0,0.65)", font=dict(color="white"), x=0.01, y=0.99)
     )
@@ -371,27 +475,31 @@ if "hasil_prospeksi" in st.session_state:
         name="Permukaan Topografi"
     ))
 
-    fig3d.add_trace(go.Scatter3d(
-        x=df_float["lon"], y=df_float["lat"], z=df_float["elev_z"],
-        mode="markers+text",
-        text=df_float["id"],
-        textposition="top center",
-        marker=dict(size=6, color="red", symbol="diamond", line=dict(color="white", width=1)),
-        hovertext=df_float["litologi"],
-        name="Sampel Float Lapangan"
-    ))
+    if has_float:
+        fig3d.add_trace(go.Scatter3d(
+            x=df_float["lon"], y=df_float["lat"], z=df_float["elev_z"],
+            mode="markers+text",
+            text=df_float["id"],
+            textposition="top center",
+            marker=dict(size=6, color="red", symbol="diamond", line=dict(color="white", width=1)),
+            hovertext=df_float["litologi"],
+            name="Sampel Float Lapangan"
+        ))
 
-    for label_arah, gdf_l, warna_l in [("Proyeksi Hulu SE 135° (200m)", line_se, "yellow"), ("Proyeksi Hulu SSW 202.5° (200m)", line_ssw, "cyan")]:
-        for idx, row_l in gdf_l.iterrows():
-            lx, ly = row_l.geometry.xy
-            lz = ambil_elevasi(lx, ly)
-            fig3d.add_trace(go.Scatter3d(
-                x=list(lx), y=list(ly), z=lz,
-                mode="lines",
-                line=dict(color=warna_l, width=4, dash="dash"),
-                name=label_arah,
-                showlegend=(idx == 0)
-            ))
+        for label_arah, gdf_l, warna_l in [
+            (f"Proyeksi Hulu {res['az1']}° ({res['jarak_hulu']}m)", line_1, "yellow"),
+            (f"Proyeksi Hulu {res['az2']}° ({res['jarak_hulu']}m)", line_2, "cyan")
+        ]:
+            for idx, row_l in gdf_l.iterrows():
+                lx, ly = row_l.geometry.xy
+                lz = ambil_elevasi(lx, ly)
+                fig3d.add_trace(go.Scatter3d(
+                    x=list(lx), y=list(ly), z=lz,
+                    mode="lines",
+                    line=dict(color=warna_l, width=4, dash="dash"),
+                    name=label_arah,
+                    showlegend=(idx == 0)
+                ))
 
     fig3d.update_layout(
         height=680,
@@ -406,17 +514,20 @@ if "hasil_prospeksi" in st.session_state:
     )
     st.plotly_chart(fig3d, use_container_width=True)
 
-    # 3. PENAMPANG MELINTANG
+    # 3. PENAMPANG MELINTANG DINAMIS
     st.subheader("📐 Penampang Melintang (Cross-Section) & Estimasi Kedalaman Target")
-    klaster_pilih = st.radio(
-        "Pilih Penampang Klaster:",
-        ["Klaster 1 (Diorit)", "Klaster 2 (Pinogu)"],
-        horizontal=True
-    )
-    sub_df = df_float[df_float["klaster"] == klaster_pilih]
-    lat_tengah = float(sub_df["lat"].mean()) if not sub_df.empty else float(df_float["lat"].mean())
-    row_idx = int(np.clip((lat_tengah - transform.f) / transform.e, 0, rows - 1))
+    if has_float:
+        daftar_klaster = df_float["klaster"].dropna().unique().tolist()
+        klaster_pilih = st.radio("Pilih Penampang Klaster:", daftar_klaster, horizontal=True)
+        sub_df = df_float[df_float["klaster"] == klaster_pilih]
+        lat_tengah = float(sub_df["lat"].mean()) if not sub_df.empty else center_lat
+    else:
+        lat_tengah = st.slider(
+            "Geser Garis Sayatan Latitude (Utara ↔ Selatan):",
+            float(bounds.bottom), float(bounds.top), center_lat, format="%.5f"
+        )
 
+    row_idx = int(np.clip((lat_tengah - transform.f) / transform.e, 0, rows - 1))
     profil_x = xs
     profil_elev = dem_arr[row_idx, :]
     profil_mpi = mpi_arr[row_idx, :]
@@ -436,21 +547,27 @@ if "hasil_prospeksi" in st.session_state:
     # 4. TABEL & EKSPOR DATA
     col1, col2 = st.columns([2, 1])
     with col1:
-        st.subheader("📋 Tabel Kalibrasi Sampel Float Lapangan")
-        st.dataframe(df_float[["id", "klaster", "lat", "lon", "litologi", "bobot", "elev_z"]], use_container_width=True)
+        if has_float:
+            st.subheader("📋 Tabel Kalibrasi Sampel Float Lapangan")
+            st.dataframe(df_float[["id", "klaster", "lat", "lon", "litologi", "bobot", "elev_z"]], use_container_width=True)
+        else:
+            st.subheader("ℹ️ Ringkasan Pemrosesan Tapak")
+            st.write("Analisis dijalankan berbasis pemrosesan multi-satelit penuh pada poligon tapak proyek tanpa kalibrasi titik *float* lapangan.")
     with col2:
         st.subheader("💾 Ekspor Data Spasial")
+        nama_file_aman = res["nama_proyek"].replace(" ", "_")
         st.download_button(
             label="⬇️ Download Multi-Band GeoTIFF (ArcGIS/QGIS)",
             data=res["tif_bytes"],
-            file_name="Prospeksi_Emas_MultiSatelit_Dulupi.tif",
+            file_name=f"Prospeksi_{nama_file_aman}.tif",
             mime="image/tiff",
             use_container_width=True
         )
-        st.download_button(
-            label="⬇️ Download Titik Kalibrasi (.GeoJSON)",
-            data=gdf_float.to_json(),
-            file_name="Titik_Float_Kalibrasi_Dulupi.geojson",
-            mime="application/json",
-            use_container_width=True
-        )
+        if has_float:
+            st.download_button(
+                label="⬇️ Download Titik Kalibrasi (.GeoJSON)",
+                data=gdf_float.to_json(),
+                file_name=f"Titik_Float_{nama_file_aman}.geojson",
+                mime="application/json",
+                use_container_width=True
+            )
