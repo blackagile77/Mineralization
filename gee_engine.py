@@ -457,8 +457,11 @@ def jalankan_pemodelan_gee(proj_id, geojson_str, mode_float_val, file_float_byte
 
     def norm_p(img, bname):
         stats = img.reduceRegion(reducer=ee.Reducer.percentile([2, 98]), geometry=aoi_geom, scale=max(auto_scale * 2, 20), maxPixels=1e8, bestEffort=True)
-        p2, p98 = ee.Number(stats.get(f"{bname}_p2")), ee.Number(stats.get(f"{bname}_p98"))
-        return img.subtract(p2).divide(p98.subtract(p2).max(1e-6)).clamp(0, 1).rename(bname)
+        raw_p2 = stats.get(f"{bname}_p2")
+        raw_p98 = stats.get(f"{bname}_p98")
+        p2 = ee.Number(ee.Algorithms.If(raw_p2, raw_p2, 0))
+        p98 = ee.Number(ee.Algorithms.If(raw_p98, raw_p98, 1))
+        return img.unmask(p2).subtract(p2).divide(p98.subtract(p2).max(1e-6)).clamp(0, 1).rename(bname)
 
     def mask_s2(image):
         scl = image.select("SCL")
@@ -478,7 +481,7 @@ def jalankan_pemodelan_gee(proj_id, geojson_str, mode_float_val, file_float_byte
     merit_acc = ee.Image("MERIT/Hydro/v1_0_1").select("upa").clip(aoi_geom).unmask(0.01)
     spi = norm_p(merit_acc.add(0.01).log().multiply(slope_rad.tan().add(0.001).log()).rename("spi"), "spi")
 
-    s1 = ee.ImageCollection("COPERNICUS/S1_GRD").filterBounds(aoi_geom).filter(ee.Filter.eq("instrumentMode", "IW")).select(["VV", "VH"]).median().clip(aoi_geom)
+    s1 = ee.ImageCollection("COPERNICUS/S1_GRD").filterBounds(aoi_geom).filter(ee.Filter.eq("instrumentMode", "IW")).select(["VV", "VH"]).median().clip(aoi_geom).unmask(0)
     vv_grad = s1.select("VV").focalMean(1.5, "circle", "pixels").gradient()
     struct_all = norm_p(vv_grad.select("x").hypot(vv_grad.select("y")).focalMax(30, "circle", "meters").rename("struct"), "struct")
     deform_idx = norm_p(dem.subtract(dem.focalMean(150, "circle", "meters")).abs().rename("deform"), "deform")
