@@ -1,4 +1,5 @@
 import streamlit as st
+import hmac
 import ee
 import geemap
 import numpy as np
@@ -32,7 +33,57 @@ from gee_engine import (
     raster_ke_base64_png
 )
 
+# 1. Konfigurasi Halaman (Wajib pertama kali dipanggil)
 st.set_page_config(page_title="3D Prospeksi Emas, Sejarah Struktur & Geologi Satelit", layout="wide")
+
+# ==============================================================================
+# SISTEM AUTENTIKASI / GERBANG PASSWORD MASUK WEB
+# ==============================================================================
+def cek_password():
+    """Menampilkan halaman login dan mengembalikan True jika kata sandi benar."""
+    def verifikasi_password():
+        password_target = st.secrets.get("APP_PASSWORD", "geologi2026")
+        if hmac.compare_digest(st.session_state["input_password"], password_target):
+            st.session_state["terautentikasi"] = True
+            del st.session_state["input_password"]
+        else:
+            st.session_state["terautentikasi"] = False
+
+    if st.session_state.get("terautentikasi", False):
+        return True
+
+    st.markdown("<br><br>", unsafe_allow_html=True)
+    col_kiri, col_tengah, col_kanan = st.columns([1, 1.4, 1])
+    with col_tengah:
+        st.markdown("## 🔒 Akses Terbatas")
+        st.markdown("#### ⛏️ Sistem Pemodelan Prospeksi Emas & Geologi Satelit")
+        st.info("Masukkan kata sandi untuk mengakses dashboard analisis, pemodelan 2D/3D, dan Vision AI.")
+
+        with st.form("form_login_geologi"):
+            st.text_input(
+                "Kata Sandi (Password)",
+                type="password",
+                key="input_password",
+                placeholder="Masukkan kata sandi..."
+            )
+            tombol_masuk = st.form_submit_button("Masuk ke Aplikasi", type="primary", use_container_width=True)
+
+        if tombol_masuk:
+            verifikasi_password()
+            if st.session_state.get("terautentikasi"):
+                st.rerun()
+            else:
+                st.error("❌ Kata sandi salah. Silakan periksa kembali dan coba lagi.")
+
+    return False
+
+# Hentikan eksekusi seluruh kode di bawah jika pengguna belum login
+if not cek_password():
+    st.stop()
+
+# ==============================================================================
+# JUDUL UTAMA APLIKASI (Hanya muncul setelah berhasil login)
+# ==============================================================================
 st.title("⛏️ Pemodelan Prospeksi Emas 2D/3D, Sejarah Struktur Bumi & Geologi Satelit")
 st.caption("Integrasi Multi-Sensor: Resolusi Tinggi 10–15 m, Hidrologi Priority-Flood & Spektral, Paket Lapangan 3-Tab + Auto-Fill Vision AI + Garmin 76S & Laporan Word Lengkap")
 
@@ -184,6 +235,11 @@ with st.sidebar:
     tampilkan_jalan = st.checkbox("🛣️ Tampilkan Jalan Utama, Jalan Lokal & Setapak", value=True)
 
     jalankan = st.button("🚀 Jalankan Analisis Presisi 10–15 m", type="primary", use_container_width=True)
+
+    st.divider()
+    if st.button("🚪 Keluar / Kunci Aplikasi", use_container_width=True):
+        st.session_state["terautentikasi"] = False
+        st.rerun()
 
 # ==============================================================================
 # PROSES EKSTRAKSI & AUTO-FILL PAKET .ZIP DI SIDEBAR (TERSIMPAN DI SESSION STATE)
