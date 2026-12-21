@@ -6,8 +6,9 @@ import pandas as pd
 import geopandas as gpd
 import rasterio
 import plotly.graph_objects as go
-import os, zipfile, tempfile, urllib.request
+import os, zipfile, tempfile, urllib.request, importlib
 
+import laporan_word
 from vision_ai import (
     buat_template_paket_lapangan_zip,
     ekspor_paket_tabs_ke_excel,
@@ -29,10 +30,6 @@ from gee_engine import (
     gabungkan_outcrop_berdekatan,
     lacak_singkapan_berbasis_data,
     raster_ke_base64_png
-)
-from laporan_word import (
-    buat_gambar_peta_dan_grafik_laporan,
-    buat_dokumen_word_lengkap
 )
 
 st.set_page_config(page_title="3D Prospeksi Emas, Sejarah Struktur & Geologi Satelit", layout="wide")
@@ -223,7 +220,7 @@ if jalankan:
         st.error("Silakan unggah paket lapangan (.zip) atau file titik float (.xlsx, .csv, .geojson) pada panel sebelah kiri.")
         st.stop()
 
-    with st.spinner(f"Memproses analisis resolusi tinggi (10–15 m), hidrologi Priority-Flood & menyusun laporan Word lengkap untuk {nama_proyek}..."):
+    with st.spinner(f"Memproses analisis resolusi tinggi (10–15 m), hidrologi Priority-Flood & menyusun data untuk {nama_proyek}..."):
         koneksi_gee(PROJECT_ID_DEFAULT)
 
         df_float, gdf_float = proses_input_float(mode_float, uploaded_float)
@@ -464,6 +461,10 @@ if jalankan:
             df_recon, df_trap, df_all_targets, gdf_all_targets = deteksi_target_belum_survei(
                 dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, history_arr, spi_arr, lit_arr, transform, auto_scale
             )
+
+        # Hapus cache laporan Word lama agar otomatis dibuat ulang dengan data baru
+        st.session_state.pop("docx_bytes_siap", None)
+        st.session_state.pop("docx_filename_siap", None)
 
         st.session_state["hasil_prospeksi"] = {
             "nama_proyek": nama_proyek,
@@ -1110,7 +1111,6 @@ if "hasil_prospeksi" in st.session_state:
 
     fig2d = go.Figure()
 
-    # Tampilkan batas poligon asli dari file SHP yang diunggah
     if res.get("gdf_roi") is not None:
         shown_legend = False
         for geom in res["gdf_roi"].geometry:
@@ -1278,7 +1278,6 @@ if "hasil_prospeksi" in st.session_state:
                 name="🌊 Titik Sungai / Jebakan Float & Pendulangan"
             ))
 
-    # Plot Pin Singkapan Tebing (Tab 2) & Profil Tanah (Tab 3) pada Peta 2D
     if not df_tebing_map.empty:
         fig2d.add_trace(go.Scattermap(
             lon=df_tebing_map["lon"], lat=df_tebing_map["lat"],
@@ -1542,29 +1541,6 @@ if "hasil_prospeksi" in st.session_state:
         c1.download_button("📥 Unduh Target Singkapan (.csv)", df_outcrop.drop(columns=["elev_z", "foto_b64"], errors="ignore").to_csv(index=False), "Target_Singkapan_Terlacak.csv")
         c2.download_button("📥 Unduh GIS Singkapan (.geojson)", gdf_outcrop.to_json(), "Target_Singkapan_Terlacak.geojson")
         c3.download_button("📥 Unduh GeoTIFF 13-Band (10–15 m)", res["tif_bytes"], "Hasil_Prospeksi_Geologi_Presisi10m.tif")
-
-        with st.spinner("Menyusun Peta Kartografi Resolusi Tinggi & Laporan Teknis Word (.docx) Lengkap..."):
-            gambar_laporan = buat_gambar_peta_dan_grafik_laporan(
-                res["nama_proyek"], bounds, dem_arr, mpi_arr, geo_grid, iron_arr, clay_arr, silica_arr,
-                struct_arr, jaringan_alur_dem, jaringan_osm, jalur_lacak, df_float, df_outcrop, df_recon, df_trap,
-                profil_sumbu_m, profil_elev, batas_saprolit, estimasi_zona_bawah, label_sumbu_x,
-                sayatan_lons, sayatan_lats, proyeksi_titik_ke_sayatan_m,
-                gdf_aoi=res.get("gdf_roi")
-            )
-            docx_bytes = buat_dokumen_word_lengkap(
-                res["nama_proyek"], res["area_km2"], res["auto_scale"], bounds, dem_arr, mpi_arr, lit_arr,
-                iron_arr, clay_arr, silica_arr, struct_arr, history_arr, soil_arr, spi_arr,
-                df_geologi_auto, df_float, df_outcrop, df_recon, df_trap, gambar_laporan,
-                paket_data_tabs=st.session_state.get("paket_data_tabs"),
-                paket_foto_map=st.session_state.get("paket_foto_map"),
-                gdf_aoi=res.get("gdf_roi")
-            )
-        c4.download_button(
-            "📄 Unduh Laporan Teknis Lengkap (.docx)",
-            data=docx_bytes,
-            file_name=f"Laporan_Kajian_Geologi_Prospeksi_{res['nama_proyek'].replace(' ', '_')}.docx",
-            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        )
     else:
         st.caption("💡 **Tips Interaktif:** Klik salah satu baris tabel di bawah untuk menyorot titik target survei awal (⭐) pada Peta 2D dan Model 3D.")
         st.dataframe(
@@ -1579,15 +1555,27 @@ if "hasil_prospeksi" in st.session_state:
         c2.download_button("📥 Unduh GIS Target Survei (.geojson)", gdf_all_targets.to_json(), "Target_Survei_Otomatis_Satelit.geojson")
         c3.download_button("📥 Unduh GeoTIFF 13-Band (10–15 m)", res["tif_bytes"], "Hasil_Prospeksi_Geologi_Presisi10m.tif")
 
-        with st.spinner("Menyusun Peta Kartografi Resolusi Tinggi & Laporan Teknis Word (.docx) Lengkap..."):
-            gambar_laporan = buat_gambar_peta_dan_grafik_laporan(
+    # ==========================================================================
+    # PEMBUATAN & UNDUHAN LAPORAN WORD (.DOCX) DENGAN AUTO-RELOAD MODUL
+    # ==========================================================================
+    st.divider()
+    st.subheader("📄 Laporan Teknis Geologi & Kartografi Lengkap (.docx)")
+    col_doc1, col_doc2 = st.columns([1.2, 2])
+    with col_doc1:
+        buat_ulang_word = st.button("🔄 Buat / Perbarui Laporan Word (.docx)", type="primary", use_container_width=True)
+
+    if buat_ulang_word or "docx_bytes_siap" not in st.session_state:
+        with st.spinner("Menyusun Peta Kartografi Resolusi Tinggi (Inset Gorontalo Akurat) & Laporan Teknis Word (.docx)..."):
+            # Paksa muat ulang laporan_word.py agar setiap perubahan peta langsung dipakai
+            importlib.reload(laporan_word)
+            gambar_laporan = laporan_word.buat_gambar_peta_dan_grafik_laporan(
                 res["nama_proyek"], bounds, dem_arr, mpi_arr, geo_grid, iron_arr, clay_arr, silica_arr,
                 struct_arr, jaringan_alur_dem, jaringan_osm, jalur_lacak, df_float, df_outcrop, df_recon, df_trap,
                 profil_sumbu_m, profil_elev, batas_saprolit, estimasi_zona_bawah, label_sumbu_x,
                 sayatan_lons, sayatan_lats, proyeksi_titik_ke_sayatan_m,
                 gdf_aoi=res.get("gdf_roi")
             )
-            docx_bytes = buat_dokumen_word_lengkap(
+            st.session_state["docx_bytes_siap"] = laporan_word.buat_dokumen_word_lengkap(
                 res["nama_proyek"], res["area_km2"], res["auto_scale"], bounds, dem_arr, mpi_arr, lit_arr,
                 iron_arr, clay_arr, silica_arr, struct_arr, history_arr, soil_arr, spi_arr,
                 df_geologi_auto, df_float, df_outcrop, df_recon, df_trap, gambar_laporan,
@@ -1595,9 +1583,13 @@ if "hasil_prospeksi" in st.session_state:
                 paket_foto_map=st.session_state.get("paket_foto_map"),
                 gdf_aoi=res.get("gdf_roi")
             )
-        c4.download_button(
-            "📄 Unduh Laporan Teknis Lengkap (.docx)",
-            data=docx_bytes,
-            file_name=f"Laporan_Kajian_Geologi_Prospeksi_{res['nama_proyek'].replace(' ', '_')}.docx",
-            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            st.session_state["docx_filename_siap"] = f"Laporan_Kajian_Geologi_Prospeksi_{res['nama_proyek'].replace(' ', '_')}.docx"
+
+    with col_doc2:
+        st.download_button(
+            label="📥 Unduh Laporan Teknis Lengkap (.docx)",
+            data=st.session_state["docx_bytes_siap"],
+            file_name=st.session_state["docx_filename_siap"],
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            use_container_width=True
         )
