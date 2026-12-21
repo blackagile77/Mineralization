@@ -1662,3 +1662,114 @@ def buat_laporan_word(
     doc.save(output_stream)
     output_stream.seek(0)
     return output_stream
+# ==============================================================================
+# 5. ADAPTER / WRAPPER KOMPATIBILITAS DENGAN APP.PY
+# ==============================================================================
+def buat_gambar_peta_dan_grafik_laporan(
+    data_raster=None,
+    df_float=None,
+    df_singkapan=None,
+    lokasi_admin="Kabupaten Boalemo / Bone Bolango, Gorontalo",
+    *args,
+    **kwargs,
+):
+    """
+    Wrapper agar pemanggilan `buat_gambar_peta_dan_grafik_laporan` di app.py
+    langsung menghasilkan dictionary berisi seluruh buffer peta & grafik terbaru.
+    """
+    data_raster = data_raster or kwargs.get("raster_dict") or kwargs.get("hasil_raster") or {}
+    extent = data_raster.get("extent", [122.25, 122.30, 0.50, 0.55])
+    info_lembar = deteksi_lembar_geologi(extent)
+
+    saprolit = data_raster.get("saprolit")
+    tebal_sap_rata = float(np.nanmean(saprolit)) if saprolit is not None else 11.5
+
+    buf_inset = gambar_peta_inset_regional(extent, lokasi_admin)
+    buf_alir = gambar_diagram_alir()
+    buf_strat = gambar_kolom_stratigrafi(info_lembar)
+    buf_zon = gambar_zonasi_mineralisasi_vertikal()
+    buf_flow = gambar_flowsheet_pengolahan_emas(tebal_sap_rata)
+    buf_morf, buf_slope, buf_3d = gambar_peta_morfologi_dan_3d(data_raster, df_float, df_singkapan)
+    buf_multi = gambar_peta_multipanel_satelit(data_raster, df_singkapan)
+    buf_sap, buf_geol, buf_mpi = gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_lembar)
+    penampang_list, buf_stat = gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan)
+    klaster_list = gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan)
+
+    return {
+        "inset": buf_inset,
+        "diagram_alir": buf_alir,
+        "stratigrafi": buf_strat,
+        "zonasi": buf_zon,
+        "flowsheet_emas": buf_flow,
+        "morfologi": buf_morf,
+        "slope": buf_slope,
+        "terrain_3d": buf_3d,
+        "multipanel": buf_multi,
+        "saprolit": buf_sap,
+        "geologi": buf_geol,
+        "mpi": buf_mpi,
+        "penampang_list": penampang_list,
+        "statistik_mpi": buf_stat,
+        "klaster_list": klaster_list,
+        "info_lembar": info_lembar,
+    }
+
+
+def buat_dokumen_word_lengkap(*args, **kwargs):
+    """
+    Wrapper universal untuk `buat_dokumen_word_lengkap` dari app.py.
+    Menangani berbagai variasi urutan argumen maupun keyword arguments dari app.py.
+    """
+    nama_proyek = kwargs.get("nama_proyek") or kwargs.get("judul_proyek") or "Prospeksi Mineral & Emas Terpadu"
+    lokasi_admin = kwargs.get("lokasi_admin") or kwargs.get("lokasi") or "Provinsi Gorontalo"
+    data_raster = kwargs.get("data_raster") or kwargs.get("raster_dict") or kwargs.get("hasil_raster") or {}
+    df_float = kwargs.get("df_float") if kwargs.get("df_float") is not None else kwargs.get("float_df")
+    df_singkapan = kwargs.get("df_singkapan") if kwargs.get("df_singkapan") is not None else kwargs.get("singkapan_df")
+    df_tanah = kwargs.get("df_tanah") if kwargs.get("df_tanah") is not None else kwargs.get("tanah_df")
+    hasil_ai_list = kwargs.get("hasil_ai_list") or kwargs.get("analisis_ai") or []
+    info_tambahan = kwargs.get("info_tambahan") or {}
+
+    # Jika app.py mengirim argumen secara posisional (*args)
+    for item in args:
+        if isinstance(item, dict) and ("mpi" in item or "dem" in item or "extent" in item):
+            data_raster = item
+        elif isinstance(item, pd.DataFrame):
+            cols = " ".join([str(c).lower() for c in item.columns])
+            if "kebulatan" in cols or "float" in cols:
+                df_float = item
+            elif "tekstur" in cols or "warna" in cols or "tanah" in cols:
+                df_tanah = item
+            elif df_singkapan is None:
+                df_singkapan = item
+            elif df_float is None:
+                df_float = item
+            else:
+                df_tanah = item
+        elif isinstance(item, list):
+            hasil_ai_list = item
+        elif isinstance(item, str):
+            if nama_proyek == "Prospeksi Mineral & Emas Terpadu":
+                nama_proyek = item
+            else:
+                lokasi_admin = item
+
+    # Jika app.py mengirim paket_data_tabs (dictionary berisi 3 tab Excel)
+    paket_tabs = kwargs.get("paket_data_tabs") or kwargs.get("tabs_ai")
+    if isinstance(paket_tabs, dict):
+        if df_float is None:
+            df_float = paket_tabs.get("tab1") or paket_tabs.get("float")
+        if df_singkapan is None:
+            df_singkapan = paket_tabs.get("tab2") or paket_tabs.get("singkapan")
+        if df_tanah is None:
+            df_tanah = paket_tabs.get("tab3") or paket_tabs.get("tanah")
+
+    return buat_laporan_word(
+        nama_proyek=nama_proyek,
+        lokasi_admin=lokasi_admin,
+        data_raster=data_raster,
+        df_float=df_float,
+        df_singkapan=df_singkapan,
+        df_tanah=df_tanah,
+        hasil_ai_list=hasil_ai_list,
+        info_tambahan=info_tambahan,
+    )
