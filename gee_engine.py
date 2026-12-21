@@ -21,6 +21,16 @@ RADIUS_KEBULATAN_M = {
     "Rounded": 500.0
 }
 
+class ProyeksiPenampang:
+    def __init__(self, m_lon, mean_x, half_span, max_sumbu):
+        self.m_lon = float(m_lon)
+        self.mean_x = float(mean_x)
+        self.half_span = float(half_span)
+        self.max_sumbu = float(max_sumbu)
+
+    def __call__(self, lat_pt, lon_pt):
+        return float(np.clip((float(lon_pt) * self.m_lon - self.mean_x) + self.half_span, 0.0, self.max_sumbu))
+
 @st.cache_data
 def muat_data_float_default():
     return pd.DataFrame([
@@ -325,7 +335,7 @@ def ambil_geologi_otomatis_esdm_dan_satelit(bounds, area_km2, lit_arr, clay_arr,
         (3, "Zona Alterasi Hidrotermal (Argilik – Silisifikasi – Gossan)", "Sin-Mineralisasi", "Zona ubahan larutan hidrotermal (prioritas utama singkapan & bor)"),
         (4, "Endapan Aluvial & Koluvial Lembah Sungai", "Kuarter (Holosen)", "Material rombakan erosi hulu; zona akumulasi float & emas aluvial")
     ]
-    rows = [{"Sumber Data": "Multi-Satelit (Sentinel-2 + Landsat + DEM)", "Satuan / Formasi Batuan": n, "Umur / Simbol": u, "Proporsi Area": f"{np.mean(geo_grid==k)*100:.1f} % ({np.mean(geo_grid==k)*area_km2:.2f} km²)", "Peran Geologi & Mineralisasi": p} for k, n, u, p in daftar]
+    rows = [{"Sumber Data": "Multi-Satelit (Sentinel-2 + Landsat 1984–2026 + DEM)", "Satuan / Formasi Batuan": n, "Umur / Simbol": u, "Proporsi Area": f"{np.mean(geo_grid==k)*100:.1f} % ({np.mean(geo_grid==k)*area_km2:.2f} km²)", "Peran Geologi & Mineralisasi": p} for k, n, u, p in daftar]
     return geo_grid, pd.DataFrame(rows)
 
 def prediksi_mineral_target(row_float, skor_mpi, skor_gossan, skor_clay, skor_silica, skor_struct, skor_hist, satuan_batuan):
@@ -422,6 +432,27 @@ def lacak_singkapan_berbasis_data(df_float, dem_arr, mpi_arr, iron_arr, clay_arr
     df_out["kode_target"] = [f"OUTCROP-{k+1:02d}" for k in range(len(df_out))]
     return df_out, gpd.GeoDataFrame(df_out.drop(columns=["foto_b64"], errors="ignore"), geometry=gpd.points_from_xy(df_out["lon_target"], df_out["lat_target"]), crs="EPSG:4326"), jalur
 
+def _buat_koleksi_landsat_40tahun(aoi_geom):
+    def prep_l57(img):
+        qa = img.select("QA_PIXEL")
+        mask = qa.bitwiseAnd(1 << 3).eq(0).And(qa.bitwiseAnd(1 << 4).eq(0))
+        optical = img.select(["SR_B1", "SR_B2", "SR_B3", "SR_B4", "SR_B5", "SR_B7"]).multiply(0.0000275).add(-0.2)
+        return optical.rename(["BLUE", "GREEN", "RED", "NIR", "SWIR1", "SWIR2"]).updateMask(mask)
+
+    def prep_l89(img):
+        qa = img.select("QA_PIXEL")
+        mask = qa.bitwiseAnd(1 << 3).eq(0).And(qa.bitwiseAnd(1 << 4).eq(0))
+        optical = img.select(["SR_B2", "SR_B3", "SR_B4", "SR_B5", "SR_B6", "SR_B7"]).multiply(0.0000275).add(-0.2)
+        return optical.rename(["BLUE", "GREEN", "RED", "NIR", "SWIR1", "SWIR2"]).updateMask(mask)
+
+    l5 = ee.ImageCollection("LANDSAT/LT05/C02/T1_L2").filterBounds(aoi_geom).filter(ee.Filter.lt("CLOUD_COVER", 50)).map(prep_l57)
+    l7 = ee.ImageCollection("LANDSAT/LE07/C02/T1_L2").filterBounds(aoi_geom).filter(ee.Filter.lt("CLOUD_COVER", 50)).map(prep_l57)
+    l8 = ee.ImageCollection("LANDSAT/LC08/C02/T1_L2").filterBounds(aoi_geom).filter(ee.Filter.lt("CLOUD_COVER", 50)).map(prep_l89)
+    l9 = ee.ImageCollection("LANDSAT/LC09/C02/T1_L2").filterBounds(aoi_geom).filter(ee.Filter.lt("CLOUD_COVER", 50)).map(prep_l89)
+    ls_merged = l5.merge(l7).merge(l8).merge(l9)
+    fallback_ls = ee.Image.constant([0.05, 0.06, 0.05, 0.25, 0.15, 0.10]).rename(["BLUE", "GREEN", "RED", "NIR", "SWIR1", "SWIR2"]).clip(aoi_geom)
+    return ee.Image(ee.Algorithms.If(ls_merged.size().gt(0), ls_merged.median().clip(aoi_geom), fallback_ls))
+
 @st.cache_data(show_spinner=False)
 def jalankan_pemodelan_gee(proj_id, geojson_str, mode_float_val, file_float_bytes, file_float_name, paket_tabs_serial, paket_foto_serial, file_sungai_bytes, file_sungai_name):
     koneksi_gee(proj_id)
@@ -467,10 +498,16 @@ def jalankan_pemodelan_gee(proj_id, geojson_str, mode_float_val, file_float_byte
         scl = image.select("SCL")
         return image.updateMask(scl.neq(3).And(scl.neq(8)).And(scl.neq(9)).And(scl.neq(10)).And(scl.neq(11))).divide(10000)
 
-    s2_col = ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED").filterBounds(aoi_geom).filterDate("2006-01-01", "2026-12-31").filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 45)).map(mask_s2)
+    s2_col = (ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
+              .filterBounds(aoi_geom)
+              .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 45))
+              .map(mask_s2))
     s2 = ee.Image(ee.Algorithms.If(s2_col.size().gt(0), s2_col.median().clip(aoi_geom), ee.Image.constant([0.05,0.06,0.05,0.25,0.15,0.10]).rename(["B2","B3","B4","B8","B11","B12"]).clip(aoi_geom)))
     veg_f = ee.Image.constant(1).subtract(s2.normalizedDifference(["B8", "B4"]).clamp(0.2, 0.9).subtract(0.2).divide(0.7).multiply(0.45))
     water_prob = s2.normalizedDifference(["B3", "B11"]).max(s2.normalizedDifference(["B3", "B8"])).subtract(0.02).divide(0.35).clamp(0, 1).rename("water_prob")
+
+    ls_40th = _buat_koleksi_landsat_40tahun(aoi_geom)
+    ls_bare_idx = norm_p(ls_40th.select("SWIR1").divide(ls_40th.select("NIR").max(0.01)).rename("ls_bare"), "ls_bare")
 
     iron_idx = norm_p(s2.select("B4").divide(s2.select("B2").max(0.001)).multiply(veg_f).rename("iron"), "iron")
     clay_idx = norm_p(s2.select("B11").divide(s2.select("B12").max(0.001)).multiply(veg_f).rename("clay"), "clay")
@@ -483,7 +520,6 @@ def jalankan_pemodelan_gee(proj_id, geojson_str, mode_float_val, file_float_byte
 
     s1 = (ee.ImageCollection("COPERNICUS/S1_GRD")
           .filterBounds(aoi_geom)
-          .filterDate("2006-01-01", "2026-12-31")
           .filter(ee.Filter.eq("instrumentMode", "IW"))
           .filter(ee.Filter.listContains("transmitterReceiverPolarisation", "VV"))
           .select(["VV"])
@@ -497,7 +533,7 @@ def jalankan_pemodelan_gee(proj_id, geojson_str, mode_float_val, file_float_byte
     soil_clay = ee.Image("projects/soilgrids-isric/clay_mean").select("clay_15-30cm_mean").clip(aoi_geom).unmask(250)
     soil_bdod = ee.Image("projects/soilgrids-isric/bdod_mean").select("bdod_15-30cm_mean").clip(aoi_geom).unmask(130)
     soil_idx = norm_p(soil_clay, "clay_15-30cm_mean").rename("soil")
-    history_idx = norm_p(dem, "dem").multiply(0.55).add(norm_p(soil_bdod, "bdod_15-30cm_mean").multiply(0.45)).rename("history")
+    history_idx = norm_p(dem, "dem").multiply(0.45).add(norm_p(soil_bdod, "bdod_15-30cm_mean").multiply(0.35)).add(ls_bare_idx.multiply(0.20)).rename("history")
 
     litologi = iron_idx.gt(silica_idx).add(1).rename("litologi")
     kontak_zona = litologi.focalMax(30, "circle", "meters").neq(litologi.focalMin(30, "circle", "meters")).rename("kontak")
@@ -558,8 +594,7 @@ def jalankan_pemodelan_gee(proj_id, geojson_str, mode_float_val, file_float_byte
     batas_saprolit = profil_elev - (4.0 + soil_arr[r_line, c_line] * 12.0)
     estimasi_zona_bawah = batas_saprolit - (10.0 + mpi_arr[r_line, c_line] * 24.0)
 
-    def proyeksi_fn(lat_pt, lon_pt):
-        return float(np.clip((float(lon_pt) * m_lon - mean_x) + half_span, 0.0, float(np.max(profil_sumbu_m))))
+    proyeksi_fn = ProyeksiPenampang(m_lon, mean_x, half_span, float(np.max(profil_sumbu_m)))
 
     return {
         "area_km2": area_km2, "auto_scale": auto_scale, "bounds": bounds,
