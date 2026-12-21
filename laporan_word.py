@@ -88,6 +88,32 @@ def add_toc_field(paragraph):
     run._r.append(fldChar3)
 
 
+def _cek_nilai_kosong(val):
+    if val is None:
+        return True
+    if isinstance(val, float) and np.isnan(val):
+        return True
+    s = str(val).strip()
+    return s in ("", "-", "–", "—", "nan", "NaN", "None", "none", "null")
+
+
+def _format_info_hulu(jarak_hulu, naik_elev):
+    """Memformat keterangan pelacakan hulu agar tidak muncul placeholder '- m (+- m)'."""
+    j_kosong = _cek_nilai_kosong(jarak_hulu)
+    e_kosong = _cek_nilai_kosong(naik_elev)
+    if j_kosong and e_kosong:
+        return (
+            "berada tepat pada zona anomali utama / area target lapangan",
+            "Verifikasi Langsung di Zona Target"
+        )
+    j_str = f"{jarak_hulu} m" if not j_kosong else "area sekitar target"
+    e_str = f"+{naik_elev} m" if not e_kosong else "elevasi lokal"
+    return (
+        f"berada sekitar {j_str} ke arah hulu (kenaikan elevasi {e_str})",
+        f"{j_str} ({e_str})"
+    )
+
+
 def tambah_paragraf(
     doc,
     teks,
@@ -308,7 +334,7 @@ def deteksi_lembar_geologi(extent):
             "nama_lembar": "Peta Geologi Regional Lembar Kotamobagu, Sulawesi (Skala 1:250.000)",
             "sitasi": "Apandi, T., & Bachri, S. (1997). Peta Geologi Regional Lembar Kotamobagu, Sulawesi. Pusat Penelitian dan Pengembangan Geologi, Bandung.",
             "wilayah_cakupan": "Kabupaten Bone Bolango, Kota Gorontalo, Kabupaten Gorontalo bagian timur, hingga Bolaang Mongondow bagian barat",
-            "fisiografi_lokal": "Zona Pegunungan Selatan Bone Bolango (Gunungapi Bilungala & Intrusi Diorit Bone), Zona Depresi Limboto-Bone, serta Zona Pegunungan Utara.",
+            "fisiografi_lokal": "Zona Pegunungan Selatan Bone Bolango (Gunungapi Bilungala & Intrusi Diorit Bone), Zona Depresi Limboto-Bone, serta Zona Pegunungan Utara",
             "intrusif_utama": "Diorit Bone (Tmb) & Granodiorit Bumbulan / Boliohuto (Tpb)",
             "host_rock_utama": "Batuan Gunungapi Bilungala (Tmbv) & Formasi Dolokapa (Tmd)",
             "formasi": [
@@ -331,7 +357,7 @@ def deteksi_lembar_geologi(extent):
             "nama_lembar": "Peta Geologi Regional Lembar Kotamobagu Timur & Manado (Skala 1:250.000)",
             "sitasi": "Effendi, A. C., & Bawono, S. S. (1997). Peta Geologi Regional Lembar Manado & Kotamobagu, Sulawesi Utara. Pusat Penelitian dan Pengembangan Geologi.",
             "wilayah_cakupan": "Bolaang Mongondow Raya hingga Minahasa, Provinsi Sulawesi Utara",
-            "fisiografi_lokal": "Busur Vulkano-Plutonik Sulawesi Utara bagian timur dengan jajaran gunungapi Kuarter-Tersier.",
+            "fisiografi_lokal": "Busur Vulkano-Plutonik Sulawesi Utara bagian timur dengan jajaran gunungapi Kuarter-Tersier",
             "intrusif_utama": "Diorit Bone / Intrusi Andesit-Dasit Miosen-Pliosen",
             "host_rock_utama": "Batuan Gunungapi Bilungala (Tmbv) & Tuf Tondano (QTV)",
             "formasi": [
@@ -349,7 +375,7 @@ def deteksi_lembar_geologi(extent):
             "nama_lembar": "Peta Geologi Regional Lembar Moutong & Palu, Sulawesi (Skala 1:250.000)",
             "sitasi": "Sukamto, R. (1973). Peta Geologi Regional Lembar Palu & Moutong, Sulawesi Tengah. Direktorat Geologi, Bandung.",
             "wilayah_cakupan": "Kabupaten Parigi Moutong hingga Leher Sulawesi, Provinsi Sulawesi Tengah",
-            "fisiografi_lokal": "Pegunungan Leher Sulawesi dan Lengan Utara bagian barat yang berbatasan dengan Teluk Tomini.",
+            "fisiografi_lokal": "Pegunungan Leher Sulawesi dan Lengan Utara bagian barat yang berbatasan dengan Teluk Tomini",
             "intrusif_utama": "Granit & Granodiorit Pliosen (Tmpi)",
             "host_rock_utama": "Formasi Tinombo (Teot) & Kompleks Metamorf",
             "formasi": [
@@ -366,7 +392,7 @@ def deteksi_lembar_geologi(extent):
             "nama_lembar": "Peta Geologi Regional Lembar Tilamuta, Sulawesi (Skala 1:250.000)",
             "sitasi": "Bachri, S., Sukido, & Ratman, N. (1993). Peta Geologi Regional Lembar Tilamuta, Sulawesi. Pusat Penelitian dan Pengembangan Geologi, Bandung.",
             "wilayah_cakupan": "Kabupaten Boalemo (Kecamatan Dulupi, Wonosari, Tilamuta), Kabupaten Pohuwato, dan Kabupaten Gorontalo bagian barat",
-            "fisiografi_lokal": "Zona Pegunungan Selatan Tilamuta-Gunung Pani, Zona Depresi Paguyaman-Limboto, dan Zona Pegunungan Utara Boliohuto.",
+            "fisiografi_lokal": "Zona Pegunungan Selatan Tilamuta-Gunung Pani, Zona Depresi Paguyaman-Limboto, dan Zona Pegunungan Utara Boliohuto",
             "intrusif_utama": "Diorit Boliohuto (Tmbo) & Granodiorit Bumbulan (Tpb)",
             "host_rock_utama": "Formasi Tinombo (Teot) & Batuan Gunungapi Pani (Tppv)",
             "formasi": [
@@ -429,7 +455,7 @@ def _buat_poligon_default_berbasis_titik(extent, df_singkapan, df_float):
 
 
 def _gambar_batas_aoi_pada_ax(ax, aoi_rings, warna_garis="#111111", lw=1.8, isi=False):
-    """Menggambar poligon batas asli SHP/AOI pada sumbu peta dan mengarsir area luar poligon."""
+    """Menggambar poligon batas asli SHP/AOI pada sumbu peta."""
     if not aoi_rings:
         return
     for idx, ring in enumerate(aoi_rings):
@@ -474,6 +500,8 @@ def _masking_raster_dengan_aoi(arr2d, extent, aoi_rings):
 
 
 def _ringkas_kode_label(kode_raw):
+    if _cek_nilai_kosong(kode_raw):
+        return ""
     s = str(kode_raw).strip()
     parts = [p.strip() for p in s.split(",") if p.strip()]
     if len(parts) > 1:
@@ -664,12 +692,6 @@ def tambah_elemen_kartografi(ax, extent, judul_peta=""):
 
 
 def _gambar_garis_pantai_gorontalo_akurat(ax_reg, lon_min, lon_max, lat_min, lat_max):
-    """
-    Menggambar bentuk asli Provinsi Gorontalo & Lengan Utara Sulawesi yang akurat
-    menggunakan batas administrasi/garis pantai nyata (GeoBoundaries / Natural Earth)
-    dengan fallback kontur garis pantai detail beresolusi tinggi (lekukan Teluk Tomini,
-    Tanjung Panjang, Teluk Kwandang, Tanjung Dondo, dan semenanjung Sulut).
-    """
     berhasil_geojson = False
     if HAS_GEOPANDAS:
         bbox_clip = shapely_box(lon_min - 0.25, lat_min - 0.25, lon_max + 0.25, lat_max + 0.25)
@@ -712,8 +734,6 @@ def _gambar_garis_pantai_gorontalo_akurat(ax_reg, lon_min, lon_max, lat_min, lat
                 continue
 
     if not berhasil_geojson:
-        # Kontur garis pantai nyata Lengan Utara Sulawesi & Provinsi Gorontalo (detail teluk & tanjung)
-        # Pantai Selatan (Teluk Tomini dari Tolitoli -> Marisa -> Tanjung Panjang -> Tilamuta -> Gorontalo -> Bolmong)
         pantai_selatan = [
             (120.65, 0.36), (120.78, 0.42), (120.91, 0.45), (121.05, 0.44), (121.18, 0.44),
             (121.32, 0.45), (121.45, 0.46), (121.58, 0.46), (121.70, 0.47), (121.82, 0.45),
@@ -724,7 +744,6 @@ def _gambar_garis_pantai_gorontalo_akurat(ax_reg, lon_min, lon_max, lat_min, lat
             (124.02, 0.59), (124.16, 0.63), (124.30, 0.68), (124.45, 0.74), (124.60, 0.80),
             (124.80, 0.88)
         ]
-        # Pantai Utara (Laut Sulawesi dari Bolmong Utara -> Kwandang -> Sumalata -> Paleleh -> Buol -> Tolitoli)
         pantai_utara = [
             (124.80, 1.32), (124.62, 1.24), (124.45, 1.15), (124.32, 1.07), (124.18, 1.01),
             (124.02, 0.96), (123.88, 0.92), (123.74, 0.90), (123.60, 0.91), (123.46, 0.93),
@@ -739,20 +758,16 @@ def _gambar_garis_pantai_gorontalo_akurat(ax_reg, lon_min, lon_max, lat_min, lat
         py = [c[1] for c in poly_coords]
         ax_reg.fill(px, py, color="#EAE0C8", edgecolor="#3E2723", linewidth=1.2, zorder=2)
 
-        # Poligon Provinsi Gorontalo (batas barat Pohuwato-Sulteng s.d. batas timur Bone Bolango/Gorut-Bolmong)
         gorontalo_poly = [
             (121.18, 0.44), (121.32, 0.45), (121.45, 0.46), (121.58, 0.46), (121.70, 0.47),
             (121.82, 0.45), (121.92, 0.43), (122.00, 0.44), (122.06, 0.48), (122.15, 0.50),
             (122.25, 0.51), (122.34, 0.51), (122.42, 0.49), (122.52, 0.49), (122.63, 0.48),
             (122.74, 0.47), (122.85, 0.46), (122.96, 0.45), (123.06, 0.48), (123.14, 0.46),
             (123.24, 0.43), (123.36, 0.42), (123.48, 0.44), (123.56, 0.46),
-            # Batas timur Gorontalo - Bolaang Mongondow
             (123.52, 0.62), (123.46, 0.78), (123.38, 0.93),
-            # Pantai utara Gorontalo (Gorontalo Utara)
             (123.32, 0.94), (123.18, 0.95), (123.05, 0.97), (122.93, 0.99), (122.85, 0.94),
             (122.78, 0.98), (122.66, 1.01), (122.52, 1.02), (122.38, 1.03), (122.24, 1.04),
             (122.10, 1.06),
-            # Batas barat Gorontalo (Pohuwato) - Sulawesi Tengah (Buol/Parigi Moutong)
             (121.92, 0.92), (121.72, 0.85), (121.52, 0.82), (121.35, 0.72), (121.24, 0.58),
             (121.18, 0.44)
         ]
@@ -760,26 +775,19 @@ def _gambar_garis_pantai_gorontalo_akurat(ax_reg, lon_min, lon_max, lat_min, lat
         gy = [c[1] for c in gorontalo_poly]
         ax_reg.fill(gx, gy, color="#DFCFAF", edgecolor="#2C221E", linewidth=1.35, zorder=3)
 
-        # Batas antar-kabupaten realistis di Provinsi Gorontalo
         batas_kab_real = [
-            # Pohuwato - Boalemo
             ([122.14, 122.12, 122.18, 122.22], [0.50, 0.66, 0.82, 0.92]),
-            # Boalemo - Kab. Gorontalo / Gorontalo Utara
             ([122.64, 122.62, 122.68, 122.74], [0.48, 0.64, 0.80, 0.98]),
-            # Kab. Gorontalo - Gorontalo Utara (memanjang barat-timur pegunungan utara)
             ([122.22, 122.48, 122.75, 123.02, 123.22], [0.92, 0.86, 0.80, 0.76, 0.75]),
-            # Kab. Gorontalo / Kota Gorontalo - Bone Bolango
             ([123.08, 123.11, 123.16, 123.22], [0.47, 0.58, 0.68, 0.75]),
         ]
         for bx, by in batas_kab_real:
             ax_reg.plot(bx, by, linestyle="--", color="#5D4037", linewidth=0.9, zorder=4)
 
-    # Plot Danau Limboto & Pulau-pulau kecil ikonik Gorontalo (Pulau Saronde / Ponelo & Pulau Bitila)
     danau_limboto = patches.Ellipse((122.98, 0.60), width=0.075, height=0.045, angle=-20, facecolor="#AED6F1", edgecolor="#2E86C1", linewidth=0.7, zorder=4)
     ax_reg.add_patch(danau_limboto)
     ax_reg.scatter([122.87, 122.83, 121.86], [1.03, 1.02, 0.41], s=[12, 10, 14], color="#DFCFAF", edgecolor="#3E2723", linewidth=0.6, zorder=4)
 
-    # Label Kabupaten/Kota sesuai posisi geografis sebenarnya
     ax_reg.text(121.65, 0.65, "KAB.\nPOHUWATO", fontsize=6.6, ha="center", va="center", color="#3E2723", fontweight="bold", zorder=5)
     ax_reg.text(122.38, 0.66, "KAB.\nBOALEMO", fontsize=6.8, ha="center", va="center", color="#1B2631", fontweight="bold", zorder=5)
     ax_reg.text(122.86, 0.88, "GORONTALO\nUTARA", fontsize=6.0, ha="center", va="center", color="#3E2723", fontweight="bold", zorder=5)
@@ -787,11 +795,9 @@ def _gambar_garis_pantai_gorontalo_akurat(ax_reg, lon_min, lon_max, lat_min, lat
     ax_reg.text(123.31, 0.59, "BONE\nBOLANGO", fontsize=6.4, ha="center", va="center", color="#3E2723", fontweight="bold", zorder=5)
     ax_reg.text(124.08, 0.78, "BOLAANG\nMONGONDOW\n(SULUT)", fontsize=6.5, ha="center", va="center", color="#4A3F35", zorder=5)
 
-    # Titik Kota Gorontalo sebagai referensi ibukota provinsi
     ax_reg.plot(123.058, 0.542, marker="s", markersize=3.8, color="#122B4E", zorder=6)
     ax_reg.text(123.058, 0.518, "Kota Gorontalo", fontsize=5.8, ha="center", va="top", color="#122B4E", fontweight="bold", zorder=6)
 
-    # Handle legenda daratan agar rapi
     patch_darat = patches.Patch(facecolor="#DFCFAF", edgecolor="#2C221E", linewidth=1.1, label="Provinsi Gorontalo")
     patch_sulut = patches.Patch(facecolor="#EAE0C8", edgecolor="#4A3F35", linewidth=0.9, label="Sulut / Sulteng")
     return [patch_darat, patch_sulut]
@@ -805,7 +811,6 @@ def gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan=Non
     fig, (ax_reg, ax_lok) = plt.subplots(1, 2, figsize=(11.2, 5.0), gridspec_kw={"width_ratios": [1.35, 1]})
     fig.patch.set_facecolor("white")
 
-    # Panel A: Peta Provinsi Gorontalo & Lengan Utara Sulawesi yang Akurat
     lon_min, lon_max = 120.85, 124.65
     lat_min, lat_max = 0.18, 1.38
     ax_reg.set_facecolor("#D6EAF8")
@@ -815,7 +820,6 @@ def gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan=Non
     ax_reg.text(122.35, 1.24, "L A U T   S U L A W E S I", fontsize=8.5, fontstyle="italic", fontweight="bold", color="#154360", ha="center", zorder=4)
     ax_reg.text(122.85, 0.25, "T E L U K   T O M I N I", fontsize=8.5, fontstyle="italic", fontweight="bold", color="#154360", ha="center", zorder=4)
 
-    # Poligon miniatur AOI pada inset
     for ring in aoi_rings:
         ax_reg.fill(ring[:, 0], ring[:, 1], facecolor="#D50000", edgecolor="#D50000", alpha=0.85, zorder=7)
     box_w = max(0.14, (xmax - xmin) * 2.8)
@@ -827,7 +831,6 @@ def gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan=Non
     ax_reg.add_patch(rect_aoi)
     legend_handles.append(rect_aoi)
 
-    # Penempatan kotak anotasi lokasi proyek otomatis agar tidak keluar bingkai
     offset_x_teks = xc - 0.72 if xc > 122.0 else xc + 0.35
     offset_y_teks = yc - 0.23 if yc > 0.45 else yc + 0.22
     ax_reg.annotate(
@@ -847,7 +850,6 @@ def gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan=Non
     ax_reg.grid(True, linestyle=":", alpha=0.55)
     ax_reg.legend(handles=legend_handles, loc="lower right", fontsize=7.0, framealpha=0.95)
 
-    # Panel B: Geometri Poligon Asli Blok Kajian (SHP) + Sebaran Klaster Target
     ax_lok.set_facecolor("#F4F6F7")
     _gambar_batas_aoi_pada_ax(ax_lok, aoi_rings, warna_garis="#B7950B", lw=2.3, isi=True)
     if df_singkapan is not None and len(df_singkapan) > 0:
@@ -1289,10 +1291,10 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
             ax1.scatter(df_singkapan["lon"], df_singkapan["lat"], c="red", edgecolor="white", s=95, marker="^", label="Singkapan Terverifikasi", zorder=6)
         cbar1 = plt.colorbar(im1, ax=ax1, fraction=0.036, pad=0.03, ticks=[0.37, 1.12, 1.87, 2.62])
         cbar1.ax.set_yticklabels([
-            f"Intrusif ({info_lembar['intrusif_utama'][:24]})",
-            f"Vulkanik ({info_lembar['host_rock_utama'][:24]})",
-            "Zona Alterasi Hidrotermal",
-            "Endapan Aluvial Kuarter (Qal)"
+            "Satuan Intrusif\n(Diorit - Granodiorit)",
+            "Satuan Vulkanik\n(Batuan Gunungapi)",
+            "Zona Alterasi\nHidrotermal",
+            "Endapan Aluvial\nKuarter (Qal)"
         ], fontsize=7.2)
         tambah_elemen_kartografi(ax1, extent, "Peta Sebaran Satuan Batuan Lokal Sesuai Batas Poligon AOI")
         ax1.legend(loc="lower right", fontsize=7.5)
@@ -1322,7 +1324,7 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
             offsets_zig = [(-66, 16), (14, -22), (-68, -20), (14, 18), (12, -28)]
             for idx_pt, (_, r) in enumerate(sub_s.iterrows()):
                 ox, oy = offsets_zig[idx_pt % len(offsets_zig)]
-                lbl_pendek = _ringkas_kode_label(r.get("kode", ""))
+                lbl_pendek = _ringkas_kode_label(r.get("kode", f"ST-{idx_pt+1}")) or f"ST-{idx_pt+1}"
                 ax2.annotate(
                     lbl_pendek, (r["lon"], r["lat"]), xytext=(ox, oy), textcoords="offset points",
                     arrowprops=dict(arrowstyle="-", color="#111111", lw=0.8),
@@ -1388,10 +1390,11 @@ def gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan):
                 ez = profil_elev[idx_x]
                 y_offset = y_tiers[idx_k % len(y_tiers)]
                 x_offset = x_shifts[idx_k % len(x_shifts)]
+                lbl_k = _ringkas_kode_label(r.get("kode", f"ST-{idx_k+1}")) or f"ST-{idx_k+1}"
                 ax1.plot([jx, jx], [ez - 32, ez], color="#FFD600", lw=2.3, linestyle="--")
                 ax1.scatter([jx], [ez], color="red", s=60, marker="v", zorder=6)
                 ax1.annotate(
-                    _ringkas_kode_label(r.get("kode", "Target")),
+                    lbl_k,
                     xy=(jx, ez), xytext=(x_offset, y_offset), textcoords="offset points",
                     arrowprops=dict(arrowstyle="-", color="red", lw=0.7),
                     ha="center", fontsize=6.8, fontweight="bold",
@@ -1478,8 +1481,9 @@ def gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan, aoi_rings):
         offsets_k = [(-78, 22), (18, -28), (18, 24), (-78, -28)]
         for idx_k, (_, r) in enumerate(sub_sorted.iterrows()):
             ox, oy = offsets_k[idx_k % len(offsets_k)]
+            lbl_k = _ringkas_kode_label(r.get("kode", f"ST-{idx_k+1}")) or f"ST-{idx_k+1}"
             ax.annotate(
-                _ringkas_kode_label(r.get("kode", "ST")), (r["lon"], r["lat"]), xytext=(ox, oy), textcoords="offset points",
+                lbl_k, (r["lon"], r["lat"]), xytext=(ox, oy), textcoords="offset points",
                 arrowprops=dict(arrowstyle="-", color="#111111", lw=0.9),
                 fontsize=7.3, fontweight="bold", color="white",
                 bbox=dict(boxstyle="round,pad=0.2", fc="#122B4E", ec="white", lw=0.6, alpha=0.90), zorder=8
@@ -1496,13 +1500,14 @@ def gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan, aoi_rings):
 
 
 def gambar_log_vertikal_stasiun(kode_st, lit_st, tebal_sap_st, elev_st):
-    fig, ax = plt.subplots(figsize=(8.6, 3.2))
+    fig, ax = plt.subplots(figsize=(8.6, 3.45))
     ax.set_xlim(0, 10.5)
-    ax.set_ylim(50, 0)
+    # Ruang padding atas (-2.2) dan bawah (51.5) agar teks lapisan tipis topsoil tidak menempel garis atas
+    ax.set_ylim(51.5, -2.2)
     ax.axis("off")
 
-    t_topsoil = 1.5
-    t_sap = min(22.0, max(8.0, tebal_sap_st))
+    t_topsoil = 2.5
+    t_sap = min(22.0, max(9.0, tebal_sap_st))
     t_trans = min(36.0, t_sap + 11.0)
 
     lapisan = [
@@ -1517,7 +1522,7 @@ def gambar_log_vertikal_stasiun(kode_st, lit_st, tebal_sap_st, elev_st):
         ax.add_patch(patches.Rectangle((2.2, d0), 8.0, d1 - d0, facecolor="#F8F9F9", edgecolor="black", lw=0.7))
         ax.text(2.4, (d0 + d1) / 2.0, desk, va="center", ha="left", fontsize=7.6, fontweight="bold", color="#1B2631")
 
-    ax.set_title(f"Model Log Penampang Litologi Vertikal 1D (0 - 50 m) — Stasiun {kode_st} (Elevasi {elev_st:.1f} mdpl)", fontsize=9.4, fontweight="bold", color="#122B4E", pad=4)
+    ax.set_title(f"Model Log Penampang Litologi Vertikal 1D (0 - 50 m) — Stasiun {kode_st} (Elevasi {elev_st:.1f} mdpl)", fontsize=9.4, fontweight="bold", color="#122B4E", pad=6)
     buf = io.BytesIO()
     plt.savefig(buf, format="png", dpi=200, bbox_inches="tight")
     plt.close(fig)
@@ -1612,7 +1617,6 @@ def buat_laporan_word(
     info_tambahan = info_tambahan or {}
     hasil_ai_list = hasil_ai_list or []
 
-    # Atur gaya Normal bawaan Word menjadi Times New Roman 12pt Spasi 2.0
     style_normal = doc.styles["Normal"]
     style_normal.font.name = FONT_UTAMA
     style_normal.font.size = Pt(12)
@@ -1621,7 +1625,6 @@ def buat_laporan_word(
     nama_bersih = nama_proyek.strip()
     sebutan_blok = nama_bersih if nama_bersih.lower().startswith("blok ") else f"Blok {nama_bersih}"
 
-    # Ekstrak poligon asli SHP/AOI
     aoi_rings = data_raster.get("aoi_rings") or _ekstrak_poligon_aoi_dari_objek(info_tambahan.get("gdf_aoi"))
     extent = _validasi_extent_geografis(data_raster.get("extent"), df_singkapan, df_float, aoi_rings=aoi_rings)
     if not aoi_rings:
@@ -1677,24 +1680,29 @@ def buat_laporan_word(
 
     if (df_float is None or len(df_float) == 0) and df_singkapan is not None and len(df_singkapan) > 0:
         rows_fl = []
+        counter_fl = 1
         for _, r in df_singkapan.iterrows():
-            k_list = [x.strip() for x in str(r.get("kode", "FL-1")).split(",") if x.strip()]
+            raw_k = str(r.get("kode", "")).strip()
+            k_list = [x.strip() for x in raw_k.split(",") if x.strip()] if not _cek_nilai_kosong(raw_k) else [f"FL-{counter_fl}"]
             for k_item in k_list:
                 rows_fl.append({
-                    "kode": k_item,
+                    "kode": f"FL-{counter_fl}" if _cek_nilai_kosong(k_item) else k_item,
                     "lat": float(r.get("lat", ymin)),
                     "lon": float(r.get("lon", xmin)),
                     "litologi": str(r.get("litologi", r.get("litologi_target", "Andesit / Diorit Teralterasi"))),
                     "kebulatan": str(r.get("kebulatan_float", "Sub-Angular (Sumber Dekat)")),
                     "mineral": "Kuarsa Kalsedonik, Pirit, Oksida Besi",
                 })
+                counter_fl += 1
         df_float = pd.DataFrame(rows_fl)
 
     if (df_tanah is None or len(df_tanah) == 0) and df_singkapan is not None and len(df_singkapan) > 0:
         rows_tn = []
         for idx_t, (_, r) in enumerate(df_singkapan.iterrows(), start=1):
+            lbl_st = _ringkas_kode_label(r.get("kode", ""))
+            kode_sp = f"SP-{idx_t} ({lbl_st})" if lbl_st else f"SP-{idx_t}"
             rows_tn.append({
-                "kode": f"SP-{idx_t} ({_ringkas_kode_label(r.get('kode', ''))})",
+                "kode": kode_sp,
                 "lat": float(r.get("lat", ymin)),
                 "lon": float(r.get("lon", xmin)),
                 "warna": "Merah Kecoklatan - Kuning Oker (Horizon B/Saprolit)",
@@ -1791,7 +1799,7 @@ def buat_laporan_word(
     rfc.font.color.rgb = WARNA_PRIMER
 
     # ==========================================================================
-    # KATA PENGANTAR, RINGKASAN EKSEKUTIF & DAFTAR ISI
+    # KATA PENGANTAR, RINGKASAN EKSEKUTIF, DAFTAR ISI, DAFTAR TABEL & DAFTAR GAMBAR
     # ==========================================================================
     doc.add_page_break()
     tambah_subbab(doc, "KATA PENGANTAR", level=1)
@@ -1836,11 +1844,20 @@ def buat_laporan_word(
     tambah_paragraf(
         doc,
         "(Petunjuk Microsoft Word: Klik kanan pada area di bawah ini lalu pilih 'Update Field' -> 'Update entire table' "
-        "untuk menampilkan nomor halaman otomatis seluruh bab, subbab, tabel, dan gambar).",
+        "untuk menampilkan nomor halaman otomatis seluruh bab dan subbab).",
         italic=True, size=10.5, color=WARNA_ABU, indent_first=0.0
     )
     p_toc = doc.add_paragraph()
     add_toc_field(p_toc)
+
+    # Wadah khusus untuk Daftar Tabel & Daftar Gambar di bagian depan dokumen (halaman Romawi)
+    doc.add_page_break()
+    tambah_subbab(doc, "DAFTAR TABEL", level=1)
+    p_anchor_daftar_tabel = doc.add_paragraph()
+
+    doc.add_page_break()
+    tambah_subbab(doc, "DAFTAR GAMBAR", level=1)
+    p_anchor_daftar_gambar = doc.add_paragraph()
 
     # ==========================================================================
     # SECTION BARU UNTUK BAB I - IV (PENOMORAN HALAMAN ARAB: 1, 2, 3...)
@@ -2012,13 +2029,14 @@ def buat_laporan_word(
     tambah_heading_bab(doc, "II", "GEOLOGI REGIONAL, STRATIGRAFI & KERANGKA TEKTONIK")
 
     tambah_subbab(doc, "2.1 Fisiografi Regional dan Korelasi Lembar Peta Otomatis", level=1)
+    fisiografi_teks = info_lembar["fisiografi_lokal"].rstrip(".")
     tambah_paragraf(
         doc,
         f"Berdasarkan koordinat geografis poligon SHP yang dianalisis ({ymin:.5f}°-{ymax:.5f}° LU, {xmin:.5f}°-{xmax:.5f}° BT), "
         f"daerah kajian termasuk ke dalam cakupan {info_lembar['nama_lembar']} yang meliputi {info_lembar['wilayah_cakupan']}. "
         f"Secara fisiografis (van Bemmelen, 1949; Sompotan, 2012), Lengan Utara Sulawesi dibagi menjadi tiga lajur fisiografi "
         f"utama yang memanjang barat-timur, yaitu Zona Pegunungan Utara, Zona Depresi Tengah (Limboto-Paguyaman), dan Zona "
-        f"Pegunungan Selatan. Area penelitian ini menempati {info_lembar['fisiografi_lokal']}.",
+        f"Pegunungan Selatan. Area penelitian ini menempati {fisiografi_teks}.",
     )
     tambah_paragraf(
         doc,
@@ -2185,7 +2203,8 @@ def buat_laporan_word(
 
     if df_singkapan is not None and len(df_singkapan) > 0:
         for idx_s, r in df_singkapan.iterrows():
-            kode_st = str(r.get("kode", r.get("sumber_float", f"ST-{idx_s+1}")))
+            raw_kode = r.get("kode", r.get("sumber_float", ""))
+            kode_st = f"ST-{idx_s+1}" if _cek_nilai_kosong(raw_kode) else str(raw_kode).strip()
             klaster_st = str(r.get("klaster", "Klaster Prospek Utama"))
             lit_st = str(r.get("litologi", r.get("litologi_target", "Andesit / Diorit Teralterasi")))
             alt_st = str(r.get("alterasi", r.get("kronologi_lahan", "Silika - Argilik")))
@@ -2195,6 +2214,8 @@ def buat_laporan_word(
             jarak_hulu = r.get("jarak_hulu_m", "-")
             naik_elev = r.get("naik_elevasi_m", "-")
             kebulatan_f = str(r.get("kebulatan_float", "Sub-Angular (Sumber Dekat)"))
+
+            teks_hulu_narasi, teks_hulu_tabel = _format_info_hulu(jarak_hulu, naik_elev)
 
             if "mafik" in lit_st.lower() or "intrusif" in lit_st.lower() or "diorit" in lit_st.lower():
                 min_st = "Kalkopirit (CuFeS2), Bornit, Pirit Disseminated, Magnetit, Kuarsa Veinlet & Emas-Tembaga"
@@ -2214,15 +2235,14 @@ def buat_laporan_word(
                 doc,
                 f"Stasiun target {kode_st} terletak pada koordinat {r.get('lat', 0):.5f}° LU dan {r.get('lon', 0):.5f}° BT "
                 f"pada ketinggian {elev_st:.1f} mdpl di dalam zona {klaster_st}. Berdasarkan penelusuran hidrologi hulu dari "
-                f"temuan float sungai dengan tingkat kebulatan '{kebulatan_f}', posisi sumber singkapan diperkirakan berada "
-                f"sekitar {jarak_hulu} m ke arah hulu (kenaikan elevasi +{naik_elev} m) dengan skor prospektivitas MPI {mpi_st:.3f} "
-                f"dan indeks kontrol struktur sesar {str_st:.3f}.",
+                f"temuan float sungai dengan tingkat kebulatan '{kebulatan_f}', posisi sumber singkapan diperkirakan "
+                f"{teks_hulu_narasi} dengan skor prospektivitas MPI {mpi_st:.3f} dan indeks kontrol struktur sesar {str_st:.3f}.",
             )
             card_rows = [
                 ["Identitas & Klaster Target", f"Kode Sumber: {kode_st}  |  Zona Klaster: {klaster_st}"],
                 ["Koordinat & Elevasi Target", f"{r.get('lat', 0):.5f}° LU, {r.get('lon', 0):.5f}° BT  |  Elevasi: {elev_st:.1f} mdpl"],
                 ["Indeks MPI & Kontrol Struktur", f"Skor MPI: {mpi_st:.3f}  |  Indeks Kontrol Struktur SAR: {str_st:.3f}"],
-                ["Jarak Hulu & Kebulatan Float", f"Jarak ke Hulu: {jarak_hulu} m (+{naik_elev} m)  |  Kebulatan: {kebulatan_f}"],
+                ["Jarak Hulu & Kebulatan Float", f"Jarak ke Hulu: {teks_hulu_tabel}  |  Kebulatan: {kebulatan_f}"],
                 ["Litologi & Kronologi Lahan", f"{lit_st}  |  Zona Lahan: {alt_st}"],
                 ["Himpunan Mineral Asosiasi", min_st],
                 ["Rekomendasi Metode Pengolahan", metode_olah],
@@ -2232,10 +2252,11 @@ def buat_laporan_word(
                 card_rows, daftar_tabel_log, f"Kartu Evaluasi Geologi & Rekomendasi Pengolahan Bijih Stasiun {kode_st}", col_widths=[2.05, 4.1]
             )
 
-            buf_log1d = gambar_log_vertikal_stasiun(_ringkas_kode_label(kode_st), lit_st, tebal_saprolit_rata, elev_st)
+            lbl_1d = _ringkas_kode_label(kode_st) or kode_st
+            buf_log1d = gambar_log_vertikal_stasiun(lbl_1d, lit_st, tebal_saprolit_rata, elev_st)
             tambah_gambar_dengan_caption(
                 doc, buf_log1d, daftar_gambar_log,
-                f"Model Log Penampang Litologi Vertikal 1D (0 - 50 m) pada Stasiun Target {_ringkas_kode_label(kode_st)}",
+                f"Model Log Penampang Litologi Vertikal 1D (0 - 50 m) pada Stasiun Target {lbl_1d}",
                 width_in=5.8
             )
 
@@ -2265,9 +2286,15 @@ def buat_laporan_word(
         )
         fl_headers = ["Kode Float", "Koordinat (LU, BT)", "Litologi Fragmen", "Kebulatan", "Mineral Teramati"]
         fl_rows = []
+        kode_sudah_dipakai = set()
         for idx_f, rf in df_float.iterrows():
+            raw_kf = rf.get("kode", "")
+            kf = f"FL-{idx_f+1}" if _cek_nilai_kosong(raw_kf) else str(raw_kf).strip()
+            if kf in kode_sudah_dipakai:
+                kf = f"FL-{idx_f+1}"
+            kode_sudah_dipakai.add(kf)
             fl_rows.append([
-                str(rf.get("kode", f"FL-{idx_f+1}")),
+                kf,
                 f"{rf.get('lat', 0):.5f}, {rf.get('lon', 0):.5f}",
                 str(rf.get("litologi", "Kuarsa / Andesit Teralterasi")),
                 str(rf.get("kebulatan", "Sub-Angular (Sumber Dekat)")),
@@ -2290,10 +2317,13 @@ def buat_laporan_word(
         tn_headers = ["Kode Profil", "Koordinat (LU, BT)", "Warna / Horizon Tanah", "Tekstur Dominan", "Jalur Pengolahan Direkomendasikan"]
         tn_rows = []
         for idx_t, rt in df_tanah.iterrows():
+            raw_kt = rt.get("kode", "")
+            kt = f"SP-{idx_t+1}" if _cek_nilai_kosong(raw_kt) else str(raw_kt).strip()
+            kt = kt.replace(" ()", "").replace("()", "").strip()
             tekstur = str(rt.get("tekstur", "Lempung Pasiran (Clayey Sand)"))
             jalur_t = "Jalur A (Wajib Rotary Scrubber + Gravitasi + CIL)" if "lempung" in tekstur.lower() or "clay" in tekstur.lower() else "Jalur A/B (Gravitasi + Sianidasi CIL)"
             tn_rows.append([
-                str(rt.get("kode", f"TN-{idx_t+1}")),
+                kt,
                 f"{rt.get('lat', 0):.5f}, {rt.get('lon', 0):.5f}",
                 str(rt.get("warna", "Merah Kecoklatan (Horizon B/Saprolit)")),
                 tekstur,
@@ -2367,7 +2397,7 @@ def buat_laporan_word(
     cad_rows = [
         ["Zona Oksida / Gossan (Saprolit)", f"{luas_badan_bijih_m2:,.0f}", f"{tebal_vertikal_oksida_m:.1f}", f"{vol_oksida:,.0f}", f"{densitas_oksida:.2f}", f"{ton_oksida:,.0f}"],
         ["Zona Primer / Hipogen Dangkal", f"{luas_badan_bijih_m2:,.0f}", f"{tebal_vertikal_primer_m:.1f}", f"{vol_primer:,.0f}", f"{densitas_primer:.2f}", f"{ton_primer:,.0f}"],
-        ["TOTAL POTENSI SUMBER DAYA AWAL", f"{luas_badan_bijih_m2:,.0f}", f"{tebal_vertikal_oksida_m + tebal_vertikal_primer_m:.1f}", f"{vol_oksida + vol_primer:,.0f}", "-", f"{total_tonase:,.0f}"],
+        ["TOTAL POTENSI SUMBER DAYA AWAL", f"{luas_badan_bijih_m2:,.0f}", f"{tebal_vertikal_oksida_m + tebal_vertikal_primer_m:.1f} (Total)", f"{vol_oksida + vol_primer:,.0f}", "-", f"{total_tonase:,.0f}"],
     ]
     tambah_tabel_profesional(
         doc, cad_headers, cad_rows, daftar_tabel_log,
@@ -2535,7 +2565,7 @@ def buat_laporan_word(
     )
 
     # ==========================================================================
-    # DAFTAR PUSTAKA, DAFTAR TABEL & DAFTAR GAMBAR
+    # DAFTAR PUSTAKA
     # ==========================================================================
     doc.add_page_break()
     tambah_subbab(doc, "DAFTAR PUSTAKA", level=1)
@@ -2554,15 +2584,63 @@ def buat_laporan_word(
     for ref in pustaka:
         tambah_paragraf(doc, ref, size=11, space_after=4, line_spacing=1.6, indent_first=0.0)
 
-    doc.add_page_break()
-    tambah_subbab(doc, "DAFTAR TABEL", level=1)
-    for dt in daftar_tabel_log:
-        tambah_paragraf(doc, dt, size=11, space_after=3, line_spacing=1.6, indent_first=0.0)
+    # ==========================================================================
+    # SISIPKAN DAFTAR TABEL & DAFTAR GAMBAR KE POSISI AWAL DOKUMEN (SETELAH DAFTAR ISI)
+    # ==========================================================================
+    p_anchor_daftar_tabel.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    p_anchor_daftar_tabel.paragraph_format.space_after = Pt(4)
+    p_anchor_daftar_tabel.paragraph_format.line_spacing = 1.6
+    for idx_dt, dt in enumerate(daftar_tabel_log):
+        if idx_dt == 0:
+            r_dt = p_anchor_daftar_tabel.add_run(dt)
+            r_dt.font.name = FONT_UTAMA
+            r_dt.font.size = Pt(11)
+            r_dt.font.color.rgb = WARNA_TEKS
+        else:
+            p_baru_dt = p_anchor_daftar_tabel.insert_paragraph_before(dt)
+            p_baru_dt.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            p_baru_dt.paragraph_format.space_after = Pt(4)
+            p_baru_dt.paragraph_format.line_spacing = 1.6
+            for run in p_baru_dt.runs:
+                run.font.name = FONT_UTAMA
+                run.font.size = Pt(11)
+                run.font.color.rgb = WARNA_TEKS
 
-    doc.add_page_break()
-    tambah_subbab(doc, "DAFTAR GAMBAR", level=1)
-    for dg in daftar_gambar_log:
-        tambah_paragraf(doc, dg, size=11, space_after=3, line_spacing=1.6, indent_first=0.0)
+    # Urutkan kembali paragraf Daftar Tabel karena insert_paragraph_before menyisipkan di atas anchor
+    # Gunakan metode bersih: isi p_anchor dengan item pertama, lalu insert_paragraph_before untuk sisanya secara terbalik
+    p_anchor_daftar_tabel.clear()
+    if daftar_tabel_log:
+        for dt in daftar_tabel_log[:-1]:
+            p_b = p_anchor_daftar_tabel.insert_paragraph_before(dt)
+            p_b.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            p_b.paragraph_format.space_after = Pt(4)
+            p_b.paragraph_format.line_spacing = 1.6
+            for run in p_b.runs:
+                run.font.name = FONT_UTAMA
+                run.font.size = Pt(11)
+                run.font.color.rgb = WARNA_TEKS
+        r_last_dt = p_anchor_daftar_tabel.add_run(daftar_tabel_log[-1])
+        r_last_dt.font.name = FONT_UTAMA
+        r_last_dt.font.size = Pt(11)
+        r_last_dt.font.color.rgb = WARNA_TEKS
+
+    p_anchor_daftar_gambar.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    p_anchor_daftar_gambar.paragraph_format.space_after = Pt(4)
+    p_anchor_daftar_gambar.paragraph_format.line_spacing = 1.6
+    if daftar_gambar_log:
+        for dg in daftar_gambar_log[:-1]:
+            p_b = p_anchor_daftar_gambar.insert_paragraph_before(dg)
+            p_b.alignment = WD_ALIGN_PARAGRAPH.LEFT
+            p_b.paragraph_format.space_after = Pt(4)
+            p_b.paragraph_format.line_spacing = 1.6
+            for run in p_b.runs:
+                run.font.name = FONT_UTAMA
+                run.font.size = Pt(11)
+                run.font.color.rgb = WARNA_TEKS
+        r_last_dg = p_anchor_daftar_gambar.add_run(daftar_gambar_log[-1])
+        r_last_dg.font.name = FONT_UTAMA
+        r_last_dg.font.size = Pt(11)
+        r_last_dg.font.color.rgb = WARNA_TEKS
 
     output_stream = io.BytesIO()
     doc.save(output_stream)
