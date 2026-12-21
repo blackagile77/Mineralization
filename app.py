@@ -231,6 +231,7 @@ if jalankan:
         line_2, target_2 = buat_proyeksi_hulu(gdf_float, AZ2, JARAK_HULU)
 
         tmp_dir = tempfile.mkdtemp()
+        gdf_roi = None
         if uploaded_zip is not None:
             zip_path = os.path.join(tmp_dir, "tapak.zip")
             with open(zip_path, "wb") as f:
@@ -467,6 +468,7 @@ if jalankan:
         st.session_state["hasil_prospeksi"] = {
             "nama_proyek": nama_proyek,
             "info_roi": info_roi,
+            "gdf_roi": gdf_roi,
             "area_km2": area_km2,
             "auto_scale": auto_scale,
             "dem_arr": dem_arr,
@@ -1108,6 +1110,22 @@ if "hasil_prospeksi" in st.session_state:
 
     fig2d = go.Figure()
 
+    # Tampilkan batas poligon asli dari file SHP yang diunggah
+    if res.get("gdf_roi") is not None:
+        shown_legend = False
+        for geom in res["gdf_roi"].geometry:
+            polys = [geom] if geom.geom_type == "Polygon" else list(geom.geoms)
+            for poly in polys:
+                px, py = poly.exterior.xy
+                fig2d.add_trace(go.Scattermap(
+                    lon=list(px), lat=list(py),
+                    mode="lines",
+                    line=dict(color="#FFD600", width=2.8),
+                    name="📐 Batas Poligon Tapak Proyek (SHP)",
+                    showlegend=(not shown_legend)
+                ))
+                shown_legend = True
+
     if tampilkan_sungai:
         if jaringan_alur_dem["alur_kecil_lon"]:
             fig2d.add_trace(go.Scattermap(
@@ -1530,14 +1548,16 @@ if "hasil_prospeksi" in st.session_state:
                 res["nama_proyek"], bounds, dem_arr, mpi_arr, geo_grid, iron_arr, clay_arr, silica_arr,
                 struct_arr, jaringan_alur_dem, jaringan_osm, jalur_lacak, df_float, df_outcrop, df_recon, df_trap,
                 profil_sumbu_m, profil_elev, batas_saprolit, estimasi_zona_bawah, label_sumbu_x,
-                sayatan_lons, sayatan_lats, proyeksi_titik_ke_sayatan_m
+                sayatan_lons, sayatan_lats, proyeksi_titik_ke_sayatan_m,
+                gdf_aoi=res.get("gdf_roi")
             )
             docx_bytes = buat_dokumen_word_lengkap(
                 res["nama_proyek"], res["area_km2"], res["auto_scale"], bounds, dem_arr, mpi_arr, lit_arr,
                 iron_arr, clay_arr, silica_arr, struct_arr, history_arr, soil_arr, spi_arr,
                 df_geologi_auto, df_float, df_outcrop, df_recon, df_trap, gambar_laporan,
                 paket_data_tabs=st.session_state.get("paket_data_tabs"),
-                paket_foto_map=st.session_state.get("paket_foto_map")
+                paket_foto_map=st.session_state.get("paket_foto_map"),
+                gdf_aoi=res.get("gdf_roi")
             )
         c4.download_button(
             "📄 Unduh Laporan Teknis Lengkap (.docx)",
@@ -1564,14 +1584,16 @@ if "hasil_prospeksi" in st.session_state:
                 res["nama_proyek"], bounds, dem_arr, mpi_arr, geo_grid, iron_arr, clay_arr, silica_arr,
                 struct_arr, jaringan_alur_dem, jaringan_osm, jalur_lacak, df_float, df_outcrop, df_recon, df_trap,
                 profil_sumbu_m, profil_elev, batas_saprolit, estimasi_zona_bawah, label_sumbu_x,
-                sayatan_lons, sayatan_lats, proyeksi_titik_ke_sayatan_m
+                sayatan_lons, sayatan_lats, proyeksi_titik_ke_sayatan_m,
+                gdf_aoi=res.get("gdf_roi")
             )
             docx_bytes = buat_dokumen_word_lengkap(
                 res["nama_proyek"], res["area_km2"], res["auto_scale"], bounds, dem_arr, mpi_arr, lit_arr,
                 iron_arr, clay_arr, silica_arr, struct_arr, history_arr, soil_arr, spi_arr,
                 df_geologi_auto, df_float, df_outcrop, df_recon, df_trap, gambar_laporan,
                 paket_data_tabs=st.session_state.get("paket_data_tabs"),
-                paket_foto_map=st.session_state.get("paket_foto_map")
+                paket_foto_map=st.session_state.get("paket_foto_map"),
+                gdf_aoi=res.get("gdf_roi")
             )
         c4.download_button(
             "📄 Unduh Laporan Teknis Lengkap (.docx)",
