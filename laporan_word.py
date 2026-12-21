@@ -342,6 +342,21 @@ def deteksi_lembar_geologi(extent):
 # ==============================================================================
 # 3. GENERATOR VISUALISASI KARTOGRAFI, STRATIGRAFI & METALURGI (MATPLOTLIB)
 # ==============================================================================
+def _pastikan_array_2d(arr, fallback_shape=(60, 60)):
+    """Memastikan input imshow selalu berupa numpy array float64 2D yang valid."""
+    if arr is None:
+        return np.zeros(fallback_shape, dtype=np.float64)
+    try:
+        arr_np = np.asarray(arr, dtype=np.float64)
+        if arr_np.ndim == 3:
+            arr_np = arr_np[:, :, 0] if arr_np.shape[2] <= 4 else arr_np[0]
+        if arr_np.ndim != 2 or arr_np.size == 0:
+            return np.zeros(fallback_shape, dtype=np.float64)
+        return arr_np
+    except Exception:
+        return np.zeros(fallback_shape, dtype=np.float64)
+
+
 def tambah_elemen_kartografi(ax, extent, judul_peta=""):
     xmin, xmax, ymin, ymax = extent
     dx = xmax - xmin
@@ -621,11 +636,12 @@ def gambar_flowsheet_pengolahan_emas(tebal_saprolit_rata):
 
 
 def gambar_peta_morfologi_dan_3d(data_raster, df_float, df_singkapan):
-    dem = data_raster.get("dem")
+    dem_raw = data_raster.get("dem")
     extent = data_raster.get("extent")
-    if dem is None or extent is None:
+    if dem_raw is None or extent is None:
         return None, None, None
 
+    dem = _pastikan_array_2d(dem_raw)
     xmin, xmax, ymin, ymax = extent
     ny, nx = dem.shape
     xs = np.linspace(xmin, xmax, nx)
@@ -700,6 +716,9 @@ def gambar_peta_multipanel_satelit(data_raster, df_singkapan):
     if extent is None:
         return None
 
+    ref_arr = _pastikan_array_2d(data_raster.get("mpi") if data_raster.get("mpi") is not None else data_raster.get("dem"))
+    fallback_shape = ref_arr.shape
+
     panel_keys = [
         ("sar_lineament", "A. Kerapatan Sesar & Kelurusan (Sentinel-1 SAR)", "magma"),
         ("alt_oksida", "B. Indeks Alterasi Oksida Besi / Gossan (Sentinel-2)", "YlOrRd"),
@@ -712,9 +731,10 @@ def gambar_peta_multipanel_satelit(data_raster, df_singkapan):
 
     for idx, (key, title, cmap_name) in enumerate(panel_keys):
         ax = axes[idx]
-        arr = data_raster.get(key)
-        if arr is None:
-            arr = data_raster.get("mpi", np.zeros((50, 50)))
+        raw_val = data_raster.get(key)
+        if raw_val is None or isinstance(raw_val, (str, bytes)):
+            raw_val = ref_arr
+        arr = _pastikan_array_2d(raw_val, fallback_shape=fallback_shape)
         im = ax.imshow(arr, extent=extent, cmap=cmap_name, aspect="auto")
         if df_singkapan is not None and len(df_singkapan) > 0:
             ax.scatter(df_singkapan["lon"], df_singkapan["lat"], c="cyan", edgecolor="black", s=45, marker="^", zorder=5)
@@ -734,9 +754,10 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
     if extent is None:
         return None, None, None
 
-    sap = data_raster.get("saprolit")
+    sap_raw = data_raster.get("saprolit")
     buf_sap = None
-    if sap is not None:
+    if sap_raw is not None:
+        sap = _pastikan_array_2d(sap_raw)
         fig_s, ax_s = plt.subplots(figsize=(8.2, 6.2))
         im_s = ax_s.imshow(sap, extent=extent, cmap="YlOrBr", aspect="auto")
         if df_singkapan is not None and len(df_singkapan) > 0:
@@ -748,9 +769,10 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
         plt.savefig(buf_sap, format="png", dpi=220, bbox_inches="tight")
         plt.close(fig_s)
 
-    geol = data_raster.get("geologi")
+    geol_raw = data_raster.get("geologi")
     buf_geol = None
-    if geol is not None:
+    if geol_raw is not None:
+        geol = _pastikan_array_2d(geol_raw)
         fig1, ax1 = plt.subplots(figsize=(8.2, 6.2))
         cmap_g = ListedColormap(["#8D6E63", "#FF8A65", "#FFEE58", "#A5D6A7"])
         im1 = ax1.imshow(geol, extent=extent, cmap=cmap_g, vmin=0, vmax=3, aspect="auto")
@@ -769,9 +791,10 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
         plt.savefig(buf_geol, format="png", dpi=220, bbox_inches="tight")
         plt.close(fig1)
 
-    mpi = data_raster.get("mpi")
+    mpi_raw = data_raster.get("mpi")
     buf_mpi = None
-    if mpi is not None:
+    if mpi_raw is not None:
+        mpi = _pastikan_array_2d(mpi_raw)
         fig2, ax2 = plt.subplots(figsize=(8.4, 6.4))
         im2 = ax2.imshow(mpi, extent=extent, cmap="turbo", vmin=0, vmax=1, aspect="auto")
         xmin, xmax, ymin, ymax = extent
@@ -798,12 +821,16 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
 
 
 def gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan):
-    dem = data_raster.get("dem")
-    saprolit = data_raster.get("saprolit")
-    mpi = data_raster.get("mpi")
+    dem_raw = data_raster.get("dem")
+    sap_raw = data_raster.get("saprolit")
+    mpi_raw = data_raster.get("mpi")
     extent = data_raster.get("extent")
-    if dem is None or extent is None:
+    if dem_raw is None or extent is None:
         return [], None
+
+    dem = _pastikan_array_2d(dem_raw)
+    saprolit = _pastikan_array_2d(sap_raw, fallback_shape=dem.shape) if sap_raw is not None else None
+    mpi = _pastikan_array_2d(mpi_raw, fallback_shape=dem.shape) if mpi_raw is not None else None
 
     xmin, xmax, ymin, ymax = extent
     ny, nx = dem.shape
@@ -884,11 +911,12 @@ def gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan):
 
 
 def gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan):
-    mpi = data_raster.get("mpi")
+    mpi_raw = data_raster.get("mpi")
     extent = data_raster.get("extent")
-    if mpi is None or extent is None or df_singkapan is None or len(df_singkapan) == 0:
+    if mpi_raw is None or extent is None or df_singkapan is None or len(df_singkapan) == 0:
         return []
 
+    mpi = _pastikan_array_2d(mpi_raw)
     hasil_peta = []
     if "klaster" in df_singkapan.columns:
         grup = df_singkapan.groupby("klaster")
@@ -973,9 +1001,9 @@ def buat_laporan_word(
 
     xmin, xmax, ymin, ymax = extent
     luas_ha = abs((xmax - xmin) * 111.32 * (ymax - ymin) * 111.32) * 100.0
-    dem = data_raster.get("dem")
-    mpi = data_raster.get("mpi")
-    saprolit = data_raster.get("saprolit")
+    dem = _pastikan_array_2d(data_raster.get("dem")) if data_raster.get("dem") is not None else None
+    mpi = _pastikan_array_2d(data_raster.get("mpi")) if data_raster.get("mpi") is not None else None
+    saprolit = _pastikan_array_2d(data_raster.get("saprolit")) if data_raster.get("saprolit") is not None else None
 
     elev_min = float(np.nanmin(dem)) if dem is not None else 45.0
     elev_max = float(np.nanmax(dem)) if dem is not None else 480.0
@@ -1608,6 +1636,14 @@ def _ekstrak_argumen_app(args, kwargs):
                 df_tmp["kode"] = df_tmp["sumber_float"]
             if "mpi" not in df_tmp.columns and "skor_mpi" in df_tmp.columns:
                 df_tmp["mpi"] = df_tmp["skor_mpi"]
+
+    for k_raster in ["dem", "mpi", "saprolit", "geologi", "sar_lineament", "alt_oksida", "alt_argilik", "alt_silika"]:
+        if k_raster in data_raster:
+            val_r = data_raster[k_raster]
+            if isinstance(val_r, (str, bytes)) or not hasattr(val_r, "shape"):
+                data_raster.pop(k_raster, None)
+            else:
+                data_raster[k_raster] = _pastikan_array_2d(val_r)
 
     return {
         "nama_proyek": nama_proyek,
