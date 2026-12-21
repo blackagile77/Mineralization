@@ -479,9 +479,9 @@ def jalankan_pemodelan_gee(proj_id, geojson_str, mode_float_val, file_float_byte
     spi = norm_p(merit_acc.add(0.01).log().multiply(slope_rad.tan().add(0.001).log()).rename("spi"), "spi")
 
     s1 = ee.ImageCollection("COPERNICUS/S1_GRD").filterBounds(aoi_geom).filter(ee.Filter.eq("instrumentMode", "IW")).select(["VV", "VH"]).median().clip(aoi_geom)
-    vv_grad = s1.select("VV").focalMean(1.5, "circle").gradient()
-    struct_all = norm_p(vv_grad.select("x").hypot(vv_grad.select("y")).focalMax(30, "meters").rename("struct"), "struct")
-    deform_idx = norm_p(dem.subtract(dem.focalMean(150, "meters")).abs().rename("deform"), "deform")
+    vv_grad = s1.select("VV").focalMean(1.5, "circle", "pixels").gradient()
+    struct_all = norm_p(vv_grad.select("x").hypot(vv_grad.select("y")).focalMax(30, "circle", "meters").rename("struct"), "struct")
+    deform_idx = norm_p(dem.subtract(dem.focalMean(150, "circle", "meters")).abs().rename("deform"), "deform")
 
     soil_clay = ee.Image("projects/soilgrids-isric/clay_mean").select("clay_15-30cm_mean").clip(aoi_geom).unmask(250)
     soil_bdod = ee.Image("projects/soilgrids-isric/bdod_mean").select("bdod_15-30cm_mean").clip(aoi_geom).unmask(130)
@@ -489,7 +489,7 @@ def jalankan_pemodelan_gee(proj_id, geojson_str, mode_float_val, file_float_byte
     history_idx = norm_p(dem, "dem").multiply(0.55).add(norm_p(soil_bdod, "bdod_15-30cm_mean").multiply(0.45)).rename("history")
 
     litologi = iron_idx.gt(silica_idx).add(1).rename("litologi")
-    kontak_zona = litologi.focalMax(30, "meters").neq(litologi.focalMin(30, "meters")).rename("kontak")
+    kontak_zona = litologi.focalMax(30, "circle", "meters").neq(litologi.focalMin(30, "circle", "meters")).rename("kontak")
     prox_norm = norm_p(prox_raw.rename("prox"), "prox") if not gdf_float.empty else prox_raw
 
     mpi = (iron_idx.multiply(w_i).add(clay_idx.multiply(w_c)).add(silica_idx.multiply(w_s))
