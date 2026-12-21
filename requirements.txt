@@ -3,14 +3,13 @@ earthengine-api
 geemap
 numpy
 pandas
-openpyxl
 geopandas
 shapely
 rasterio
 plotly
 matplotlib
-Pillow
+pillow
+openpyxl
+pydantic
 python-docx
 google-genai
-pydantic
-openpyxl
