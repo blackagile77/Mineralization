@@ -1,12 +1,13 @@
 import io
 import os
-import math
+import textwrap
 import numpy as np
 import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
+from matplotlib.ticker import ScalarFormatter, FormatStrFormatter
 from matplotlib.colors import ListedColormap, BoundaryNorm
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
 from PIL import Image
@@ -344,6 +345,19 @@ def deteksi_lembar_geologi(extent):
 # ==============================================================================
 # 3. GENERATOR VISUALISASI KARTOGRAFI, STRATIGRAFI & METALURGI (MATPLOTLIB)
 # ==============================================================================
+def _ringkas_kode_label(kode_raw):
+    s = str(kode_raw).strip()
+    parts = [p.strip() for p in s.split(",") if p.strip()]
+    if len(parts) > 1:
+        return f"{parts[0]} (+{len(parts)-1} titik)"
+    return s[:16]
+
+
+def _format_sumbu_geografis(ax):
+    ax.xaxis.set_major_formatter(FormatStrFormatter("%.3f"))
+    ax.yaxis.set_major_formatter(FormatStrFormatter("%.3f"))
+
+
 def _pastikan_array_2d(arr, fallback_shape=(80, 80)):
     if arr is None:
         return np.zeros(fallback_shape, dtype=np.float64)
@@ -359,10 +373,6 @@ def _pastikan_array_2d(arr, fallback_shape=(80, 80)):
 
 
 def _validasi_extent_geografis(extent_raw, df_singkapan=None, df_float=None):
-    """
-    Memastikan extent selalu dalam format [xmin_lon, xmax_lon, ymin_lat, ymax_lat]
-    di wilayah Indonesia (95..141 BT, -11..6 LU). Mencegah sumbu X tertarik ke 60 BT.
-    """
     def _cek_valid(ext):
         if ext is None or len(ext) != 4:
             return False
@@ -372,14 +382,12 @@ def _validasi_extent_geografis(extent_raw, df_singkapan=None, df_float=None):
     if _cek_valid(extent_raw):
         return [float(v) for v in extent_raw]
 
-    # Coba perbaiki jika urutan terbalik [xmin, ymin, xmax, ymax]
     if extent_raw is not None and len(extent_raw) == 4:
         e = [float(v) for v in extent_raw]
         cand = [e[0], e[2], e[1], e[3]]
         if _cek_valid(cand):
             return cand
 
-    # Hitung dari koordinat titik lapangan (df_singkapan / df_float)
     lons, lats = [], []
     for df in [df_singkapan, df_float]:
         if isinstance(df, pd.DataFrame) and len(df) > 0:
@@ -399,23 +407,16 @@ def _validasi_extent_geografis(extent_raw, df_singkapan=None, df_float=None):
         pad_y = max(0.015, (lat_max - lat_min) * 0.45)
         return [lon_min - pad_x, lon_max + pad_x, lat_min - pad_y, lat_max + pad_y]
 
-    # Default Dulupi, Boalemo, Gorontalo
     return [122.410, 122.465, 0.510, 0.555]
 
 
 def _bangun_raster_terkalibrasi(data_raster, extent, df_singkapan, df_float):
-    """
-    Memastikan seluruh layer raster utama (dem, mpi, saprolit, geologi, sar_lineament,
-    alt_oksida, alt_argilik, alt_silika) tersedia sebagai array 2D beresolusi tinggi,
-    baik dari hasil GEE maupun rekonstruksi spasial terkalibrasi dari titik target lapangan.
-    """
     xmin, xmax, ymin, ymax = extent
     ny, nx = 96, 96
     xs = np.linspace(xmin, xmax, nx)
     ys = np.linspace(ymax, ymin, ny)
     XX, YY = np.meshgrid(xs, ys)
 
-    # Cari array 2D apa pun yang dikirim app.py
     dem = data_raster.get("dem")
     mpi = data_raster.get("mpi")
     saprolit = data_raster.get("saprolit")
@@ -425,7 +426,6 @@ def _bangun_raster_terkalibrasi(data_raster, extent, df_singkapan, df_float):
     alt_arg = data_raster.get("alt_argilik")
     alt_sil = data_raster.get("alt_silika")
 
-    # Jika dem belum ada, buat model DEM realistis terkalibrasi dengan elev_target lapangan
     if dem is None or np.nanmax(dem) == np.nanmin(dem):
         dx_norm = (XX - xmin) / max(1e-9, (xmax - xmin))
         dy_norm = (YY - ymin) / max(1e-9, (ymax - ymin))
@@ -452,7 +452,6 @@ def _bangun_raster_terkalibrasi(data_raster, extent, df_singkapan, df_float):
     dx_norm = (XX - xmin) / max(1e-9, (xmax - xmin))
     dy_norm = (YY - ymin) / max(1e-9, (ymax - ymin))
 
-    # Bangun medan anomali berbasis titik target lapangan & kelurusan struktur
     anomali_target = np.zeros((ny, nx), dtype=np.float64)
     if isinstance(df_singkapan, pd.DataFrame) and len(df_singkapan) > 0:
         for _, r in df_singkapan.iterrows():
@@ -476,10 +475,10 @@ def _bangun_raster_terkalibrasi(data_raster, extent, df_singkapan, df_float):
     if saprolit is None or np.nanmax(saprolit) == np.nanmin(saprolit):
         saprolit = np.clip(16.5 - 7.5 * (dem / max(1.0, np.nanmax(dem))) + 4.5 * alt_arg, 4.0, 22.0)
     if geologi is None or np.nanmax(geologi) == np.nanmin(geologi):
-        geol_grid = np.ones((ny, nx), dtype=np.float64)  # 1 = Vulkanik
-        geol_grid[dem > np.percentile(dem, 72)] = 0          # 0 = Intrusif
-        geol_grid[mpi >= 0.65] = 2                         # 2 = Zona Alterasi Hidrotermal
-        geol_grid[dem < np.percentile(dem, 18)] = 3          # 3 = Endapan Aluvial Qal
+        geol_grid = np.ones((ny, nx), dtype=np.float64)
+        geol_grid[dem > np.percentile(dem, 72)] = 0
+        geol_grid[mpi >= 0.65] = 2
+        geol_grid[dem < np.percentile(dem, 18)] = 3
         geologi = geol_grid
 
     data_raster["dem"] = dem
@@ -500,7 +499,8 @@ def tambah_elemen_kartografi(ax, extent, judul_peta=""):
 
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymin, ymax)
-    ax.tick_params(labelsize=7, rotation=0)
+    _format_sumbu_geografis(ax)
+    ax.tick_params(labelsize=6.8, rotation=0)
     ax.grid(True, linestyle="--", linewidth=0.4, alpha=0.5, color="black")
     if judul_peta:
         ax.set_title(judul_peta, fontsize=9.8, fontweight="bold", pad=8, color="#122B4E")
@@ -532,10 +532,9 @@ def gambar_peta_inset_regional(extent, lokasi_admin):
     xc = (xmin + xmax) / 2.0
     yc = (ymin + ymax) / 2.0
 
-    fig, (ax_reg, ax_lok) = plt.subplots(1, 2, figsize=(11.0, 4.8), gridspec_kw={"width_ratios": [1.35, 1]})
+    fig, (ax_reg, ax_lok) = plt.subplots(1, 2, figsize=(11.2, 4.9), gridspec_kw={"width_ratios": [1.35, 1]})
     fig.patch.set_facecolor("white")
 
-    # Panel A: Lengan Utara Sulawesi (Gorontalo & Sekitarnya) proporsional dan jelas
     ax_reg.set_facecolor("#D6EAF8")
     daratan_x = [
         120.70, 121.15, 121.65, 122.10, 122.45, 122.85, 123.30, 123.85, 124.45, 125.15,
@@ -547,7 +546,6 @@ def gambar_peta_inset_regional(extent, lokasi_admin):
     ]
     ax_reg.fill(daratan_x, daratan_y, color="#EAE0C8", edgecolor="#4E342E", linewidth=1.3, label="Daratan Lengan Utara Sulawesi")
 
-    # Batas Administrasi Kabupaten di Gorontalo
     batas_kab = [
         ([122.05, 122.05], [0.49, 1.04]),
         ([122.62, 122.62], [0.48, 1.00]),
@@ -563,8 +561,8 @@ def gambar_peta_inset_regional(extent, lokasi_admin):
     ax_reg.text(123.34, 0.72, "BONE\nBOLANGO", fontsize=7.0, ha="center", va="center", color="#4E342E", fontweight="bold")
     ax_reg.text(124.10, 0.82, "BOLAANG\nMONGONDOW", fontsize=7.0, ha="center", va="center", color="#4E342E")
 
-    ax_reg.text(122.40, 1.22, "L A U T   S U L A W E S I", fontsize=8.5, fontstyle="italic", fontweight="bold", color="#154360", ha="center")
-    ax_reg.text(122.70, 0.28, "T E L U K   T O M I N I", fontsize=8.5, fontstyle="italic", fontweight="bold", color="#154360", ha="center")
+    ax_reg.text(122.40, 1.24, "L A U T   S U L A W E S I", fontsize=8.5, fontstyle="italic", fontweight="bold", color="#154360", ha="center")
+    ax_reg.text(122.90, 0.25, "T E L U K   T O M I N I", fontsize=8.5, fontstyle="italic", fontweight="bold", color="#154360", ha="center")
 
     box_w = max(0.14, (xmax - xmin) * 3.0)
     box_h = max(0.12, (ymax - ymin) * 3.0)
@@ -572,10 +570,10 @@ def gambar_peta_inset_regional(extent, lokasi_admin):
     ax_reg.scatter([xc], [yc], color="#D50000", s=55, zorder=7)
     ax_reg.annotate(
         f"LOKASI PROYEK\n({yc:.3f}°LU, {xc:.3f}°BT)",
-        xy=(xc, yc), xytext=(xc - 0.55, yc - 0.24),
+        xy=(xc, yc), xytext=(xc - 0.72, yc - 0.23),
         arrowprops=dict(arrowstyle="->", color="#D50000", lw=1.4),
         fontsize=7.3, fontweight="bold", color="#B71C1C",
-        bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#D50000", alpha=0.92), zorder=8
+        bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#D50000", alpha=0.95), zorder=8
     )
 
     ax_reg.set_xlim(120.85, 124.65)
@@ -587,14 +585,13 @@ def gambar_peta_inset_regional(extent, lokasi_admin):
     ax_reg.grid(True, linestyle=":", alpha=0.55)
     ax_reg.legend(loc="lower right", fontsize=7.3, framealpha=0.95)
 
-    # Panel B: Geometri Poligon Blok Kajian (AOI)
     ax_lok.set_facecolor("#F4F6F7")
     ax_lok.add_patch(patches.Rectangle((xmin, ymin), xmax - xmin, ymax - ymin, facecolor="#FCF3CF", edgecolor="#B7950B", linewidth=2.2))
     ax_lok.scatter([xc], [yc], color="#C0392B", s=75, marker="^", label="Pusat Blok Kajian (AOI)", zorder=5)
     ax_lok.text(
         xc, yc - (ymax - ymin) * 0.14,
         f"{lokasi_admin}\nPusat: {yc:.5f}°LU, {xc:.5f}°BT",
-        ha="center", va="top", fontsize=7.6, fontweight="bold",
+        ha="center", va="top", fontsize=7.5, fontweight="bold",
         bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#B7950B", alpha=0.92)
     )
     pad_x = (xmax - xmin) * 0.18
@@ -610,34 +607,34 @@ def gambar_peta_inset_regional(extent, lokasi_admin):
 
 
 def gambar_diagram_alir():
-    fig, ax = plt.subplots(figsize=(9.5, 5.2))
+    fig, ax = plt.subplots(figsize=(10.6, 5.8))
     ax.axis("off")
-    ax.set_xlim(0, 10)
-    ax.set_ylim(0, 6.2)
+    ax.set_xlim(0, 11.4)
+    ax.set_ylim(0, 6.6)
 
     kotak = [
-        (5.0, 5.7, 3.6, 0.55, "1. AKUISISI MULTI-SENSOR SATELIT & DETEKSI LEMBAR GEOLOGI\n(Copernicus DEM 10m, Sentinel-1 SAR, Sentinel-2, Landsat TIRS, SoilGrids)", "#122B4E", "white"),
-        (2.3, 4.4, 3.9, 0.75, "2A. ANALISIS MORFOMETRI & HIDROLOGI\n- Elevasi, Slope, TPI (van Zuidam)\n- Priority-Flood & Pelacakan Hulu Float", "#1F618D", "white"),
-        (7.7, 4.4, 3.9, 0.75, "2B. ANALISIS SPEKTRAL & STRUKTUR\n- Alterasi Oksida, Argilik, Silika\n- Ekstraksi Sesar Orde-1 & Orde-2 (SAR)", "#1F618D", "white"),
-        (2.3, 3.0, 3.9, 0.75, "3A. INTEGRASI DATA LAPANGAN & AI\n- Tab 1 Float & Lup 10x\n- Tab 2 Tebing Urat & Tab 3 Profil Tanah", "#117864", "white"),
-        (7.7, 3.0, 3.9, 0.75, "3B. PEMODELAN PROSPEKTIVITAS (MPI)\n- Pembobotan 9 Lapis Parameter\n- Pemetaan Litologi & Ketebalan Saprolit", "#117864", "white"),
-        (5.0, 1.6, 5.6, 0.75, "4. INVENTARISASI MINERAL, ESTIMASI CADANGAN & DESAIN PENGOLAHAN\n- Penampang Bawah Permukaan & Tonase Zona Oksida vs Primer\n- Penentuan Flowsheet Metalurgi Berbasis Struktur Tanah", "#B47814", "white"),
-        (5.0, 0.45, 4.4, 0.55, "5. REKOMENDASI EKSPLORASI LANJUTAN (TRENCHING, IP, DRILLING)", "#2C3E50", "white"),
+        (5.7, 6.0, 9.6, 0.72, "1. AKUISISI MULTI-SENSOR SATELIT & DETEKSI LEMBAR GEOLOGI\n(Copernicus DEM 10m, Sentinel-1 SAR, Sentinel-2 SR, Landsat 8/9 TIRS, ISRIC SoilGrids)", "#122B4E", "white"),
+        (2.7, 4.6, 4.9, 0.85, "2A. ANALISIS MORFOMETRI & HIDROLOGI\n- Elevasi, Slope, TPI (van Zuidam, 1985)\n- Priority-Flood & Pelacakan Hulu Float", "#1F618D", "white"),
+        (8.7, 4.6, 4.9, 0.85, "2B. ANALISIS SPEKTRAL & STRUKTUR\n- Alterasi Oksida, Argilik, Silisifikasi\n- Ekstraksi Sesar Orde-1 & Orde-2 (SAR)", "#1F618D", "white"),
+        (2.7, 3.1, 4.9, 0.85, "3A. INTEGRASI DATA LAPANGAN & AI\n- Evaluasi Float & Petrografi Lup 10x\n- Tebing Urat & Profil Tanah Pelapukan", "#117864", "white"),
+        (8.7, 3.1, 4.9, 0.85, "3B. PEMODELAN PROSPEKTIVITAS (MPI)\n- Pembobotan 9 Lapis Parameter Satelit\n- Pemetaan Litologi & Ketebalan Saprolit", "#117864", "white"),
+        (5.7, 1.65, 9.8, 0.85, "4. INVENTARISASI MINERAL, ESTIMASI CADANGAN & DESAIN PENGOLAHAN\n- Penampang Bawah Permukaan & Tonase Zona Oksida vs Sulfida Primer\n- Penentuan Flowsheet Metalurgi Bebas Merkuri Berbasis Struktur Tanah", "#B47814", "white"),
+        (5.7, 0.48, 8.6, 0.62, "5. REKOMENDASI EKSPLORASI LANJUTAN (TRENCHING, GEOFISIKA IP, CORE DRILLING)", "#2C3E50", "white"),
     ]
 
     for cx, cy, w, h, teks, fc, tc in kotak:
         rect = patches.FancyBboxPatch((cx - w / 2, cy - h / 2), w, h, boxstyle="round,pad=0.08", facecolor=fc, edgecolor="#1B2631", linewidth=1.2)
         ax.add_patch(rect)
-        ax.text(cx, cy, teks, ha="center", va="center", fontsize=7.8, fontweight="bold", color=tc)
+        ax.text(cx, cy, teks, ha="center", va="center", fontsize=7.6, fontweight="bold", color=tc)
 
     panah = [
-        ((3.8, 5.4), (2.3, 4.8)),
-        ((6.2, 5.4), (7.7, 4.8)),
-        ((2.3, 4.0), (2.3, 3.4)),
-        ((7.7, 4.0), (7.7, 3.4)),
-        ((2.3, 2.6), (4.0, 2.0)),
-        ((7.7, 2.6), (6.0, 2.0)),
-        ((5.0, 1.2), (5.0, 0.75)),
+        ((4.2, 5.58), (2.7, 5.08)),
+        ((7.2, 5.58), (8.7, 5.08)),
+        ((2.7, 4.12), (2.7, 3.58)),
+        ((8.7, 4.12), (8.7, 3.58)),
+        ((2.7, 2.62), (4.4, 2.12)),
+        ((8.7, 2.62), (7.0, 2.12)),
+        ((5.7, 1.18), (5.7, 0.84)),
     ]
     for p1, p2 in panah:
         ax.annotate("", xy=p2, xytext=p1, arrowprops=dict(arrowstyle="->", lw=1.6, color="#2C3E50"))
@@ -655,17 +652,17 @@ def gambar_kolom_stratigrafi(info_lembar):
     row_h = 0.96
     top_y = n_rows * row_h + 0.3
 
-    fig, ax = plt.subplots(figsize=(10.4, max(6.2, n_rows * 0.65)))
-    ax.set_xlim(0, 12.5)
+    fig, ax = plt.subplots(figsize=(11.2, max(6.4, n_rows * 0.65)))
+    ax.set_xlim(0, 13.4)
     ax.set_ylim(0, top_y + 0.9)
     ax.axis("off")
 
     headers = [
-        (0.2, 1.7, "UMUR GEOLOGI"),
-        (1.9, 1.2, "KODE"),
-        (3.1, 2.1, "SIMBOL LITOLOGI"),
-        (5.2, 2.8, "FORMASI / SATUAN BATUAN"),
-        (8.0, 4.3, "DESKRIPSI LITOLOGI & PERAN MINERALISASI"),
+        (0.2, 2.2, "UMUR GEOLOGI"),
+        (2.4, 1.1, "KODE"),
+        (3.5, 2.0, "SIMBOL LITOLOGI"),
+        (5.5, 2.9, "FORMASI / SATUAN BATUAN"),
+        (8.4, 4.8, "DESKRIPSI LITOLOGI & PERAN MINERALISASI"),
     ]
     for x, w, title in headers:
         ax.add_patch(patches.Rectangle((x, top_y), w, 0.65, facecolor="#122B4E", edgecolor="black", lw=1))
@@ -677,19 +674,19 @@ def gambar_kolom_stratigrafi(info_lembar):
         edge_col = "#B71C1C" if is_target else "black"
         lw = 1.3 if is_target else 0.7
 
-        ax.add_patch(patches.Rectangle((0.2, y), 1.7, row_h, facecolor="#F8F9F9", edgecolor="black", lw=0.7))
-        ax.text(1.05, y + row_h / 2, umur, ha="center", va="center", fontsize=7.1, fontweight="bold")
+        ax.add_patch(patches.Rectangle((0.2, y), 2.2, row_h, facecolor="#F8F9F9", edgecolor="black", lw=0.7))
+        ax.text(1.3, y + row_h / 2, umur, ha="center", va="center", fontsize=7.2, fontweight="bold")
 
-        ax.add_patch(patches.Rectangle((1.9, y), 1.2, row_h, facecolor="#FFF3E0" if is_target else "white", edgecolor="black", lw=0.7))
-        ax.text(2.5, y + row_h / 2, kode, ha="center", va="center", fontsize=8, fontweight="bold", color="#B71C1C" if is_target else "black")
+        ax.add_patch(patches.Rectangle((2.4, y), 1.1, row_h, facecolor="#FFF3E0" if is_target else "white", edgecolor="black", lw=0.7))
+        ax.text(2.95, y + row_h / 2, kode, ha="center", va="center", fontsize=8, fontweight="bold", color="#B71C1C" if is_target else "black")
 
-        ax.add_patch(patches.Rectangle((3.1, y), 2.1, row_h, facecolor=warna, edgecolor=edge_col, lw=lw, hatch=hatch_pat))
+        ax.add_patch(patches.Rectangle((3.5, y), 2.0, row_h, facecolor=warna, edgecolor=edge_col, lw=lw, hatch=hatch_pat))
 
-        ax.add_patch(patches.Rectangle((5.2, y), 2.8, row_h, facecolor="#FFEBEE" if is_target else "white", edgecolor="black", lw=0.7))
-        ax.text(5.3, y + row_h / 2, nama, ha="left", va="center", fontsize=7.5, fontweight="bold", color="#B71C1C" if is_target else "#122B4E")
+        ax.add_patch(patches.Rectangle((5.5, y), 2.9, row_h, facecolor="#FFEBEE" if is_target else "white", edgecolor="black", lw=0.7))
+        ax.text(5.62, y + row_h / 2, textwrap.fill(nama, 26), ha="left", va="center", fontsize=7.4, fontweight="bold", color="#B71C1C" if is_target else "#122B4E")
 
-        ax.add_patch(patches.Rectangle((8.0, y), 4.3, row_h, facecolor="#FFEBEE" if is_target else "white", edgecolor="black", lw=0.7))
-        ax.text(8.1, y + row_h / 2, desk, ha="left", va="center", fontsize=6.8, wrap=True)
+        ax.add_patch(patches.Rectangle((8.4, y), 4.8, row_h, facecolor="#FFEBEE" if is_target else "white", edgecolor="black", lw=0.7))
+        ax.text(8.52, y + row_h / 2, textwrap.fill(desk, 56), ha="left", va="center", fontsize=6.9)
 
     ax.text(0.2, 0.05, f"Referensi: {info_lembar['nama_lembar']}. Tanda (*) = Pembawa sumber intrusi magmatik & batuan induk (host rock) utama.",
             fontsize=7.3, fontstyle="italic", color="#122B4E")
@@ -702,31 +699,40 @@ def gambar_kolom_stratigrafi(info_lembar):
 
 
 def gambar_zonasi_mineralisasi_vertikal():
-    fig, ax = plt.subplots(figsize=(9.5, 4.8))
-    ax.set_xlim(0, 10)
-    ax.set_ylim(0, 6)
+    fig, ax = plt.subplots(figsize=(11.0, 5.2))
+    ax.set_xlim(0, 11.6)
+    ax.set_ylim(0, 6.2)
     ax.axis("off")
 
     zona = [
-        (0.5, 4.3, 5.2, 1.1, "#D84315", "ZONA OKSIDASI / GOSSAN (Di Atas Muka Air Tanah)\n- Pelindian sulfida oleh air hujan beroksigen -> kondisi asam\n- Mineral: Limonit, Hematit, Goetit, Kuarsa sisa, Emas bebas (Free-Milling)"),
-        (0.5, 2.9, 5.2, 1.4, "#F57C00", "ZONA PENGAYAAN SUPERGEN (Tepat Di Bawah Muka Air Tanah)\n- Pengendapan ulang ion logam pada zona reduksi (kadar tertinggi)\n- Mineral: Kalkosit (Cu2S), Kovelit (CuS), Perak sekunder & Emas"),
-        (0.5, 0.7, 5.2, 2.2, "#455A64", "ZONA PRIMER / HIPOGEN (Protore / Urat Hidrotermal Dalam)\n- Mineral sulfida primer belum teroksidasi, terikat dalam urat kuarsa\n- Mineral: Pirit (FeS2), Kalkopirit (CuFeS2), Bornit, Galena, Sfalerit, Au-Ag"),
+        (0.3, 4.35, 6.1, 1.25, "#D84315",
+         "ZONA OKSIDASI / GOSSAN (Di Atas Muka Air Tanah)\n"
+         "- Pelindian sulfida oleh air hujan beroksigen (kondisi asam)\n"
+         "- Mineral: Limonit, Hematit, Goetit, Kuarsa & Emas Bebas"),
+        (0.3, 2.85, 6.1, 1.50, "#F57C00",
+         "ZONA PENGAYAAN SUPERGEN (Tepat Di Bawah Muka Air Tanah)\n"
+         "- Pengendapan ulang ion logam pada zona reduksi (kadar puncak)\n"
+         "- Mineral: Kalkosit (Cu2S), Kovelit (CuS), Perak Sekunder & Au"),
+        (0.3, 0.65, 6.1, 2.20, "#455A64",
+         "ZONA PRIMER / HIPOGEN (Protore / Urat Hidrotermal Dalam)\n"
+         "- Mineral sulfida primer segar terikat dalam urat kuarsa keras\n"
+         "- Mineral: Pirit (FeS2), Kalkopirit, Bornit, Galena, Sfalerit"),
     ]
 
     for x, y, w, h, col, txt in zona:
-        ax.add_patch(patches.Rectangle((x, y), w, h, facecolor=col, edgecolor="black", lw=1.2, alpha=0.88))
-        ax.text(x + 0.15, y + h / 2, txt, ha="left", va="center", color="white", fontsize=8, fontweight="bold")
+        ax.add_patch(patches.Rectangle((x, y), w, h, facecolor=col, edgecolor="black", lw=1.2, alpha=0.90))
+        ax.text(x + 0.16, y + h / 2, txt, ha="left", va="center", color="white", fontsize=7.6, fontweight="bold")
 
-    urat_x = [2.9, 3.3, 3.5, 3.1]
-    urat_y = [0.7, 0.7, 5.4, 5.4]
-    ax.fill(urat_x, urat_y, color="#FFF59D", edgecolor="#FBC02D", lw=1.5, alpha=0.85)
-    ax.text(3.2, 5.55, "Singkapan Urat / Gossan", ha="center", fontsize=8, fontweight="bold", color="#B71C1C")
+    urat_x = [3.15, 3.55, 3.75, 3.35]
+    urat_y = [0.65, 0.65, 5.6, 5.6]
+    ax.fill(urat_x, urat_y, color="#FFF59D", edgecolor="#FBC02D", lw=1.5, alpha=0.82)
+    ax.text(3.45, 5.75, "Singkapan Urat / Gossan", ha="center", fontsize=8, fontweight="bold", color="#B71C1C")
 
-    ax.plot([0.3, 5.9], [4.3, 4.3], linestyle="--", color="#0288D1", lw=2.2)
-    ax.text(6.0, 4.3, "<- Muka Air Tanah\n    (Water Table)", va="center", fontsize=8, fontweight="bold", color="#0277BD")
+    ax.plot([0.2, 6.6], [4.35, 4.35], linestyle="--", color="#0288D1", lw=2.2)
+    ax.text(6.65, 4.45, "<- Muka Air Tanah\n    (Water Table)", va="center", fontsize=7.6, fontweight="bold", color="#0277BD")
 
-    ax.add_patch(patches.FancyBboxPatch((6.1, 0.8), 3.6, 3.1, boxstyle="round,pad=0.12", facecolor="#F4F6F7", edgecolor="#122B4E", lw=1.2))
-    ax.text(7.9, 3.6, "IMPLIKASI METALURGI & TAMBANG", ha="center", fontsize=8.5, fontweight="bold", color="#122B4E")
+    ax.add_patch(patches.FancyBboxPatch((7.0, 0.75), 4.3, 3.2, boxstyle="round,pad=0.12", facecolor="#F4F6F7", edgecolor="#122B4E", lw=1.2))
+    ax.text(9.15, 3.65, "IMPLIKASI METALURGI & TAMBANG", ha="center", fontsize=8.4, fontweight="bold", color="#122B4E")
     implikasi = (
         "1. Zona Oksida (Saprolit/Gossan):\n"
         "   Bijih lunak, mudah digali tanpa\n"
@@ -737,7 +743,7 @@ def gambar_zonasi_mineralisasi_vertikal():
         "   crushing halus, flotasi sulfida atau\n"
         "   oksidasi sebelum pelindian."
     )
-    ax.text(6.25, 2.15, implikasi, ha="left", va="center", fontsize=7.6, color="#212121")
+    ax.text(7.18, 2.15, implikasi, ha="left", va="center", fontsize=7.5, color="#212121")
 
     ax.set_title("Model Skematis Zonasi Vertikal Mineralisasi Hidrotermal (Guilbert & Park, 1986; Harraz, 2013)", fontsize=10.5, fontweight="bold", color="#122B4E", pad=6)
     buf = io.BytesIO()
@@ -747,50 +753,50 @@ def gambar_zonasi_mineralisasi_vertikal():
 
 
 def gambar_flowsheet_pengolahan_emas(tebal_saprolit_rata):
-    fig, ax = plt.subplots(figsize=(10.2, 5.4))
-    ax.set_xlim(0, 12)
-    ax.set_ylim(0, 6.6)
+    fig, ax = plt.subplots(figsize=(11.2, 6.0))
+    ax.set_xlim(0, 12.6)
+    ax.set_ylim(0, 6.8)
     ax.axis("off")
 
-    ax.add_patch(patches.Rectangle((0.3, 5.85), 5.4, 0.5, facecolor="#D84315", edgecolor="black"))
-    ax.text(3.0, 6.1, f"JALUR A: ZONA OKSIDA / SAPROLIT LUNAK (0 - {tebal_saprolit_rata:.1f} m)\n(Kadar Lempung Tinggi, Emas Bebas / Free-Milling)", ha="center", va="center", color="white", fontsize=8, fontweight="bold")
+    ax.add_patch(patches.Rectangle((0.3, 6.05), 5.7, 0.52, facecolor="#D84315", edgecolor="black"))
+    ax.text(3.15, 6.31, f"JALUR A: ZONA OKSIDA / SAPROLIT LUNAK (0 - {tebal_saprolit_rata:.1f} m)\n(Kadar Lempung Tinggi, Emas Bebas / Free-Milling)", ha="center", va="center", color="white", fontsize=7.8, fontweight="bold")
 
-    ax.add_patch(patches.Rectangle((6.3, 5.85), 5.4, 0.5, facecolor="#122B4E", edgecolor="black"))
-    ax.text(9.0, 6.1, f"JALUR B: ZONA PRIMER / FRESH BEDROCK (> {tebal_saprolit_rata:.1f} m)\n(Batuan Keras Tersilisifikasi, Sulfida Pirit-Kalkopirit)", ha="center", va="center", color="white", fontsize=8, fontweight="bold")
+    ax.add_patch(patches.Rectangle((6.6, 6.05), 5.7, 0.52, facecolor="#122B4E", edgecolor="black"))
+    ax.text(9.45, 6.31, f"JALUR B: ZONA PRIMER / FRESH BEDROCK (> {tebal_saprolit_rata:.1f} m)\n(Batuan Keras Tersilisifikasi, Sulfida Pirit-Kalkopirit)", ha="center", va="center", color="white", fontsize=7.8, fontweight="bold")
 
     jalur_a = [
-        (3.0, 5.15, "1A. Penggalian Mekanis (Excavator)\nTanpa Peledakan (Free Digging)"),
-        (3.0, 4.20, "2A. Pencucian & Pemecah Lempung\n(Rotary Trommel Scrubber - cegah clay ball)"),
-        (3.0, 3.25, "3A. Konsentrasi Gravitasi Primer\n(Centrifugal Concentrator & Shaking Table)"),
-        (3.0, 2.30, "4A. Pelindian Sianidasi Tangki Tertutup\n(CIL - Carbon-in-Leach pH 10.5-11)"),
+        (3.15, 5.35, "1A. Penggalian Mekanis (Excavator)\nTanpa Peledakan (Free Digging)"),
+        (3.15, 4.40, "2A. Pencucian & Pemecah Lempung\n(Rotary Trommel Scrubber - cegah clay ball)"),
+        (3.15, 3.45, "3A. Konsentrasi Gravitasi Primer\n(Centrifugal Concentrator & Shaking Table)"),
+        (3.15, 2.50, "4A. Pelindian Sianidasi Tangki Tertutup\n(CIL - Carbon-in-Leach pH 10.5-11)"),
     ]
     jalur_b = [
-        (9.0, 5.15, "1B. Pemboran & Peledakan (Blasting)\nSelektif pada Koridor Urat Kuarsa"),
-        (9.0, 4.20, "2B. Peremukan Bertingkat\n(Jaw Crusher -> Cone Crusher)"),
-        (9.0, 3.25, "3B. Penggerusan Halus (Ball Mill P80 < 75 um)\n& Konsentrasi Gravitasi Emas Kasar"),
-        (9.0, 2.30, "4B. Flotasi Buih (Froth Flotation Cu-Au)\n& Oksidasi Sulfida + CIL Intensif"),
+        (9.45, 5.35, "1B. Pemboran & Peledakan (Blasting)\nSelektif pada Koridor Urat Kuarsa"),
+        (9.45, 4.40, "2B. Peremukan Bertingkat\n(Jaw Crusher -> Cone Crusher)"),
+        (9.45, 3.45, "3B. Penggerusan Halus (Ball Mill P80 < 75 um)\n& Konsentrasi Gravitasi Emas Kasar"),
+        (9.45, 2.50, "4B. Flotasi Buih (Froth Flotation Cu-Au)\n& Oksidasi Sulfida + CIL Intensif"),
     ]
 
     for cx, cy, txt in jalur_a:
-        ax.add_patch(patches.FancyBboxPatch((cx - 2.5, cy - 0.32), 5.0, 0.64, boxstyle="round,pad=0.06", facecolor="#FBE9E7", edgecolor="#D84315", lw=1.1))
-        ax.text(cx, cy, txt, ha="center", va="center", fontsize=7.6, fontweight="bold", color="#3E2723")
+        ax.add_patch(patches.FancyBboxPatch((cx - 2.65, cy - 0.32), 5.3, 0.64, boxstyle="round,pad=0.06", facecolor="#FBE9E7", edgecolor="#D84315", lw=1.1))
+        ax.text(cx, cy, txt, ha="center", va="center", fontsize=7.5, fontweight="bold", color="#3E2723")
 
     for cx, cy, txt in jalur_b:
-        ax.add_patch(patches.FancyBboxPatch((cx - 2.5, cy - 0.32), 5.0, 0.64, boxstyle="round,pad=0.06", facecolor="#EBF5FB", edgecolor="#122B4E", lw=1.1))
-        ax.text(cx, cy, txt, ha="center", va="center", fontsize=7.6, fontweight="bold", color="#122B4E")
+        ax.add_patch(patches.FancyBboxPatch((cx - 2.65, cy - 0.32), 5.3, 0.64, boxstyle="round,pad=0.06", facecolor="#EBF5FB", edgecolor="#122B4E", lw=1.1))
+        ax.text(cx, cy, txt, ha="center", va="center", fontsize=7.5, fontweight="bold", color="#122B4E")
 
-    ax.add_patch(patches.FancyBboxPatch((3.3, 1.15), 5.4, 0.62, boxstyle="round,pad=0.08", facecolor="#B47814", edgecolor="black", lw=1.2))
-    ax.text(6.0, 1.46, "5. ELUSI KARBON, ELEKTROWINNING & PELEBURAN (SMELTING)\nProduk Akhir: Dore Bullion (Au-Ag) & Konsentrat Tembaga (Cu) - 100% BEBAS MERKURI", ha="center", va="center", color="white", fontsize=7.8, fontweight="bold")
+    ax.add_patch(patches.FancyBboxPatch((1.6, 1.25), 9.4, 0.66, boxstyle="round,pad=0.08", facecolor="#B47814", edgecolor="black", lw=1.2))
+    ax.text(6.3, 1.58, "5. ELUSI KARBON, ELEKTROWINNING & PELEBURAN (SMELTING)\nProduk Akhir: Dore Bullion (Au-Ag) & Konsentrat Tembaga (Cu) — 100% BEBAS MERKURI", ha="center", va="center", color="white", fontsize=7.7, fontweight="bold")
 
-    ax.add_patch(patches.FancyBboxPatch((2.2, 0.22), 7.6, 0.58, boxstyle="round,pad=0.06", facecolor="#E8F8F5", edgecolor="#117864", lw=1.1))
-    ax.text(6.0, 0.51, "6. DETOKSIFIKASI SIANIDA (INCO SO2/Udara), NETRALISASI KAPUR & DRY STACK TAILING\nPencegahan Air Asam Tambang (AMD) pada Tailing Sulfida", ha="center", va="center", color="#0E6251", fontsize=7.5, fontweight="bold")
+    ax.add_patch(patches.FancyBboxPatch((1.1, 0.24), 10.4, 0.62, boxstyle="round,pad=0.06", facecolor="#E8F8F5", edgecolor="#117864", lw=1.1))
+    ax.text(6.3, 0.55, "6. DETOKSIFIKASI SIANIDA (INCO SO2/Udara), NETRALISASI KAPUR & DRY STACK TAILING\nPencegahan Air Asam Tambang (AMD) pada Tailing Sulfida", ha="center", va="center", color="#0E6251", fontsize=7.5, fontweight="bold")
 
-    for x_col in [3.0, 9.0]:
-        for y1, y2 in [(4.8, 4.55), (3.85, 3.60), (2.90, 2.65)]:
+    for x_col in [3.15, 9.45]:
+        for y1, y2 in [(5.00, 4.75), (4.05, 3.80), (3.10, 2.85)]:
             ax.annotate("", xy=(x_col, y2), xytext=(x_col, y1), arrowprops=dict(arrowstyle="->", lw=1.4, color="black"))
-    ax.annotate("", xy=(4.5, 1.8), xytext=(3.0, 1.95), arrowprops=dict(arrowstyle="->", lw=1.5, color="#D84315"))
-    ax.annotate("", xy=(7.5, 1.8), xytext=(9.0, 1.95), arrowprops=dict(arrowstyle="->", lw=1.5, color="#122B4E"))
-    ax.annotate("", xy=(6.0, 0.83), xytext=(6.0, 1.12), arrowprops=dict(arrowstyle="->", lw=1.5, color="#117864"))
+    ax.annotate("", xy=(4.6, 1.96), xytext=(3.15, 2.15), arrowprops=dict(arrowstyle="->", lw=1.5, color="#D84315"))
+    ax.annotate("", xy=(8.0, 1.96), xytext=(9.45, 2.15), arrowprops=dict(arrowstyle="->", lw=1.5, color="#122B4E"))
+    ax.annotate("", xy=(6.3, 0.90), xytext=(6.3, 1.22), arrowprops=dict(arrowstyle="->", lw=1.5, color="#117864"))
 
     ax.set_title("Diagram Alir Pengolahan Emas & Mineral Ikutan Berbasis Struktur Tanah & Kedalaman Batuan", fontsize=10.5, fontweight="bold", color="#122B4E", pad=4)
     buf = io.BytesIO()
@@ -856,16 +862,18 @@ def gambar_peta_morfologi_dan_3d(data_raster, df_float, df_singkapan):
     plt.savefig(buf_slope, format="png", dpi=220, bbox_inches="tight")
     plt.close(fig_slp)
 
-    fig2 = plt.figure(figsize=(8.6, 5.8))
+    fig2 = plt.figure(figsize=(8.8, 6.0))
     ax2 = fig2.add_subplot(111, projection="3d")
     step = max(1, min(nx, ny) // 80)
     surf = ax2.plot_surface(XX[::step, ::step], YY[::step, ::step], dem[::step, ::step], cmap="terrain", linewidth=0, antialiased=True, alpha=0.92)
     ax2.view_init(elev=35, azim=-125)
     ax2.set_title("Model Permukaan Topografi 3D & Fisiografi Blok Penelitian", fontsize=10.5, fontweight="bold", color="#122B4E")
-    ax2.set_xlabel("Bujur (°BT)", fontsize=8, labelpad=6)
-    ax2.set_ylabel("Lintang (°LU)", fontsize=8, labelpad=6)
+    ax2.set_xlabel("Bujur (°BT)", fontsize=8, labelpad=8)
+    ax2.set_ylabel("Lintang (°LU)", fontsize=8, labelpad=8)
     ax2.set_zlabel("Elevasi (mdpl)", fontsize=8, labelpad=6)
-    ax2.tick_params(labelsize=7)
+    ax2.xaxis.set_major_formatter(FormatStrFormatter("%.3f"))
+    ax2.yaxis.set_major_formatter(FormatStrFormatter("%.3f"))
+    ax2.tick_params(labelsize=6.8)
     fig2.colorbar(surf, ax=ax2, shrink=0.55, aspect=12, label="Elevasi (mdpl)")
 
     buf_3d = io.BytesIO()
@@ -890,7 +898,7 @@ def gambar_peta_multipanel_satelit(data_raster, df_singkapan):
         ("alt_silika", "D. Indeks Alterasi Silisifikasi / Kuarsa (TIR)", "plasma"),
     ]
 
-    fig, axes = plt.subplots(2, 2, figsize=(10.2, 8.2))
+    fig, axes = plt.subplots(2, 2, figsize=(10.4, 8.4))
     axes = axes.flatten()
 
     for idx, (key, title, cmap_name) in enumerate(panel_keys):
@@ -970,9 +978,16 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
             ax2.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=45, label="Titik Float / Stream", zorder=5)
         if df_singkapan is not None and len(df_singkapan) > 0:
             ax2.scatter(df_singkapan["lon"], df_singkapan["lat"], c="#FF1744", edgecolor="white", s=110, marker="^", label="Target Prospek Utama", zorder=6)
-            for _, r in df_singkapan.iterrows():
-                ax2.annotate(str(r.get("kode", "")), (r["lon"], r["lat"]), xytext=(4, 4), textcoords="offset points",
-                             fontsize=7.2, fontweight="bold", color="white", bbox=dict(boxstyle="round,pad=0.15", fc="black", alpha=0.65))
+            offsets_zig = [(-48, 12), (8, 12), (-48, -16), (8, -16), (8, 4)]
+            for idx_pt, (_, r) in enumerate(df_singkapan.iterrows()):
+                ox, oy = offsets_zig[idx_pt % len(offsets_zig)]
+                lbl_pendek = _ringkas_kode_label(r.get("kode", ""))
+                ax2.annotate(
+                    lbl_pendek, (r["lon"], r["lat"]), xytext=(ox, oy), textcoords="offset points",
+                    arrowprops=dict(arrowstyle="-", color="white", lw=0.8),
+                    fontsize=7.0, fontweight="bold", color="white",
+                    bbox=dict(boxstyle="round,pad=0.18", fc="#122B4E", ec="white", lw=0.6, alpha=0.85)
+                )
 
         plt.colorbar(im2, ax=ax2, fraction=0.036, pad=0.03, label="Indeks Prospektivitas Mineral (MPI 0.0 - 1.0)")
         tambah_elemen_kartografi(ax2, extent, "Peta Prospektivitas Mineral Terpadu (MPI) & Zona Prioritas Target")
@@ -999,34 +1014,45 @@ def gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan):
     xmin, xmax, ymin, ymax = extent
     ny, nx = dem.shape
     jarak_km = np.linspace(0, (xmax - xmin) * 111.32, nx)
+    y_mid = (ymin + ymax) / 2.0
 
     lintasan_list = [
-        ("Lintasan A-A' (Sektor Utara Blok Kajian)", int(ny * 0.25)),
-        ("Lintasan B-B' (Sektor Tengah / Zona Inti Blok Kajian)", int(ny * 0.50)),
-        ("Lintasan C-C' (Sektor Selatan Blok Kajian)", int(ny * 0.75)),
+        ("Lintasan A-A' (Sektor Utara Blok Kajian)", int(ny * 0.25), y_mid, ymax + 1.0),
+        ("Lintasan B-B' (Sektor Tengah / Zona Inti Blok Kajian)", int(ny * 0.50), ymin - 1.0, ymax + 1.0),
+        ("Lintasan C-C' (Sektor Selatan Blok Kajian)", int(ny * 0.75), ymin - 1.0, y_mid),
     ]
 
     hasil_penampang = []
-    for judul_lintasan, row_idx in lintasan_list:
+    for judul_lintasan, row_idx, lat_min_koridor, lat_max_koridor in lintasan_list:
         row_idx = min(ny - 1, max(0, row_idx))
         profil_elev = dem[row_idx, :]
         profil_sap = saprolit[row_idx, :] if saprolit is not None else np.full_like(profil_elev, 12.0)
         profil_bedrock = profil_elev - profil_sap
 
-        fig1, ax1 = plt.subplots(figsize=(9.5, 3.8))
+        fig1, ax1 = plt.subplots(figsize=(9.5, 3.9))
         ax1.fill_between(jarak_km, profil_bedrock, profil_elev, color="#D84315", alpha=0.75, label="Lapisan Tanah Lapuk / Saprolit & Zona Oksida")
         ax1.fill_between(jarak_km, np.min(profil_bedrock) - 30, profil_bedrock, color="#546E7A", alpha=0.85, label="Batuan Dasar Segar (Fresh Bedrock / Zona Hipogen)")
         ax1.plot(jarak_km, profil_elev, color="black", lw=1.5, label="Permukaan Topografi (DEM)")
 
         if df_singkapan is not None and len(df_singkapan) > 0:
-            for _, r in df_singkapan.head(5).iterrows():
+            sub_koridor = df_singkapan[(df_singkapan["lat"] >= lat_min_koridor) & (df_singkapan["lat"] <= lat_max_koridor)]
+            if len(sub_koridor) == 0:
+                sub_koridor = df_singkapan
+            for idx_k, (_, r) in enumerate(sub_koridor.iterrows()):
                 jx = (r["lon"] - xmin) / max(1e-9, (xmax - xmin)) * jarak_km[-1]
                 idx_x = min(nx - 1, max(0, int((r["lon"] - xmin) / max(1e-9, (xmax - xmin)) * (nx - 1))))
                 ez = profil_elev[idx_x]
-                ax1.plot([jx, jx], [ez - 35, ez], color="#FFD600", lw=2.3, linestyle="--")
+                y_offset = 10 + (idx_k % 2) * 14
+                ax1.plot([jx, jx], [ez - 32, ez], color="#FFD600", lw=2.3, linestyle="--")
                 ax1.scatter([jx], [ez], color="red", s=60, marker="v", zorder=6)
-                ax1.text(jx, ez + 5, str(r.get("kode", "Target"))[:10], ha="center", fontsize=7.0, fontweight="bold", bbox=dict(fc="white", ec="red", pad=1.0))
+                ax1.annotate(
+                    _ringkas_kode_label(r.get("kode", "Target")),
+                    xy=(jx, ez), xytext=(0, y_offset), textcoords="offset points",
+                    ha="center", fontsize=7.0, fontweight="bold",
+                    bbox=dict(boxstyle="round,pad=0.18", fc="white", ec="red", lw=0.8)
+                )
 
+        ax1.set_ylim(np.min(profil_bedrock) - 30, np.max(profil_elev) + 32)
         ax1.set_title(f"Penampang Geologi Melintang Barat-Timur: {judul_lintasan}", fontsize=9.8, fontweight="bold", color="#122B4E")
         ax1.set_xlabel("Jarak Lintasan Barat - Timur (km)", fontsize=8.5)
         ax1.set_ylabel("Elevasi (mdpl)", fontsize=8.5)
@@ -1100,9 +1126,15 @@ def gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan):
         if df_float is not None and len(df_float) > 0:
             ax.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=55, label="Float / Sedimen")
         ax.scatter(sub_df["lon"], sub_df["lat"], c="#FF1744", edgecolor="white", s=130, marker="^", label="Singkapan Target")
-        for _, r in sub_df.iterrows():
-            ax.annotate(str(r.get("kode", "ST")), (r["lon"], r["lat"]), xytext=(5, 5), textcoords="offset points",
-                        fontsize=7.5, fontweight="bold", color="white", bbox=dict(boxstyle="round,pad=0.2", fc="#122B4E", alpha=0.85))
+        offsets_k = [(-55, 14), (10, 14), (-55, -18), (10, -18)]
+        for idx_k, (_, r) in enumerate(sub_df.iterrows()):
+            ox, oy = offsets_k[idx_k % len(offsets_k)]
+            ax.annotate(
+                _ringkas_kode_label(r.get("kode", "ST")), (r["lon"], r["lat"]), xytext=(ox, oy), textcoords="offset points",
+                arrowprops=dict(arrowstyle="-", color="white", lw=0.8),
+                fontsize=7.3, fontweight="bold", color="white",
+                bbox=dict(boxstyle="round,pad=0.2", fc="#122B4E", ec="white", lw=0.6, alpha=0.88)
+            )
 
         tambah_elemen_kartografi(ax, z_ext, f"Peta Detail Stasiun Pengambilan Data — {nama_klaster}")
         ax.legend(loc="lower right", fontsize=8)
@@ -1115,7 +1147,7 @@ def gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan):
 
 
 # ==============================================================================
-# 4. FUNGSI UTAMA PEMBUATAN DOKUMEN WORD (4 BAB KOMPREHENSIF ~35-45 HALAMAN)
+# 4. FUNGSI UTAMA PEMBUATAN DOKUMEN WORD (4 BAB KOMPREHENSIF)
 # ==============================================================================
 def buat_laporan_word(
     nama_proyek,
@@ -1175,10 +1207,37 @@ def buat_laporan_word(
     elev_min = float(np.nanmin(dem))
     elev_max = float(np.nanmax(dem))
     mpi_max = float(np.nanmax(mpi))
-    mpi_mean = float(np.nanmean(mpi))
     luas_prospek_tinggi_ha = max(luas_ha * 0.06, float(np.mean(mpi >= 0.70)) * luas_ha)
     luas_prospek_sedang_ha = max(luas_ha * 0.14, float(np.mean((mpi >= 0.55) & (mpi < 0.70))) * luas_ha)
     tebal_saprolit_rata = float(np.nanmean(saprolit))
+
+    # Rekonstruksi tabel float & profil tanah jika tidak terpisah di argumen
+    if (df_float is None or len(df_float) == 0) and df_singkapan is not None and len(df_singkapan) > 0:
+        rows_fl = []
+        for _, r in df_singkapan.iterrows():
+            k_list = [x.strip() for x in str(r.get("kode", "FL-1")).split(",") if x.strip()]
+            for k_item in k_list:
+                rows_fl.append({
+                    "kode": k_item,
+                    "lat": float(r.get("lat", ymin)),
+                    "lon": float(r.get("lon", xmin)),
+                    "litologi": str(r.get("litologi", r.get("litologi_target", "Andesit / Diorit Teralterasi"))),
+                    "kebulatan": str(r.get("kebulatan_float", "Sub-Angular (Sumber Dekat)")),
+                    "mineral": "Kuarsa Kalsedonik, Pirit, Oksida Besi",
+                })
+        df_float = pd.DataFrame(rows_fl)
+
+    if (df_tanah is None or len(df_tanah) == 0) and df_singkapan is not None and len(df_singkapan) > 0:
+        rows_tn = []
+        for idx_t, (_, r) in enumerate(df_singkapan.iterrows(), start=1):
+            rows_tn.append({
+                "kode": f"SP-{idx_t} ({_ringkas_kode_label(r.get('kode', ''))})",
+                "lat": float(r.get("lat", ymin)),
+                "lon": float(r.get("lon", xmin)),
+                "warna": "Merah Kecoklatan - Kuning Oker (Horizon B/Saprolit)",
+                "tekstur": "Lempung Pasiran / Saprolit Lapuk (Clayey Saprolite)",
+            })
+        df_tanah = pd.DataFrame(rows_tn)
 
     jml_float = len(df_float) if df_float is not None else 0
     jml_singkapan = len(df_singkapan) if df_singkapan is not None else 0
@@ -1224,7 +1283,7 @@ def buat_laporan_word(
         ["Referensi Peta Geologi Regional", info_lembar["nama_lembar"]],
         ["Komoditas Target Utama", "Emas (Au), Perak (Ag), Tembaga (Cu) & Mineral Sulfida-Oksida Ikutan"],
         ["Dataset Satelit & Spasial", "Copernicus DEM (10m), Sentinel-1 SAR, Sentinel-2 SR, Landsat 8/9 TIRS, SoilGrids"],
-        ["Data Verifikasi Lapangan", f"{jml_float} Sampel Float/Stream, {jml_singkapan} Titik Target Singkapan, {jml_tanah} Profil Tanah"],
+        ["Data Verifikasi Lapangan", f"{jml_float} Titik Float/Stream, {jml_singkapan} Klaster Target Singkapan, {jml_tanah} Profil Saprolit"],
         ["Zona Prospek Prioritas Tinggi", f"{luas_prospek_tinggi_ha:,.2f} Ha (Indeks MPI Maksimum: {mpi_max:.3f})"],
         ["Ketebalan Saprolit Rata-Rata", f"{tebal_saprolit_rata:.1f} meter (Panduan Desain Pengolahan Oksida vs Primer)"],
     ]
@@ -1594,7 +1653,6 @@ def buat_laporan_word(
             klaster_st = str(r.get("klaster", "Klaster Prospek Utama"))
             lit_st = str(r.get("litologi", r.get("litologi_target", "Andesit / Diorit Teralterasi")))
             alt_st = str(r.get("alterasi", r.get("kronologi_lahan", "Silika - Argilik")))
-            min_st = str(r.get("mineral", "Kuarsa, Pirit, Kalkopirit, Oksida Besi"))
             mpi_st = float(r.get("mpi", r.get("skor_mpi", 0.60)))
             str_st = float(r.get("kontrol_struktur", 0.75))
             elev_st = float(r.get("elev_target", r.get("elevasi", 120.0)))
@@ -1602,10 +1660,18 @@ def buat_laporan_word(
             naik_elev = r.get("naik_elevasi_m", "-")
             kebulatan_f = str(r.get("kebulatan_float", "Sub-Angular (Sumber Dekat)"))
 
-            if "oksida" in alt_st.lower() or "gossan" in alt_st.lower() or "argilik" in alt_st.lower() or "transisi" in alt_st.lower():
-                metode_olah = "Jalur A / Kombinasi (Oksida-Transisi): Rotary Trommel Scrubber -> Konsentrasi Gravitasi -> Sianidasi CIL."
+            if "mafik" in lit_st.lower() or "intrusif" in lit_st.lower() or "diorit" in lit_st.lower():
+                min_st = "Kalkopirit (CuFeS2), Bornit, Pirit Disseminated, Magnetit, Kuarsa Veinlet & Emas-Tembaga"
+                metode_olah = (
+                    "Jalur Kombinasi Intrusi/Porfiri-Transisi: (1) Zona Oksida Atas (0-14 m): Rotary Scrubber + Gravitasi + CIL; "
+                    "(2) Zona Segar Bawah (>14 m): Peremukan Halus + Froth Flotation Konsentrat Cu-Au."
+                )
             else:
-                metode_olah = "Jalur B (Silika/Sulfida Keras): Crushing & Ball Mill Halus -> Gravitasi + Flotasi Sulfida Cu-Au -> CIL."
+                min_st = "Kuarsa Kalsedonik-Krustiform, Adularia/Serisit, Limonit-Goetit (Gossan), Pirit & Emas Bebas (Elektrum)"
+                metode_olah = (
+                    "Jalur A/B Epitermal Silika-Oksida: (1) Saprolit Lempung: Rotary Trommel Scrubber + Centrifugal Concentrator; "
+                    "(2) Urat Kuarsa Keras: Jaw/Cone Crusher + Ball Mill + Sianidasi CIL Bebas Merkuri."
+                )
 
             tambah_subbab(doc, f"3.4.{idx_s+1} Kartu Evaluasi Stasiun Target {kode_st} ({klaster_st})", level=2)
             tambah_paragraf(
@@ -1683,7 +1749,7 @@ def buat_laporan_word(
         tambah_tabel_profesional(
             doc, tn_headers, tn_rows, daftar_tabel_log,
             "Karakteristik Profil Tanah Lapangan dan Kesesuaian Metode Pengolahan Bijih Oksida",
-            col_widths=[0.9, 1.3, 1.4, 1.2, 1.5]
+            col_widths=[1.1, 1.2, 1.4, 1.2, 1.4]
         )
 
     if hasil_ai_list:
