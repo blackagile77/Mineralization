@@ -416,7 +416,6 @@ def deteksi_lembar_geologi(extent):
 # 3. EKSTRAKSI POLIGON ASLI (SHP/AOI) & VISUALISASI KARTOGRAFI TERKALIBRASI
 # ==============================================================================
 def _ekstrak_poligon_aoi_dari_objek(gdf_obj):
-    """Mengekstrak daftar ring koordinat [(lon, lat), ...] dari GeoDataFrame / Shapely Polygon."""
     rings = []
     if gdf_obj is None:
         return rings
@@ -436,7 +435,6 @@ def _ekstrak_poligon_aoi_dari_objek(gdf_obj):
 
 
 def _buat_poligon_default_berbasis_titik(extent, df_singkapan, df_float):
-    """Membentuk poligon batas blok alami apabila objek SHP belum diteruskan secara eksplisit."""
     xmin, xmax, ymin, ymax = extent
     dx = xmax - xmin
     dy = ymax - ymin
@@ -455,7 +453,6 @@ def _buat_poligon_default_berbasis_titik(extent, df_singkapan, df_float):
 
 
 def _gambar_batas_aoi_pada_ax(ax, aoi_rings, warna_garis="#111111", lw=1.8, isi=False):
-    """Menggambar poligon batas asli SHP/AOI pada sumbu peta."""
     if not aoi_rings:
         return
     for idx, ring in enumerate(aoi_rings):
@@ -476,7 +473,6 @@ def _gambar_batas_aoi_pada_ax(ax, aoi_rings, warna_garis="#111111", lw=1.8, isi=
 
 
 def _masking_raster_dengan_aoi(arr2d, extent, aoi_rings):
-    """Memotong (clip/mask) raster agar bentuk peta tematik persis mengikuti batas poligon AOI."""
     if arr2d is None or not aoi_rings:
         return arr2d
     xmin, xmax, ymin, ymax = extent
@@ -505,7 +501,7 @@ def _ringkas_kode_label(kode_raw):
     s = str(kode_raw).strip()
     parts = [p.strip() for p in s.split(",") if p.strip()]
     if len(parts) > 1:
-        return f"{parts[0]} (+{len(parts)-1} titik)"
+        return f"{parts[0]} (+{len(parts)-1})"
     return s[:16]
 
 
@@ -603,7 +599,7 @@ def _bangun_raster_terkalibrasi(data_raster, extent, df_singkapan, df_float):
             for _, r in df_singkapan.iterrows():
                 rlon = float(r.get("lon", r.get("lon_target", (xmin + xmax) / 2)))
                 rlat = float(r.get("lat", r.get("lat_target", (ymin + ymax) / 2)))
-                relev = float(r.get("elev_target", r.get("elevasi", 145.0)))
+                relev = float(r.get("elev_target", r.get("elevasi_mdpl", r.get("elevasi", 145.0))))
                 dist2 = ((XX - rlon) / max(1e-5, xmax - xmin)) ** 2 + ((YY - rlat) / max(1e-5, ymax - ymin)) ** 2
                 w = np.exp(-dist2 / 0.04)
                 base_dem = base_dem * (1.0 - 0.65 * w) + relev * (0.65 * w)
@@ -803,7 +799,7 @@ def _gambar_garis_pantai_gorontalo_akurat(ax_reg, lon_min, lon_max, lat_min, lat
     return [patch_darat, patch_sulut]
 
 
-def gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan=None):
+def gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan=None, df_float=None):
     xmin, xmax, ymin, ymax = extent
     xc = (xmin + xmax) / 2.0
     yc = (ymin + ymax) / 2.0
@@ -852,19 +848,21 @@ def gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan=Non
 
     ax_lok.set_facecolor("#F4F6F7")
     _gambar_batas_aoi_pada_ax(ax_lok, aoi_rings, warna_garis="#B7950B", lw=2.3, isi=True)
+    if df_float is not None and len(df_float) > 0:
+        ax_lok.scatter(df_float["lon"], df_float["lat"], color="#00E5FF", edgecolor="black", s=50, marker="o", label="Titik Aluvial / Sungai", zorder=5)
     if df_singkapan is not None and len(df_singkapan) > 0:
-        ax_lok.scatter(df_singkapan["lon"], df_singkapan["lat"], color="#C0392B", edgecolor="white", s=75, marker="^", label="Titik Target Prospek", zorder=5)
+        ax_lok.scatter(df_singkapan["lon"], df_singkapan["lat"], color="#C0392B", edgecolor="white", s=75, marker="^", label="Titik Primer / Singkapan", zorder=6)
     ax_lok.text(
         xc, ymin + (ymax - ymin) * 0.14,
         f"{lokasi_admin}\nPusat: {yc:.5f}°LU, {xc:.5f}°BT",
         ha="center", va="bottom", fontsize=7.4, fontweight="bold",
-        bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#B7950B", alpha=0.92), zorder=6
+        bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#B7950B", alpha=0.92), zorder=7
     )
     pad_x = (xmax - xmin) * 0.16
     pad_y = (ymax - ymin) * 0.16
     tambah_elemen_kartografi(ax_lok, [xmin - pad_x, xmax + pad_x, ymin - pad_y, ymax + pad_y], "B. Bentuk & Batas Poligon Blok Kajian (AOI)")
     ax_lok.set_xlabel("Bujur Timur (°BT)", fontsize=8)
-    ax_lok.legend(loc="upper left", fontsize=7.2, framealpha=0.92)
+    ax_lok.legend(loc="upper left", fontsize=7.0, framealpha=0.92)
 
     plt.tight_layout()
     buf = io.BytesIO()
@@ -881,11 +879,11 @@ def gambar_diagram_alir():
 
     kotak = [
         (5.7, 6.0, 9.6, 0.72, "1. AKUISISI MULTI-SENSOR SATELIT & DETEKSI LEMBAR GEOLOGI\n(Copernicus DEM 10m, Sentinel-1 SAR, Sentinel-2 SR, Landsat 8/9 TIRS, ISRIC SoilGrids)", "#122B4E", "white"),
-        (2.7, 4.6, 4.9, 0.85, "2A. ANALISIS MORFOMETRI & HIDROLOGI\n- Elevasi, Slope, TPI (van Zuidam, 1985)\n- Priority-Flood & Pelacakan Hulu Float", "#1F618D", "white"),
+        (2.7, 4.6, 4.9, 0.85, "2A. ANALISIS MORFOMETRI & HIDROLOGI\n- Elevasi, Slope, TPI (van Zuidam, 1985)\n- Priority-Flood & Jebakan Aluvial / Float", "#1F618D", "white"),
         (8.7, 4.6, 4.9, 0.85, "2B. ANALISIS SPEKTRAL & STRUKTUR\n- Alterasi Oksida, Argilik, Silisifikasi\n- Ekstraksi Sesar Orde-1 & Orde-2 (SAR)", "#1F618D", "white"),
         (2.7, 3.1, 4.9, 0.85, "3A. INTEGRASI DATA LAPANGAN & AI\n- Evaluasi Float & Petrografi Lup 10x\n- Tebing Urat & Profil Tanah Pelapukan", "#117864", "white"),
         (8.7, 3.1, 4.9, 0.85, "3B. PEMODELAN PROSPEKTIVITAS (MPI)\n- Pembobotan 9 Lapis Parameter Satelit\n- Pemetaan Litologi & Ketebalan Saprolit", "#117864", "white"),
-        (5.7, 1.65, 9.8, 0.85, "4. INVENTARISASI MINERAL, ESTIMASI CADANGAN & DESAIN PENGOLAHAN\n- Penampang Bawah Permukaan & Tonase Zona Oksida vs Sulfida Primer\n- Penentuan Flowsheet Metalurgi Bebas Merkuri Berbasis Struktur Tanah", "#B47814", "white"),
+        (5.7, 1.65, 9.8, 0.85, "4. INVENTARISASI MINERAL, ESTIMASI CADANGAN & DESAIN PENGOLAHAN\n- Pemisahan Target Primer (Urat/Oksida) vs Endapan Aluvial (Plaser)\n- Penentuan Flowsheet Metalurgi Bebas Merkuri Sesuai Karakter Bijih", "#B47814", "white"),
         (5.7, 0.48, 8.6, 0.62, "5. REKOMENDASI EKSPLORASI LANJUTAN (TRENCHING, GEOFISIKA IP, CORE DRILLING)", "#2C3E50", "white"),
     ]
 
@@ -1026,7 +1024,7 @@ def gambar_flowsheet_pengolahan_emas(tebal_saprolit_rata):
     ax.axis("off")
 
     ax.add_patch(patches.Rectangle((0.3, 6.05), 5.7, 0.52, facecolor="#D84315", edgecolor="black"))
-    ax.text(3.15, 6.31, f"JALUR A: ZONA OKSIDA / SAPROLIT LUNAK (0 - {tebal_saprolit_rata:.1f} m)\n(Kadar Lempung Tinggi, Emas Bebas / Free-Milling)", ha="center", va="center", color="white", fontsize=7.8, fontweight="bold")
+    ax.text(3.15, 6.31, f"JALUR A: ZONA OKSIDA / SAPROLIT & ALUVIAL (0 - {tebal_saprolit_rata:.1f} m)\n(Emas Bebas / Free-Milling & Endapan Plaser Sungai)", ha="center", va="center", color="white", fontsize=7.8, fontweight="bold")
 
     ax.add_patch(patches.Rectangle((6.6, 6.05), 5.7, 0.52, facecolor="#122B4E", edgecolor="black"))
     ax.text(9.45, 6.31, f"JALUR B: ZONA PRIMER / FRESH BEDROCK (> {tebal_saprolit_rata:.1f} m)\n(Batuan Keras Tersilisifikasi, Sulfida Pirit-Kalkopirit)", ha="center", va="center", color="white", fontsize=7.8, fontweight="bold")
@@ -1098,9 +1096,9 @@ def gambar_peta_morfologi_dan_3d(data_raster, df_float, df_singkapan, aoi_rings)
     _gambar_batas_aoi_pada_ax(ax1, aoi_rings, warna_garis="#111111", lw=1.8, isi=False)
 
     if df_float is not None and len(df_float) > 0:
-        ax1.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=45, marker="o", label="Sampel Float/Sedimen", zorder=5)
+        ax1.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=55, marker="o", label="Titik Aluvial / Float Sungai", zorder=5)
     if df_singkapan is not None and len(df_singkapan) > 0:
-        ax1.scatter(df_singkapan["lon"], df_singkapan["lat"], c="#FF1744", edgecolor="white", s=95, marker="^", label="Target Singkapan/Tebing", zorder=6)
+        ax1.scatter(df_singkapan["lon"], df_singkapan["lat"], c="#FF1744", edgecolor="white", s=95, marker="^", label="Target Primer / Singkapan", zorder=6)
 
     cbar = plt.colorbar(im, ax=ax1, fraction=0.036, pad=0.03, ticks=[25, 125, 350, 750, 1500])
     cbar.ax.set_yticklabels(["Dataran (<50m)", "Perbukitan Rendah (50-200m)", "Perbukitan Sedang (200-500m)", "Perbukitan Tinggi (500-1000m)", "Pegunungan (>1000m)"], fontsize=7.5)
@@ -1125,8 +1123,10 @@ def gambar_peta_morfologi_dan_3d(data_raster, df_float, df_singkapan, aoi_rings)
     norm_s = BoundaryNorm(s_bounds, cmap_s.N)
     im_s = ax_slp.imshow(slope_masked, extent=extent, cmap=cmap_s, norm=norm_s, aspect="auto")
     _gambar_batas_aoi_pada_ax(ax_slp, aoi_rings, warna_garis="#111111", lw=1.8, isi=False)
+    if df_float is not None and len(df_float) > 0:
+        ax_slp.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=50, marker="o", label="Titik Aluvial / Sungai", zorder=5)
     if df_singkapan is not None and len(df_singkapan) > 0:
-        ax_slp.scatter(df_singkapan["lon"], df_singkapan["lat"], c="blue", edgecolor="white", s=90, marker="^", label="Singkapan Target", zorder=6)
+        ax_slp.scatter(df_singkapan["lon"], df_singkapan["lat"], c="blue", edgecolor="white", s=90, marker="^", label="Singkapan Target Primer", zorder=6)
     cbar_s = plt.colorbar(im_s, ax=ax_slp, fraction=0.036, pad=0.03, ticks=[4, 11.5, 20, 35, 65])
     cbar_s.ax.set_yticklabels(["Datar-Landai (0-8°)", "Miring (8-15°)", "Agak Curam (15-25°)", "Curam (25-45°)", "Sangat Curam (>45°)"], fontsize=7.5)
     tambah_elemen_kartografi(ax_slp, extent, "Peta Kemiringan Lereng (Slope) Sesuai Batas Poligon AOI")
@@ -1178,10 +1178,10 @@ def gambar_peta_hidrologi_dan_struktur(data_raster, df_float, df_singkapan, aoi_
     ax_h.contour(XX, YY, sungai_mask, levels=[0.5], colors="#0288D1", linewidths=1.3)
     _gambar_batas_aoi_pada_ax(ax_h, aoi_rings, warna_garis="#111111", lw=1.8, isi=False)
     if df_float is not None and len(df_float) > 0:
-        ax_h.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=55, label="Titik Temuan Float Sungai", zorder=5)
+        ax_h.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=60, label="Titik Jebakan Aluvial / Float Sungai", zorder=5)
     if df_singkapan is not None and len(df_singkapan) > 0:
-        ax_h.scatter(df_singkapan["lon"], df_singkapan["lat"], c="#D50000", edgecolor="white", s=105, marker="^", label="Sumber Hulu Terprediksi", zorder=6)
-    tambah_elemen_kartografi(ax_h, extent, "Peta Jaringan Aliran Sungai (Priority-Flood) & Pelacakan Hulu Float")
+        ax_h.scatter(df_singkapan["lon"], df_singkapan["lat"], c="#D50000", edgecolor="white", s=105, marker="^", label="Sumber Hulu Primer Terprediksi", zorder=6)
+    tambah_elemen_kartografi(ax_h, extent, "Peta Jaringan Aliran Sungai (Priority-Flood) & Jebakan Aluvial / Float")
     ax_h.legend(loc="lower right", fontsize=7.5)
     buf_hidro = io.BytesIO()
     plt.savefig(buf_hidro, format="png", dpi=220, bbox_inches="tight")
@@ -1194,7 +1194,7 @@ def gambar_peta_hidrologi_dan_struktur(data_raster, df_float, df_singkapan, aoi_
     ax_map.contour(XX, YY, sar_m, levels=[0.65, 0.80], colors=["cyan", "yellow"], linewidths=[1.0, 1.4])
     _gambar_batas_aoi_pada_ax(ax_map, aoi_rings, warna_garis="#111111", lw=1.8, isi=False)
     if df_singkapan is not None and len(df_singkapan) > 0:
-        ax_map.scatter(df_singkapan["lon"], df_singkapan["lat"], c="#00E676", edgecolor="black", s=85, marker="^", label="Perpotongan Sesar Target", zorder=6)
+        ax_map.scatter(df_singkapan["lon"], df_singkapan["lat"], c="#00E676", edgecolor="black", s=85, marker="^", label="Perpotongan Sesar Target Primer", zorder=6)
     plt.colorbar(im_sar, ax=ax_map, fraction=0.04, pad=0.03, label="Kerapatan Kelurusan SAR")
     tambah_elemen_kartografi(ax_map, extent, "A. Peta Kerapatan Sesar Orde-1 & Orde-2 (SAR)")
     ax_map.legend(loc="lower right", fontsize=7.3)
@@ -1216,7 +1216,7 @@ def gambar_peta_hidrologi_dan_struktur(data_raster, df_float, df_singkapan, aoi_
     return buf_hidro, buf_struk
 
 
-def gambar_peta_multipanel_satelit(data_raster, df_singkapan, aoi_rings):
+def gambar_peta_multipanel_satelit(data_raster, df_singkapan, df_float, aoi_rings):
     extent = data_raster.get("extent")
     if extent is None:
         return None
@@ -1243,8 +1243,10 @@ def gambar_peta_multipanel_satelit(data_raster, df_singkapan, aoi_rings):
         arr = _masking_raster_dengan_aoi(_pastikan_array_2d(raw_val, fallback_shape=fallback_shape), extent, aoi_rings)
         im = ax.imshow(arr, extent=extent, cmap=cmap_name, aspect="auto")
         _gambar_batas_aoi_pada_ax(ax, aoi_rings, warna_garis="#111111", lw=1.4, isi=False)
+        if df_float is not None and len(df_float) > 0:
+            ax.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=35, marker="o", zorder=5)
         if df_singkapan is not None and len(df_singkapan) > 0:
-            ax.scatter(df_singkapan["lon"], df_singkapan["lat"], c="cyan", edgecolor="black", s=45, marker="^", zorder=5)
+            ax.scatter(df_singkapan["lon"], df_singkapan["lat"], c="white", edgecolor="black", s=50, marker="^", zorder=6)
         plt.colorbar(im, ax=ax, fraction=0.042, pad=0.02)
         tambah_elemen_kartografi(ax, extent, title)
 
@@ -1269,8 +1271,10 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
         ax_s.set_facecolor("#F2F4F4")
         im_s = ax_s.imshow(sap, extent=extent, cmap="YlOrBr", aspect="auto")
         _gambar_batas_aoi_pada_ax(ax_s, aoi_rings, warna_garis="#111111", lw=1.8, isi=False)
+        if df_float is not None and len(df_float) > 0:
+            ax_s.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=50, marker="o", label="Titik Aluvial / Sungai", zorder=5)
         if df_singkapan is not None and len(df_singkapan) > 0:
-            ax_s.scatter(df_singkapan["lon"], df_singkapan["lat"], c="red", edgecolor="white", s=90, marker="^", label="Singkapan Target", zorder=6)
+            ax_s.scatter(df_singkapan["lon"], df_singkapan["lat"], c="red", edgecolor="white", s=90, marker="^", label="Singkapan Target Primer", zorder=6)
         plt.colorbar(im_s, ax=ax_s, fraction=0.036, pad=0.03, label="Ketebalan Zona Lapuk / Saprolit (meter)")
         tambah_elemen_kartografi(ax_s, extent, "Peta Ketebalan Lapisan Saprolit & Zona Oksida Sesuai Batas AOI")
         ax_s.legend(loc="lower right", fontsize=7.5)
@@ -1287,6 +1291,8 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
         cmap_g = ListedColormap(["#8D6E63", "#FF8A65", "#FFEE58", "#A5D6A7"])
         im1 = ax1.imshow(geol, extent=extent, cmap=cmap_g, vmin=0, vmax=3, aspect="auto")
         _gambar_batas_aoi_pada_ax(ax1, aoi_rings, warna_garis="#111111", lw=1.8, isi=False)
+        if df_float is not None and len(df_float) > 0:
+            ax1.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=50, marker="o", label="Titik Aluvial / Sungai", zorder=5)
         if df_singkapan is not None and len(df_singkapan) > 0:
             ax1.scatter(df_singkapan["lon"], df_singkapan["lat"], c="red", edgecolor="white", s=95, marker="^", label="Singkapan Terverifikasi", zorder=6)
         cbar1 = plt.colorbar(im1, ax=ax1, fraction=0.036, pad=0.03, ticks=[0.37, 1.12, 1.87, 2.62])
@@ -1307,7 +1313,7 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
     if mpi_raw is not None:
         mpi_full = _pastikan_array_2d(mpi_raw)
         mpi = _masking_raster_dengan_aoi(mpi_full, extent, aoi_rings)
-        fig2, ax2 = plt.subplots(figsize=(8.4, 6.4))
+        fig2, ax2 = plt.subplots(figsize=(8.6, 6.6))
         ax2.set_facecolor("#F2F4F4")
         im2 = ax2.imshow(mpi, extent=extent, cmap="turbo", vmin=0, vmax=1, aspect="auto")
         xmin, xmax, ymin, ymax = extent
@@ -1316,24 +1322,35 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
         ax2.contour(XX, YY, mpi, levels=[0.60, 0.75], colors=["white", "yellow"], linewidths=[1.0, 1.4])
         _gambar_batas_aoi_pada_ax(ax2, aoi_rings, warna_garis="#111111", lw=1.8, isi=False)
 
+        offsets_zig = [(-66, 16), (14, -22), (-68, -20), (14, 18), (12, -28), (-64, 24)]
         if df_float is not None and len(df_float) > 0:
-            ax2.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=45, label="Titik Float / Stream", zorder=5)
+            sub_f = df_float.sort_values("lon").reset_index(drop=True)
+            ax2.scatter(sub_f["lon"], sub_f["lat"], c="#00E5FF", edgecolor="black", s=60, marker="o", label="Titik Aluvial / Jebakan Sungai", zorder=5)
+            for idx_f, (_, rf) in enumerate(sub_f.iterrows()):
+                ox, oy = offsets_zig[(idx_f + 1) % len(offsets_zig)]
+                lbl_f = _ringkas_kode_label(rf.get("kode", f"AL-{idx_f+1}")) or f"AL-{idx_f+1}"
+                ax2.annotate(
+                    lbl_f, (rf["lon"], rf["lat"]), xytext=(ox, oy), textcoords="offset points",
+                    arrowprops=dict(arrowstyle="-", color="#006064", lw=0.7),
+                    fontsize=6.5, fontweight="bold", color="#111111",
+                    bbox=dict(boxstyle="round,pad=0.15", fc="#E0F7FA", ec="#00838F", lw=0.6, alpha=0.90), zorder=7
+                )
+
         if df_singkapan is not None and len(df_singkapan) > 0:
             sub_s = df_singkapan.sort_values("lon").reset_index(drop=True)
-            ax2.scatter(sub_s["lon"], sub_s["lat"], c="#FF1744", edgecolor="white", s=110, marker="^", label="Target Prospek Utama", zorder=6)
-            offsets_zig = [(-66, 16), (14, -22), (-68, -20), (14, 18), (12, -28)]
+            ax2.scatter(sub_s["lon"], sub_s["lat"], c="#FF1744", edgecolor="white", s=110, marker="^", label="Target Primer / Singkapan", zorder=6)
             for idx_pt, (_, r) in enumerate(sub_s.iterrows()):
                 ox, oy = offsets_zig[idx_pt % len(offsets_zig)]
                 lbl_pendek = _ringkas_kode_label(r.get("kode", f"ST-{idx_pt+1}")) or f"ST-{idx_pt+1}"
                 ax2.annotate(
                     lbl_pendek, (r["lon"], r["lat"]), xytext=(ox, oy), textcoords="offset points",
                     arrowprops=dict(arrowstyle="-", color="#111111", lw=0.8),
-                    fontsize=7.0, fontweight="bold", color="white",
+                    fontsize=6.8, fontweight="bold", color="white",
                     bbox=dict(boxstyle="round,pad=0.18", fc="#122B4E", ec="white", lw=0.6, alpha=0.88), zorder=8
                 )
 
         plt.colorbar(im2, ax=ax2, fraction=0.036, pad=0.03, label="Indeks Prospektivitas Mineral (MPI 0.0 - 1.0)")
-        tambah_elemen_kartografi(ax2, extent, "Peta Prospektivitas Mineral Terpadu (MPI) & Zona Target Prioritas")
+        tambah_elemen_kartografi(ax2, extent, "Peta Prospektivitas Mineral Terpadu (MPI): Seluruh Target Primer & Aluvial")
         ax2.legend(loc="lower right", fontsize=7.5)
         buf_mpi = io.BytesIO()
         plt.savefig(buf_mpi, format="png", dpi=220, bbox_inches="tight")
@@ -1342,7 +1359,7 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
     return buf_sap, buf_geol, buf_mpi
 
 
-def gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan):
+def gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan, df_float=None):
     dem_raw = data_raster.get("dem")
     sap_raw = data_raster.get("saprolit")
     mpi_raw = data_raster.get("mpi")
@@ -1377,13 +1394,14 @@ def gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan):
         ax1.fill_between(jarak_km, np.min(profil_bedrock) - 30, profil_bedrock, color="#546E7A", alpha=0.85, label="Batuan Dasar Segar (Fresh Bedrock / Zona Hipogen)")
         ax1.plot(jarak_km, profil_elev, color="black", lw=1.5, label="Permukaan Topografi (DEM)")
 
+        y_tiers = [14, 34, 54, 74]
+        x_shifts = [-28, 12, -16, 28]
+
         if df_singkapan is not None and len(df_singkapan) > 0:
             sub_koridor = df_singkapan[(df_singkapan["lat"] >= lat_min_koridor) & (df_singkapan["lat"] <= lat_max_koridor)].copy()
             if len(sub_koridor) == 0:
                 sub_koridor = df_singkapan.copy()
             sub_koridor = sub_koridor.sort_values("lon").reset_index(drop=True)
-            y_tiers = [14, 34, 54, 74]
-            x_shifts = [-28, 12, -16, 28]
             for idx_k, (_, r) in enumerate(sub_koridor.iterrows()):
                 jx = (r["lon"] - xmin) / max(1e-9, (xmax - xmin)) * jarak_km[-1]
                 idx_x = min(nx - 1, max(0, int((r["lon"] - xmin) / max(1e-9, (xmax - xmin)) * (nx - 1))))
@@ -1399,6 +1417,21 @@ def gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan):
                     arrowprops=dict(arrowstyle="-", color="red", lw=0.7),
                     ha="center", fontsize=6.8, fontweight="bold",
                     bbox=dict(boxstyle="round,pad=0.18", fc="white", ec="red", lw=0.8), zorder=8
+                )
+
+        if df_float is not None and len(df_float) > 0:
+            sub_fl = df_float[(df_float["lat"] >= lat_min_koridor) & (df_float["lat"] <= lat_max_koridor)].copy()
+            for idx_fk, (_, rf) in enumerate(sub_fl.iterrows()):
+                jx = (rf["lon"] - xmin) / max(1e-9, (xmax - xmin)) * jarak_km[-1]
+                idx_x = min(nx - 1, max(0, int((rf["lon"] - xmin) / max(1e-9, (xmax - xmin)) * (nx - 1))))
+                ez = profil_elev[idx_x]
+                lbl_fk = _ringkas_kode_label(rf.get("kode", f"AL-{idx_fk+1}")) or f"AL-{idx_fk+1}"
+                ax1.scatter([jx], [ez], color="#00E5FF", edgecolor="black", s=45, marker="o", zorder=7)
+                ax1.annotate(
+                    lbl_fk,
+                    xy=(jx, ez), xytext=(0, -18), textcoords="offset points",
+                    ha="center", fontsize=6.3, fontweight="bold", color="#004D40",
+                    bbox=dict(boxstyle="round,pad=0.14", fc="#E0F7FA", ec="#00838F", lw=0.6), zorder=8
                 )
 
         ax1.set_ylim(np.min(profil_bedrock) - 30, np.max(profil_elev) + 68)
@@ -1450,86 +1483,104 @@ def gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan):
 
 
 def gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan, aoi_rings):
+    """Menampilkan peta sebaran seluruh stasiun primer & aluvial secara utuh di seluruh poligon AOI."""
     mpi_raw = data_raster.get("mpi")
     extent = data_raster.get("extent")
-    if mpi_raw is None or extent is None or df_singkapan is None or len(df_singkapan) == 0:
+    if mpi_raw is None or extent is None:
+        return []
+    if (df_singkapan is None or len(df_singkapan) == 0) and (df_float is None or len(df_float) == 0):
         return []
 
     mpi = _masking_raster_dengan_aoi(_pastikan_array_2d(mpi_raw), extent, aoi_rings)
-    hasil_peta = []
-    if "klaster" in df_singkapan.columns:
-        grup = df_singkapan.groupby("klaster")
-    else:
-        grup = [("Klaster Target Utama", df_singkapan)]
-
     xmin, xmax, ymin, ymax = extent
-    for nama_klaster, sub_df in grup:
-        clon_min, clon_max = sub_df["lon"].min(), sub_df["lon"].max()
-        clat_min, clat_max = sub_df["lat"].min(), sub_df["lat"].max()
-        pad_x = max(0.005, (clon_max - clon_min) * 0.65)
-        pad_y = max(0.005, (clat_max - clat_min) * 0.65)
-        z_ext = [max(xmin, clon_min - pad_x), min(xmax, clon_max + pad_x), max(ymin, clat_min - pad_y), min(ymax, clat_max + pad_y)]
+    pad_x = (xmax - xmin) * 0.06
+    pad_y = (ymax - ymin) * 0.06
+    full_ext = [xmin - pad_x, xmax + pad_x, ymin - pad_y, ymax + pad_y]
 
-        fig, ax = plt.subplots(figsize=(7.8, 5.6))
-        ax.set_facecolor("#F2F4F4")
-        ax.imshow(mpi, extent=extent, cmap="turbo", vmin=0, vmax=1, aspect="auto")
-        _gambar_batas_aoi_pada_ax(ax, aoi_rings, warna_garis="#111111", lw=1.6, isi=False)
-        if df_float is not None and len(df_float) > 0:
-            ax.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=55, label="Float / Sedimen")
-        sub_sorted = sub_df.sort_values("lon").reset_index(drop=True)
-        ax.scatter(sub_sorted["lon"], sub_sorted["lat"], c="#FF1744", edgecolor="white", s=130, marker="^", label="Singkapan Target", zorder=6)
-        offsets_k = [(-78, 22), (18, -28), (18, 24), (-78, -28)]
-        for idx_k, (_, r) in enumerate(sub_sorted.iterrows()):
+    fig, ax = plt.subplots(figsize=(8.6, 6.6))
+    ax.set_facecolor("#F2F4F4")
+    ax.imshow(mpi, extent=extent, cmap="turbo", vmin=0, vmax=1, aspect="auto")
+    _gambar_batas_aoi_pada_ax(ax, aoi_rings, warna_garis="#111111", lw=1.8, isi=False)
+
+    offsets_k = [(-74, 18), (16, -24), (16, 20), (-74, -24), (14, -32), (-70, 28)]
+
+    if df_float is not None and len(df_float) > 0:
+        sub_f = df_float.sort_values("lon").reset_index(drop=True)
+        ax.scatter(sub_f["lon"], sub_f["lat"], c="#00E5FF", edgecolor="black", s=68, marker="o", label=f"Titik Aluvial / Sungai ({len(sub_f)} Titik)", zorder=5)
+        for idx_f, (_, rf) in enumerate(sub_f.iterrows()):
+            ox, oy = offsets_k[(idx_f + 1) % len(offsets_k)]
+            lbl_f = _ringkas_kode_label(rf.get("kode", f"AL-{idx_f+1}")) or f"AL-{idx_f+1}"
+            ax.annotate(
+                lbl_f, (rf["lon"], rf["lat"]), xytext=(ox, oy), textcoords="offset points",
+                arrowprops=dict(arrowstyle="-", color="#006064", lw=0.8),
+                fontsize=6.8, fontweight="bold", color="#111111",
+                bbox=dict(boxstyle="round,pad=0.18", fc="#E0F7FA", ec="#00838F", lw=0.7, alpha=0.92), zorder=7
+            )
+
+    if df_singkapan is not None and len(df_singkapan) > 0:
+        sub_s = df_singkapan.sort_values("lon").reset_index(drop=True)
+        ax.scatter(sub_s["lon"], sub_s["lat"], c="#FF1744", edgecolor="white", s=125, marker="^", label=f"Target Primer / Singkapan ({len(sub_s)} Titik)", zorder=6)
+        for idx_k, (_, r) in enumerate(sub_s.iterrows()):
             ox, oy = offsets_k[idx_k % len(offsets_k)]
             lbl_k = _ringkas_kode_label(r.get("kode", f"ST-{idx_k+1}")) or f"ST-{idx_k+1}"
             ax.annotate(
                 lbl_k, (r["lon"], r["lat"]), xytext=(ox, oy), textcoords="offset points",
                 arrowprops=dict(arrowstyle="-", color="#111111", lw=0.9),
-                fontsize=7.3, fontweight="bold", color="white",
-                bbox=dict(boxstyle="round,pad=0.2", fc="#122B4E", ec="white", lw=0.6, alpha=0.90), zorder=8
+                fontsize=7.2, fontweight="bold", color="white",
+                bbox=dict(boxstyle="round,pad=0.2", fc="#122B4E", ec="white", lw=0.6, alpha=0.92), zorder=8
             )
 
-        tambah_elemen_kartografi(ax, z_ext, f"Peta Detail Stasiun Pengambilan Data — {nama_klaster}")
-        ax.legend(loc="lower right", fontsize=7.5)
-        buf = io.BytesIO()
-        plt.savefig(buf, format="png", dpi=220, bbox_inches="tight")
-        plt.close(fig)
-        hasil_peta.append((f"Peta Stasiun Pengambilan Data & Sebaran Anomali MPI — {nama_klaster}", buf))
+    tambah_elemen_kartografi(ax, full_ext, "Peta Sebaran Lengkap Seluruh Titik Primer & Titik Aluvial di Dalam Poligon AOI")
+    ax.legend(loc="lower right", fontsize=7.5, framealpha=0.94)
+    buf = io.BytesIO()
+    plt.savefig(buf, format="png", dpi=220, bbox_inches="tight")
+    plt.close(fig)
 
-    return hasil_peta
+    return [("Peta Sebaran Lengkap Seluruh Stasiun Target Primer & Titik Aluvial pada Blok Kajian", buf)]
 
 
-def gambar_log_vertikal_stasiun(kode_st, lit_st, tebal_sap_st, elev_st):
+def gambar_log_vertikal_stasiun(kode_st, lit_st, tebal_sap_st, elev_st, jenis_titik="PRIMER"):
     fig, ax = plt.subplots(figsize=(8.6, 3.45))
     ax.set_xlim(0, 10.5)
-    # Ruang padding atas (-2.2) dan bawah (51.5) agar teks lapisan tipis topsoil tidak menempel garis atas
     ax.set_ylim(51.5, -2.2)
     ax.axis("off")
 
-    t_topsoil = 2.5
-    t_sap = min(22.0, max(9.0, tebal_sap_st))
-    t_trans = min(36.0, t_sap + 11.0)
-
-    lapisan = [
-        (0.0, t_topsoil, "#6D4C41", "0.0 - 1.5 m: Tanah Pucuk (Topsoil) & Humus Organik"),
-        (t_topsoil, t_sap, "#D84315", f"1.5 - {t_sap:.1f} m: Zona Saprolit Oksida / Gossan (Lempung-Limonit, Free-Milling Au)"),
-        (t_sap, t_trans, "#F57C00", f"{t_sap:.1f} - {t_trans:.1f} m: Zona Transisi Argilik-Silika & Pengayaan Supergen (Kalkosit-Pirit)"),
-        (t_trans, 50.0, "#455A64", f"{t_trans:.1f} - 50.0 m: Batuan Dasar Segar ({lit_st}) — Zona Hipogen Sulfida Primer"),
-    ]
+    if jenis_titik == "ALUVIAL":
+        t_overburden = 2.0
+        t_paystreak = 7.5
+        t_saprolit_bawah = 16.0
+        lapisan = [
+            (0.0, t_overburden, "#8D6E63", "0.0 - 2.0 m: Tanah Pucuk & Lanau Banjir Halus (Overburden)"),
+            (t_overburden, t_paystreak, "#FFB300", "2.0 - 7.5 m: Kerikil-Kerakal & Pasir Hitam Magnetit (Paystreak Emas Aluvial / Plaser)"),
+            (t_paystreak, t_saprolit_bawah, "#D84315", "7.5 - 16.0 m: Lempung Pasiran & Batuan Dasar Terlapuk (False Bedrock)"),
+            (t_saprolit_bawah, 50.0, "#455A64", f"16.0 - 50.0 m: Batuan Dasar Lembah ({lit_st}) — Bedrock Sungai"),
+        ]
+        judul_log = f"Model Log Penampang Endapan Aluvial & Paystreak 1D (0 - 50 m) — Titik {kode_st} (Elevasi {elev_st:.1f} mdpl)"
+    else:
+        t_topsoil = 2.5
+        t_sap = min(22.0, max(9.0, tebal_sap_st))
+        t_trans = min(36.0, t_sap + 11.0)
+        lapisan = [
+            (0.0, t_topsoil, "#6D4C41", "0.0 - 1.5 m: Tanah Pucuk (Topsoil) & Humus Organik"),
+            (t_topsoil, t_sap, "#D84315", f"1.5 - {t_sap:.1f} m: Zona Saprolit Oksida / Gossan (Lempung-Limonit, Free-Milling Au)"),
+            (t_sap, t_trans, "#F57C00", f"{t_sap:.1f} - {t_trans:.1f} m: Zona Transisi Argilik-Silika & Pengayaan Supergen (Kalkosit-Pirit)"),
+            (t_trans, 50.0, "#455A64", f"{t_trans:.1f} - 50.0 m: Batuan Dasar Segar ({lit_st}) — Zona Hipogen Sulfida Primer"),
+        ]
+        judul_log = f"Model Log Penampang Litologi Primer 1D (0 - 50 m) — Stasiun {kode_st} (Elevasi {elev_st:.1f} mdpl)"
 
     for d0, d1, col, desk in lapisan:
         ax.add_patch(patches.Rectangle((0.4, d0), 1.8, d1 - d0, facecolor=col, edgecolor="black", lw=1.0))
         ax.add_patch(patches.Rectangle((2.2, d0), 8.0, d1 - d0, facecolor="#F8F9F9", edgecolor="black", lw=0.7))
-        ax.text(2.4, (d0 + d1) / 2.0, desk, va="center", ha="left", fontsize=7.6, fontweight="bold", color="#1B2631")
+        ax.text(2.4, (d0 + d1) / 2.0, desk, va="center", ha="left", fontsize=7.5, fontweight="bold", color="#1B2631")
 
-    ax.set_title(f"Model Log Penampang Litologi Vertikal 1D (0 - 50 m) — Stasiun {kode_st} (Elevasi {elev_st:.1f} mdpl)", fontsize=9.4, fontweight="bold", color="#122B4E", pad=6)
+    ax.set_title(judul_log, fontsize=9.2, fontweight="bold", color="#122B4E", pad=6)
     buf = io.BytesIO()
     plt.savefig(buf, format="png", dpi=200, bbox_inches="tight")
     plt.close(fig)
     return buf
 
 
-def gambar_peta_tata_letak_tambang(data_raster, df_singkapan, aoi_rings):
+def gambar_peta_tata_letak_tambang(data_raster, df_singkapan, df_float, aoi_rings):
     dem = _pastikan_array_2d(data_raster.get("dem"))
     mpi = _pastikan_array_2d(data_raster.get("mpi"))
     extent = data_raster.get("extent")
@@ -1547,8 +1598,10 @@ def gambar_peta_tata_letak_tambang(data_raster, df_singkapan, aoi_rings):
     ax.contour(XX, YY, mpi_m, levels=[0.60], colors="#D50000", linewidths=1.6)
     _gambar_batas_aoi_pada_ax(ax, aoi_rings, warna_garis="#111111", lw=1.8, isi=False)
 
+    if df_float is not None and len(df_float) > 0:
+        ax.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=65, marker="o", label="Zona Operasi Aluvial / Plaser Sungai", zorder=5)
     if df_singkapan is not None and len(df_singkapan) > 0:
-        ax.scatter(df_singkapan["lon"], df_singkapan["lat"], c="#D50000", edgecolor="white", s=110, marker="^", label="Zona Bukaan Tambang (Pit / Urat)", zorder=6)
+        ax.scatter(df_singkapan["lon"], df_singkapan["lat"], c="#D50000", edgecolor="white", s=110, marker="^", label="Zona Bukaan Tambang Primer (Pit / Urat)", zorder=6)
 
     valid_mask = ~np.isnan(dem_m)
     if np.any(valid_mask):
@@ -1562,11 +1615,11 @@ def gambar_peta_tata_letak_tambang(data_raster, df_singkapan, aoi_rings):
     plant_x = np.clip(plant_x, xmin + 0.16 * dx, xmax - 0.18 * dx)
     plant_y = np.clip(plant_y, ymin + 0.16 * dy, ymax - 0.16 * dy)
 
-    ax.scatter([plant_x], [plant_y], c="#1565C0", edgecolor="white", s=150, marker="s", label="Pabrik Pengolahan (CIL/Flotasi) & Basecamp", zorder=7)
+    ax.scatter([plant_x], [plant_y], c="#1565C0", edgecolor="white", s=150, marker="s", label="Pabrik Pengolahan (Gravitasi/CIL/Flotasi) & Basecamp", zorder=7)
     ax.scatter([plant_x + 0.08 * dx], [plant_y - 0.06 * dy], c="#2E7D32", edgecolor="white", s=130, marker="P", label="Fasilitas Dry Stack Tailing & Kolam Pengendap", zorder=7)
 
     tambah_elemen_kartografi(ax, extent, "Peta Konseptual Tata Letak Infrastruktur Tambang Sesuai Batas AOI")
-    ax.legend(loc="lower right", fontsize=7.5, framealpha=0.92)
+    ax.legend(loc="lower right", fontsize=7.2, framealpha=0.92)
     buf = io.BytesIO()
     plt.savefig(buf, format="png", dpi=220, bbox_inches="tight")
     plt.close(fig)
@@ -1601,7 +1654,7 @@ def gambar_grafik_sensitivitas_ekonomi(au_kg_list, cu_ton_list):
 
 
 # ==============================================================================
-# 4. FUNGSI UTAMA PEMBUATAN DOKUMEN WORD RESMI (~50 HALAMAN, SPASI 2.0, TNR)
+# 4. FUNGSI UTAMA PEMBUATAN DOKUMEN WORD RESMI (SPASI 2.0, TNR)
 # ==============================================================================
 def buat_laporan_word(
     nama_proyek,
@@ -1678,6 +1731,7 @@ def buat_laporan_word(
     luas_prospek_sedang_ha = max(luas_ha * 0.14, float(np.mean((mpi >= 0.55) & (mpi < 0.70))) * luas_ha)
     tebal_saprolit_rata = float(np.nanmean(saprolit))
 
+    # Hanya gunakan fallback jika BOTH df_float dan df_trap benar-benar kosong
     if (df_float is None or len(df_float) == 0) and df_singkapan is not None and len(df_singkapan) > 0:
         rows_fl = []
         counter_fl = 1
@@ -1757,7 +1811,7 @@ def buat_laporan_word(
         ["Referensi Peta Geologi Regional", info_lembar["nama_lembar"]],
         ["Komoditas Target Utama", "Emas (Au), Perak (Ag), Tembaga (Cu) & Mineral Sulfida-Oksida Ikutan"],
         ["Dataset Satelit & Spasial", "Copernicus DEM (10m), Sentinel-1 SAR, Sentinel-2 SR, Landsat 8/9 TIRS, SoilGrids"],
-        ["Data Verifikasi Lapangan", f"{jml_float} Titik Float/Stream, {jml_singkapan} Klaster Target Singkapan, {jml_tanah} Profil Saprolit"],
+        ["Data Target Teridentifikasi", f"{jml_singkapan} Target Primer (Singkapan/Struktur) & {jml_float} Titik Aluvial (Jebakan Sungai/Float)"],
         ["Zona Prospek Prioritas Tinggi", f"{luas_prospek_tinggi_ha:,.2f} Ha (Indeks MPI Maksimum: {mpi_max:.3f})"],
         ["Ketebalan Saprolit Rata-Rata", f"{tebal_saprolit_rata:.1f} meter (Panduan Desain Pengolahan Oksida vs Primer)"],
     ]
@@ -1809,33 +1863,30 @@ def buat_laporan_word(
         f"\"Laporan Eksplorasi Geologi, Stratigrafi, dan Evaluasi Potensi Sumber Daya Mineral {sebutan_blok}\" "
         f"yang berlokasi di {lokasi_admin}. Laporan ini disusun sebagai dokumen acuan teknis dan kelayakan awal "
         f"eksplorasi dengan memadukan analisis penginderaan jauh multi-sensor satelit (Copernicus DEM, Sentinel-1 SAR, "
-        f"Sentinel-2 SR, Landsat 8/9 TIRS, dan ISRIC SoilGrids) bersama data observasi lapangan (sampel float sungai, "
-        f"singkapan urat batuan, serta profil tanah pelapukan).",
+        f"Sentinel-2 SR, Landsat 8/9 TIRS, dan ISRIC SoilGrids) bersama data target struktur primer dan jebakan aluvial.",
     )
     tambah_paragraf(
         doc,
-        f"Seluruh interpretasi stratigrafi dan batas wilayah dalam dokumen ini telah dikorelasikan secara langsung "
-        f"dengan lembar peta geologi regional resmi ({info_lembar['nama_lembar']}) serta poligon wilayah kajian "
-        f"sehingga kesimpulan mengenai kontrol struktur sesar, batuan sumber intrusi, zona alterasi hidrotermal, "
-        f"estimasi volume sumber daya awal, rekayasa alur pengolahan bijih emas (flowsheet metalurgi bebas merkuri), "
-        f"tata letak infrastruktur tambang, serta matriks rencana anggaran eksplorasi memiliki landasan ilmiah yang terukur.",
+        f"Seluruh interpretasi stratigrafi, titik target primer ({jml_singkapan} titik), maupun titik jebakan aluvial "
+        f"({jml_float} titik) telah dikorelasikan secara langsung dengan lembar peta geologi regional resmi "
+        f"({info_lembar['nama_lembar']}) serta poligon wilayah kajian sehingga setiap titik evaluasi memiliki parameter "
+        f"geologi, log penampang vertikal, dan rekomendasi metode pengolahan yang spesifik.",
     )
 
     doc.add_page_break()
     tambah_subbab(doc, "RINGKASAN EKSEKUTIF", level=1)
     tambah_kotak_callout(
         doc,
-        "INTISARI TEMUAN GEOLOGI, SATELIT, CADANGAN & DESAIN PENGOLAHAN EMAS",
+        "INTISARI TEMUAN GEOLOGI, SATELIT, TARGET PRIMER VS ALUVIAL & DESAIN PENGOLAHAN",
         f"1. Korelasi Geologi Regional Otomatis: Berdasarkan koordinat poligon kajian ({ymin:.4f}°LU, {xmin:.4f}°BT), "
         f"wilayah ini termasuk dalam cakupan {info_lembar['nama_lembar']}, di mana sistem mineralisasi dikontrol oleh "
         f"intrusi {info_lembar['intrusif_utama']} yang menerobos batuan induk {info_lembar['host_rock_utama']}.\n"
-        f"2. Delimitasi Zona Prospek Satelit: Dari total luas area {luas_ha:,.2f} Ha (elevasi {elev_min:.0f}-{elev_max:.0f} mdpl), "
-        f"pemodelan 9 parameter multi-sensor mengidentifikasi zona prospek prioritas tinggi seluas {luas_prospek_tinggi_ha:,.2f} Ha "
-        f"dan prospek sedang seluas {luas_prospek_sedang_ha:,.2f} Ha dengan skor MPI puncak {mpi_max:.3f}.\n"
-        f"3. Implikasi Struktur Tanah terhadap Pengolahan Emas: Ketebalan zona tanah lapuk/saprolit rata-rata "
-        f"mencapai {tebal_saprolit_rata:.1f} m. Oleh karena itu, penambangan bijih oksida dangkal (0-{tebal_saprolit_rata:.1f} m) "
-        f"wajib menggunakan unit Rotary Trommel Scrubber untuk memecah gumpalan lempung sebelum konsentrasi gravitasi "
-        f"dan pelindian sianidasi tangki tertutup (CIL) bebas merkuri, sedangkan zona sulfida primer (> {tebal_saprolit_rata:.1f} m) "
+        f"2. Pemisahan Target Primer dan Endapan Aluvial: Dari total luas area {luas_ha:,.2f} Ha (elevasi {elev_min:.0f}-{elev_max:.0f} mdpl), "
+        f"pemodelan 9 parameter multi-sensor mengidentifikasi {jml_singkapan} titik target primer di zona punggungan/simpul sesar "
+        f"dan {jml_float} titik jebakan aluvial/float di alur sungai dengan skor MPI puncak {mpi_max:.3f}.\n"
+        f"3. Implikasi Struktur Tanah terhadap Pengolahan Emas: Target aluvial sungai diolah menggunakan pencucian "
+        f"trommel dan konsentrasi gravitasi murni (free gold). Bijih primer zona oksida dangkal (0-{tebal_saprolit_rata:.1f} m) "
+        f"menggunakan Rotary Trommel Scrubber + gravitasi + CIL bebas merkuri, sedangkan zona sulfida primer (> {tebal_saprolit_rata:.1f} m) "
         f"memerlukan peremukan halus dan flotasi buih (froth flotation)."
     )
 
@@ -1850,7 +1901,6 @@ def buat_laporan_word(
     p_toc = doc.add_paragraph()
     add_toc_field(p_toc)
 
-    # Wadah khusus untuk Daftar Tabel & Daftar Gambar di bagian depan dokumen (halaman Romawi)
     doc.add_page_break()
     tambah_subbab(doc, "DAFTAR TABEL", level=1)
     p_anchor_daftar_tabel = doc.add_paragraph()
@@ -1902,21 +1952,17 @@ def buat_laporan_word(
         f"Provinsi Gorontalo dan lengan utara Pulau Sulawesi merupakan bagian integral dari busur magmatik Sulawesi Utara "
         f"(North Sulawesi Magmatic Arc) yang secara metalogenik dikenal kaya akan cebakan emas epitermal sulfidasi rendah "
         f"hingga menengah, endapan porfiri tembaga-emas (Cu-Au), serta endapan emas sekunder (aluvial/plaser). "
-        f"Namun, tantangan utama eksplorasi mineral di wilayah beriklim tropis basah seperti {lokasi_admin} adalah "
+        f"Tantangan utama eksplorasi mineral di wilayah beriklim tropis basah seperti {lokasi_admin} adalah "
         f"tebalnya lapisan tanah pelapukan (regolit/saprolit) dan rapatnya tutupan vegetasi hutan sekunder yang menutupi "
         f"singkapan urat batuan segar di permukaan.",
     )
     tambah_paragraf(
         doc,
-        f"Untuk mengatasi kendala tersebut, penyelidikan pada {sebutan_blok} menerapkan pendekatan terpadu "
-        f"antara penginderaan jauh multi-sensor satelit (radar gelombang mikro dan optik multispektral-termal), "
-        f"pemodelan hidrologi pelacakan hulu fragmen batuan (float tracing), serta verifikasi titik target di lapangan. "
-        f"Tujuan utama kajian ini mencakup lima sasaran strategis: (a) memetakan tatanan geologi dan stratigrafi lokal "
-        f"yang terkorelasi dengan lembar peta geologi regional; (b) mendelineasi zona anomali alterasi hidrotermal dan "
-        f"perpotongan struktur sesar pembawa fluida mineralisasi; (c) menginventarisasi jenis mineral logam maupun "
-        f"mineral pengotor serta menghitung estimasi volume sumber daya awal; (d) merancang metode pengolahan bijih "
-        f"emas yang adaptif terhadap karakteristik struktur tanah dan kedalaman batuan; serta (e) menyusun rancangan "
-        f"tata letak infrastruktur tambang dan program kerja eksplorasi detail.",
+        f"Untuk mengatasi kendala tersebut, penyelidikan pada {sebutan_blok} memisahkan secara tegas antara "
+        f"target eksplorasi primer (cebakan in-situ di punggungan dan perpotongan sesar) dengan target sekunder aluvial "
+        f"(jebakan endapan sungai dan pelacakan float). Pemisahan ini sangat krusial karena cara pembacaan geologi, "
+        f"metode pengambilan sampel, teknik penambangan, hingga alur pengolahan metalurgi antara bijih primer dan bijih "
+        f"aluvial memiliki karakteristik teknis yang berbeda secara mendasar.",
     )
 
     tambah_subbab(doc, "1.2 Lokasi Geografis, Batas Poligon & Aksesibilitas Wilayah", level=1)
@@ -1925,20 +1971,13 @@ def buat_laporan_word(
         f"Secara geografis, poligon wilayah penyelidikan {sebutan_blok} terletak pada koordinat {ymin:.5f}° hingga {ymax:.5f}° "
         f"Lintang Utara dan {xmin:.5f}° hingga {xmax:.5f}° Bujur Timur di wilayah {lokasi_admin}, dengan luas total area kajian "
         f"(Area of Interest / AOI) mencapai {luas_ha:,.2f} hektar atau setara dengan {luas_ha / 100.0:,.2f} km². Bentuk dan "
-        f"batas poligon kajian ditunjukkan secara presisi pada peta inset di bawah ini, memanjang mengikuti orientasi "
-        f"perbukitan dan lembah utama tempat keterdapatan singkapan serta sampel float sungai.",
+        f"batas poligon kajian ditunjukkan secara presisi pada peta inset di bawah ini beserta seluruh posisi target primer "
+        f"({jml_singkapan} titik) dan titik jebakan aluvial ({jml_float} titik).",
     )
-    tambah_paragraf(
-        doc,
-        "Aksesibilitas menuju lokasi penelitian dapat ditempuh melalui jalur jalan raya Trans-Sulawesi menuju ibu kota "
-        "kecamatan terdekat, dilanjutkan melalui jalan perkerasan desa dan jalan perkebunan warga menggunakan kendaraan "
-        "gardan ganda (4WD) hingga batas kaki perbukitan. Selanjutnya, pencapaian menuju titik-titik singkapan dan alur "
-        "sungai utama dilakukan melalui lintasan jalan setapak yang mengikuti punggungan bukit maupun lembah sungai.",
-    )
-    buf_inset = gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan)
+    buf_inset = gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan, df_float)
     tambah_gambar_dengan_caption(
         doc, buf_inset, daftar_gambar_log,
-        f"Peta Lokasi Penelitian {sebutan_blok} ({lokasi_admin}), Batas Poligon Asli AOI, dan Peta Inset Regional Provinsi Gorontalo",
+        f"Peta Lokasi Penelitian {sebutan_blok} ({lokasi_admin}), Batas Poligon Asli AOI, dan Sebaran Titik Primer & Aluvial",
         width_in=6.1
     )
 
@@ -1946,41 +1985,19 @@ def buat_laporan_word(
     tambah_paragraf(
         doc,
         "Pemodelan prospektivitas mineral pada studi ini mengintegrasikan lima keluarga sensor satelit yang bekerja "
-        "pada panjang gelombang elektromagnetik berbeda sehingga saling melengkapi dalam menembus kanopi vegetasi maupun "
-        "mengidentifikasi komposisi mineralogi tanah dan batuan di bawah permukaan:",
-    )
-    tambah_paragraf(
-        doc,
-        "Pertama, Radar Apertur Sintetis (Sentinel-1 C-Band SAR, panjang gelombang ~5,6 cm). Gelombang mikro mampu menembus "
-        "tutupan awan dan sebagian tajuk vegetasi untuk merekam kekasaran permukaan dan topografi mikro. Analisis hamburan balik "
-        "(backscatter) polarisasi VV dan VH menonjolkan kelurusan tektonik (lineament) berupa sesar utama Orde-1 dan "
-        "rekahan dilasional Orde-2 yang berfungsi sebagai saluran naiknya larutan hidrotermal dari dapur magma.",
-    )
-    tambah_paragraf(
-        doc,
-        "Kedua, Spektroskopi Optik Multispektral (Sentinel-2 MSI & Landsat 8/9 OLI-TIRS). Mineral alterasi hidrotermal memiliki "
-        "fitur serapan spektral (absorption features) yang khas pada saluran Visible-Near Infrared (VNIR), Short-Wave Infrared "
-        "(SWIR), dan Thermal Infrared (TIR). Rasio saluran Merah/Biru (Band 4/2) mendeteksi oksida besi (hematit, goetit, limonit) "
-        "pada tudung besi (gossan); rasio SWIR1/SWIR2 (Band 11/12) mendeteksi mineral lempung argilik (kaolinit, illit, smektit); "
-        "sedangkan emisivitas termal dan indeks SWIR menangkap zona silisifikasi (kuarsa masif) yang berasosiasi langsung dengan urat emas.",
-    )
-    tambah_paragraf(
-        doc,
-        "Ketiga, Model Elevasi Digital dan Pedologi Global (Copernicus DEM GLO-30 & ISRIC SoilGrids). Data elevasi resolusi tinggi "
-        "diproses menggunakan algoritma hidrologi Priority-Flood untuk merekonstruksi jaringan alur sungai dan melacak "
-        "posisi sumber hulu (upstream source) dari fragmen batuan mineralisasi (float) yang ditemukan di dasar sungai. "
-        "Sementara itu, lapisan SoilGrids memberikan estimasi ketebalan zona tanah lapuk (saprolit) dan fraksi lempung.",
+        "pada panjang gelombang elektromagnetik berbeda sehingga mampu mendeteksi baik struktur pembawa cebakan primer "
+        "maupun akumulasi lembah sungai pembawa endapan aluvial:",
     )
 
     sat_headers = ["No", "Parameter & Sensor Satelit", "Formulasi Spektral / Algoritma", "Bobot", "Signifikansi Geologis & Eksplorasi"]
     sat_rows = [
-        ["1", "Kelurusan Sesar Radar (Sentinel-1 SAR)", "Filter Directional Sobel VV/VH", "18%", "Mendeteksi koridor sesar Orde-1 & Orde-2 pembawa fluida di bawah kanopi hutan."],
+        ["1", "Kelurusan Sesar Radar (Sentinel-1 SAR)", "Filter Directional Sobel VV/VH", "18%", "Mendeteksi koridor sesar Orde-1 & Orde-2 pembawa fluida cebakan primer."],
         ["2", "Indeks Alterasi Silisifikasi (Landsat TIR)", "Emisivitas TIR + (B11/B12)", "16%", "Mengidentifikasi zona urat kuarsa masif dan tudung silika (silica cap)."],
         ["3", "Indeks Alterasi Argilik / Lempung (S-2)", "Rasio Band 11 / Band 12 (SWIR)", "15%", "Memetakan selubung alterasi lempung (kaolinit, illit, smektit) di sekitar urat."],
         ["4", "Indeks Oksida Besi / Gossan (S-2)", "Rasio Band 4 / Band 2 (Red/Blue)", "14%", "Mendeteksi tudung besi hasil oksidasi mineral pirit & kalkopirit di permukaan."],
         ["5", "Indeks Mineral Fero / Propilitik (S-2)", "Rasio Band 11 / Band 8A", "10%", "Mengidentifikasi zona alterasi propilitik luar (klorit-epidot) di sekeliling urat."],
         ["6", "Punggungan Morfotektonik / TPI (DEM)", "Elevasi Lokal - Rata-rata Radius", "8%", "Membedakan punggungan batuan tersilisifikasi keras terhadap lembah tererosi."],
-        ["7", "Kerapatan Aliran Sungai (Priority-Flood)", "Flow Accumulation & Stream Order", "7%", "Menentukan jalur transportasi mekanis sampel float & lokasi jebakan plaser."],
+        ["7", "Kerapatan Aliran & SPI (Priority-Flood)", "Flow Accumulation & Stream Power", "7%", "Menentukan zona jebakan endapan aluvial / plaser dan jalur float sungai."],
         ["8", "Ketebalan Saprolit & Regolit (SoilGrids)", "Regresi Kedalaman Bedrock + Slope", "7%", "Menilai ketebalan zona pelapukan oksida dan rasio pengupasan tanah penutup."],
         ["9", "Proksimitas Kontak Intrusi-Vulkanik", "Jarak Euclidean Batas Litologi", "5%", "Menandai zona kontak termal antara tubuh intrusi diorit/granodiorit dan batuan induk."],
     ]
@@ -1996,31 +2013,24 @@ def buat_laporan_word(
         "Diagram Alir Tahapan Akuisisi Multi-Sensor Satelit, Validasi Lapangan, dan Desain Metalurgi", width_in=6.0
     )
 
-    tambah_subbab(doc, "1.4 Acuan Standar Pelaporan Sumber Daya Mineral (SNI 4726 / KCMI)", level=1)
+    tambah_subbab(doc, "1.4 Perbedaan Pembacaan Geologi & Pengolahan Target Primer vs Aluvial", level=1)
     tambah_paragraf(
         doc,
-        "Dalam tahapan eksplorasi prospeksi awal (reconnaissance hingga semi-detail), hasil estimasi tonase dan kadar "
-        "yang diturunkan dari integrasi data satelit, pelacakan float, dan pengukuran singkapan diklasifikasikan sebagai "
-        "Target Eksplorasi (Exploration Target) dan Sumber Daya Mineral Hipotetik-Tereka sesuai standar SNI 4726:2019 "
-        "dan Kode Komite Cadangan Mineral Indonesia (KCMI). Peningkatan klasifikasi menjadi Sumber Daya Tertunjuk "
-        "(Indicated) dan Cadangan Terkira (Probable) wajib didukung oleh data uji paritan sistematis, analisis laboratorium "
-        "Fire Assay terakreditasi, serta pemboran inti (diamond core drilling).",
+        "Dalam eksplorasi emas dan mineral logam, membedakan antara titik target primer dan titik aluvial sejak tahap awal "
+        "sangat menentukan keberhasilan pemodelan cadangan maupun efisiensi biaya pabrik pengolahan:",
     )
-
-    kamus_headers = ["Istilah Teknis", "Penjelasan Praktis untuk Pengambil Keputusan & Investor"]
-    kamus_rows = [
-        ["Mineral Prospectivity Index (MPI)", "Skor gabungan (0,00-1,00) dari 9 parameter satelit; nilai tinggi menandakan akumulasi anomali struktur dan alterasi terkuat."],
-        ["Gossan (Tudung Besi)", "Batuan berkarat merah-coklat di permukaan hasil oksidasi mineral sulfida; sering mengandung emas bebas (free gold)."],
-        ["Saprolit", "Lapisan batuan yang telah melapuk menjadi tanah lunak namun masih mempertahankan tekstur dan struktur batuan asalnya."],
-        ["Free-Milling Gold", "Bijih emas pada zona oksida yang mudah dipisahkan secara gravitasi dan sianidasi tanpa perlu pemanggangan."],
-        ["Refractory Ore", "Bijih emas pada zona primer yang terperangkap di dalam kristal sulfida (pirit) sehingga butuh flotasi/oksidasi."],
-        ["Stripping Ratio (SR)", "Perbandingan volume tanah penutup (waste/overburden) yang harus dikupas untuk mendapatkan 1 ton bijih."],
-        ["Float Batuan", "Bongkah atau kerakal batuan lepas di aliran sungai yang terbawa erosi dari singkapan urat di bagian hulu lereng."],
+    beda_headers = ["Aspek Teknis", "Target Primer (Singkapan / Simpul Struktur)", "Target Aluvial (Jebakan Sungai / Float)"]
+    beda_rows = [
+        ["Posisi Morfologi", "Punggungan bukit, lereng atas, dan perpotongan sesar tektonik.", "Dasar lembah sungai aktif, kelokan dalam (point bar), dan teras sungai."],
+        ["Asal Pembentukan", "In-situ (terbentuk langsung dari larutan hidrotermal magmatik).", "Sekunder (hasil pelapukan, erosi, dan transportasi mekanis air sungai)."],
+        ["Bentuk Butiran Emas", "Halus hingga mikroskopis di dalam urat kuarsa atau kristal sulfida.", "Butiran emas bebas (free gold / placer) dan fragmen batuan lepas (float)."],
+        ["Metode Uji Lapangan", "Channel sampling melintang urat, paritan uji (trenching), bor inti.", "Pendulangan (panning), sumur uji aluvial (test pit), dan pelacakan float ke hulu."],
+        ["Metode Pengolahan", "Crushing, Ball Mill, Rotary Scrubber (zona oksida), CIL / Flotasi.", "Pencucian Trommel Screen & konsentrasi gravitasi murni tanpa bahan kimia."],
     ]
     tambah_tabel_profesional(
-        doc, kamus_headers, kamus_rows, daftar_tabel_log,
-        "Glosarium Istilah Teknis Eksplorasi, Penginderaan Jauh, dan Pengolahan Mineral",
-        col_widths=[2.0, 4.15]
+        doc, beda_headers, beda_rows, daftar_tabel_log,
+        "Perbandingan Karakteristik Geologi, Metode Eksplorasi, dan Pengolahan antara Target Primer dan Aluvial",
+        col_widths=[1.4, 2.35, 2.4]
     )
 
     # ==========================================================================
@@ -2038,24 +2048,15 @@ def buat_laporan_word(
         f"utama yang memanjang barat-timur, yaitu Zona Pegunungan Utara, Zona Depresi Tengah (Limboto-Paguyaman), dan Zona "
         f"Pegunungan Selatan. Area penelitian ini menempati {fisiografi_teks}.",
     )
-    tambah_paragraf(
-        doc,
-        "Morfologi perbukitan bergelombang sedang hingga terjal yang tersayat oleh lembah-lembah sungai berpola dendritik "
-        "hingga sub-paralel mencerminkan kontrol litologi batuan gunungapi dan terobosan plutonik yang telah mengalami "
-        "pengangkatan tektonik Neogen-Kuarter. Perbedaan tingkat resistensi antara zona urat kuarsa tersilisifikasi dengan "
-        "batuan samping yang teralterasi lempung membentuk kontras punggungan dan lembah yang sangat jelas pada citra DEM.",
-    )
 
     tambah_subbab(doc, "2.2 Kolom Stratigrafi Regional dan Korelasi Horizon Pembawa Bijih", level=1)
     tambah_paragraf(
         doc,
         f"Mengacu pada {info_lembar['sitasi']}, tatanan stratigrafi regional di sekitar lokasi kajian tersusun atas "
-        f"urutan formasi batuan dari umur Eosen hingga Holosen sebagaimana diilustrasikan pada kolom stratigrafi di bawah ini. "
-        f"Peristiwa magmatisme Miosen Tengah hingga Pliosen yang menghasilkan intrusi {info_lembar['intrusif_utama']} berperan "
-        f"sebagai mesin panas (magmatic heat engine) sekaligus sumber larutan hidrotermal pembawa logam. Ketika larutan "
-        f"hidrotermal tersebut naik melalui rekahan struktur dan menerobos batuan induk (host rock) utama berupa "
-        f"{info_lembar['host_rock_utama']}, terjadi reaksi pertukaran ion (metasomatisme) yang mengendapkan urat kuarsa "
-        f"pembawa emas (Au), perak (Ag), dan mineral sulfida tembaga (Cu).",
+        f"urutan formasi batuan dari umur Eosen hingga Holosen. Peristiwa magmatisme Miosen Tengah hingga Pliosen yang "
+        f"menghasilkan intrusi {info_lembar['intrusif_utama']} berperan sebagai sumber larutan hidrotermal pembawa logam "
+        f"pada batuan induk {info_lembar['host_rock_utama']}, sementara endapan aluvial Kuarter (Qal) di lembah sungai "
+        f"mengakumulasi butiran emas sekunder hasil erosi batuan pembawa bijih di bagian hulu.",
     )
 
     buf_strat = gambar_kolom_stratigrafi(info_lembar)
@@ -2072,41 +2073,12 @@ def buat_laporan_word(
         col_widths=[1.1, 0.55, 1.45, 3.05]
     )
 
-    tambah_subbab(doc, "2.3 Kerangka Tektonik, Sistem Sesar dan Model Metalogenik", level=1)
+    tambah_subbab(doc, "2.3 Zonasi Vertikal Endapan Bijih dan Proses Pengayaan Supergen", level=1)
     tambah_paragraf(
         doc,
-        "Evolusi tektonik Lengan Utara Sulawesi dikendalikan oleh subduksi Lempeng Laut Sulawesi ke arah selatan di bawah "
-        "Busur Sulawesi Utara serta pergerakan sesar mendatar mengiri (sinistral strike-slip fault) berarah barat laut-tenggara "
-        "seperti Sistem Sesar Gorontalo (Hall & Wilson, 2000). Interaksi antara tegasan kompresi regional dan sesar geser utama "
-        "menciptakan zona bukaan tarikan (extensional jog / dilational fault mesh) berarah timur laut-barat daya hingga utara-selatan. "
-        "Zona bukaan inilah yang menjadi jalur permeabilitas tinggi bagi migrasi fluida magmatik-hidrotermal dan menjadi lokasi "
-        "terbentuknya urat-urat kuarsa utama maupun jaringan stockwork.",
-    )
-
-    met_headers = ["Karakteristik Sistem", "Endapan Epitermal (Urat Kuarsa)", "Endapan Porfiri / Intrusi-Related Cu-Au"]
-    met_rows = [
-        ["Kedalaman Pembentukan", "Dangkal (100 - 1.000 m di bawah paleosurface)", "Menengah hingga Dalam (1,5 - 4 km)"],
-        ["Suhu Fluida Hidrotermal", "150°C - 300°C (pendidihan / boiling zone)", "350°C - >550°C (fluida magmatik salin tinggi)"],
-        ["Geometri Tubuh Bijih", "Urat tabular, breksi hidrotermal, stockwork", "Tubuh besar tersebar (disseminated) & veinlet"],
-        ["Asosiasi Mineral Utama", "Kuarsa kalsedonik, adularia, pirit, elektrum", "Kalkopirit, bornit, magnetit, kuarsa-biotit"],
-        ["Zonasi Alterasi Khas", "Silisifikasi (inti) -> Argilik -> Propilitik", "Potasik (inti) -> Filik -> Argilik -> Propilitik"],
-    ]
-    tambah_tabel_profesional(
-        doc, met_headers, met_rows, daftar_tabel_log,
-        "Perbandingan Karakteristik Sistem Mineralisasi Epitermal dan Porfiri pada Busur Magmatik Gorontalo",
-        col_widths=[1.55, 2.3, 2.3]
-    )
-
-    tambah_subbab(doc, "2.4 Zonasi Vertikal Endapan Bijih dan Proses Pengayaan Supergen", level=1)
-    tambah_paragraf(
-        doc,
-        "Curah hujan tropis yang tinggi sepanjang tahun di wilayah Gorontalo menyebabkan proses pelapukan kimiawi dan "
-        "oksidasi air meteorik bekerja sangat intensif pada bagian atas tubuh urat mineralisasi. Berdasarkan kedalaman relatif "
-        "terhadap muka air tanah (water table), tubuh bijih terbagi menjadi tiga zona vertikal utama (Guilbert & Park, 1986; Harraz, 2013): "
-        "(1) Zona Oksidasi / Gossan di atas muka air tanah, tempat mineral pirit dan kalkopirit teroksidasi menjadi limonit, hematit, "
-        "dan goetit serta membebaskan butiran emas (free-milling gold); (2) Zona Pengayaan Supergen tepat di batas muka air tanah "
-        "yang sering mengalami pengayaan kadar logam sekunder; dan (3) Zona Primer / Hipogen di kedalaman tempat mineral sulfida "
-        "(pirit, kalkopirit, bornit, galena, sfalerit) masih segar dan terikat di dalam matriks kuarsa keras.",
+        "Berdasarkan kedalaman relatif terhadap muka air tanah (water table), tubuh bijih primer terbagi menjadi tiga zona "
+        "vertikal utama (Guilbert & Park, 1986; Harraz, 2013): Zona Oksidasi / Gossan di atas muka air tanah, Zona Pengayaan "
+        "Supergen tepat di batas muka air tanah, dan Zona Primer / Hipogen di kedalaman tempat mineral sulfida masih segar.",
     )
 
     buf_zon = gambar_zonasi_mineralisasi_vertikal()
@@ -2125,19 +2097,18 @@ def buat_laporan_word(
         doc,
         f"Pengolahan model elevasi digital di dalam batas poligon {sebutan_blok} memperlihatkan variasi ketinggian permukaan dari "
         f"{elev_min:.1f} mdpl pada dasar lembah aliran sungai hingga {elev_max:.1f} mdpl pada puncak punggungan perbukitan. "
-        f"Klasifikasi morfologi berdasarkan parameter ketinggian dan kemiringan lereng (van Zuidam, 1985) menunjukkan bahwa "
-        f"zona prospek mineralisasi umumnya menempati satuan perbukitan rendah hingga perbukitan sedang yang berasosiasi "
-        f"dengan punggungan tahan erosi akibat proses silisifikasi batuan.",
+        f"Peta morfologi dan kemiringan lereng di bawah ini memplot seluruh {jml_singkapan} titik target primer di zona punggungan "
+        f"dan seluruh {jml_float} titik aluvial di dasar lembah sungai.",
     )
 
     buf_morf, buf_slope, buf_3d = gambar_peta_morfologi_dan_3d(data_raster, df_float, df_singkapan, aoi_rings)
-    tambah_gambar_dengan_caption(doc, buf_morf, daftar_gambar_log, "Peta Klasifikasi Morfologi dan Ketinggian Relief Sesuai Batas Poligon AOI (van Zuidam, 1985)", width_in=5.9)
-    tambah_gambar_dengan_caption(doc, buf_slope, daftar_gambar_log, "Peta Kemiringan Lereng (Slope) Sesuai Batas Poligon AOI untuk Kelayakan Tambang Terbuka", width_in=5.9)
+    tambah_gambar_dengan_caption(doc, buf_morf, daftar_gambar_log, "Peta Klasifikasi Morfologi dan Sebaran Seluruh Titik Primer & Aluvial Sesuai Batas AOI", width_in=5.9)
+    tambah_gambar_dengan_caption(doc, buf_slope, daftar_gambar_log, "Peta Kemiringan Lereng (Slope) Sesuai Batas Poligon AOI", width_in=5.9)
     tambah_gambar_dengan_caption(doc, buf_3d, daftar_gambar_log, "Model Permukaan Medan Tiga Dimensi (3D Terrain Model) Blok Penelitian", width_in=5.9)
 
     valid_dem = dem[~np.isnan(dem)]
     kelas_elev = [
-        ["Dataran Rendah (< 50 mdpl)", f"{np.mean(valid_dem < 50) * 100:.1f}%", f"{np.mean(valid_dem < 50) * luas_ha:,.2f}", "Endapan aluvial sungai, lokasi pabrik pengolahan & basecamp"],
+        ["Dataran Rendah (< 50 mdpl)", f"{np.mean(valid_dem < 50) * 100:.1f}%", f"{np.mean(valid_dem < 50) * luas_ha:,.2f}", "Endapan aluvial sungai, titik pendulangan plaser & lokasi pabrik"],
         ["Perbukitan Rendah (50 - 200 mdpl)", f"{np.mean((valid_dem >= 50) & (valid_dem < 200)) * 100:.1f}%", f"{np.mean((valid_dem >= 50) & (valid_dem < 200)) * luas_ha:,.2f}", "Zona saprolit tebal & pelapukan oksida (ideal untuk open pit dangkal)"],
         ["Perbukitan Sedang (200 - 500 mdpl)", f"{np.mean((valid_dem >= 200) & (valid_dem < 500)) * 100:.1f}%", f"{np.mean((valid_dem >= 200) & (valid_dem < 500)) * luas_ha:,.2f}", "Zona kontak intrusi-vulkanik, singkapan urat kuarsa & alterasi argilik"],
         ["Perbukitan Tinggi (500 - 1000 mdpl)", f"{np.mean((valid_dem >= 500) & (valid_dem < 1000)) * 100:.1f}%", f"{np.mean((valid_dem >= 500) & (valid_dem < 1000)) * luas_ha:,.2f}", "Punggungan intrusi resisten, zona silisifikasi & feeder fault utama"],
@@ -2148,31 +2119,24 @@ def buat_laporan_word(
         kelas_elev, daftar_tabel_log, "Distribusi Kelas Ketinggian dan Morfologi Blok Penelitian", col_widths=[1.75, 0.85, 0.95, 2.6]
     )
 
-    tambah_subbab(doc, "3.2 Pemodelan Hidrologi Pelacakan Hulu dan Analisis Struktur Sesar SAR", level=1)
+    tambah_subbab(doc, "3.2 Pemodelan Hidrologi Jebakan Aluvial dan Analisis Struktur Sesar SAR", level=1)
     tambah_paragraf(
         doc,
-        "Rekonstruksi jaringan aliran sungai menggunakan algoritma Priority-Flood di dalam poligon kajian memetakan alur-alur "
-        "lembah utama dan anak sungai orde rendah tempat akumulasi fragmen batuan lepas (float) diendapkan. Dengan menggabungkan "
-        "arah aliran sungai ke hulu (upstream flow direction) dan tingkat kebulatan fragmen batuan (angular hingga sub-rounded), "
-        "radius pencarian singkapan induk di lereng atas dapat dipersempit secara presisi hingga kisaran 90–350 meter. "
-        "Sementara itu, ekstraksi kelurusan radar Sentinel-1 SAR menunjukkan dua arah dominan kelurusan tektonik, yaitu "
-        "timur laut-barat daya (NE-SW) sebagai rekahan dilasional pembawa urat dan barat laut-tenggara (NW-SE) yang sejajar "
-        "dengan sistem sesar regional.",
+        "Rekonstruksi jaringan aliran sungai menggunakan algoritma Priority-Flood memetakan alur lembah utama dan pertemuan "
+        "anak sungai yang menjadi lokasi akumulasi endapan sekunder aluvial dan fragmen batuan lepas (float). Sementara itu, "
+        "ekstraksi kelurusan radar Sentinel-1 SAR memetakan struktur sesar pembawa fluida cebakan primer di perbukitan.",
     )
     buf_hidro, buf_struk = gambar_peta_hidrologi_dan_struktur(data_raster, df_float, df_singkapan, aoi_rings)
-    tambah_gambar_dengan_caption(doc, buf_hidro, daftar_gambar_log, "Peta Jaringan Aliran Sungai (Priority-Flood) dan Pelacakan Sumber Hulu Sampel Float Sesuai Batas AOI", width_in=5.9)
+    tambah_gambar_dengan_caption(doc, buf_hidro, daftar_gambar_log, "Peta Jaringan Aliran Sungai (Priority-Flood) & Titik Jebakan Aluvial / Float Sesuai Batas AOI", width_in=5.9)
     tambah_gambar_dengan_caption(doc, buf_struk, daftar_gambar_log, "Peta Kerapatan Kelurusan Sesar SAR dan Diagram Mawar Arah Jurus Struktur Utama", width_in=6.1)
 
     tambah_subbab(doc, "3.3 Pemetaan Multi-Sensor Satelit: Alterasi, Saprolit dan Prospektivitas (MPI)", level=1)
     tambah_paragraf(
         doc,
-        "Integrasi empat lapisan utama penginderaan jauh (kelurusan radar Sentinel-1 SAR, indeks oksida besi/gossan, "
-        "indeks lempung argilik SWIR, dan indeks silisifikasi termal) memperlihatkan adanya pola koinsidensi spasial "
-        "(tumpang tindih anomali) yang konsisten di dalam batas poligon kajian. Zona dengan kerapatan sesar tinggi berimpit "
-        "dengan inti silisifikasi dan dikelilingi oleh selubung alterasi argilik serta oksida besi di permukaan, yang "
-        "merupakan ciri klasik sistem mineralisasi hidrotermal.",
+        "Integrasi empat lapisan utama penginderaan jauh memperlihatkan pola tumpang tindih anomali struktur dan alterasi "
+        "hidrotermal yang mengontrol seluruh titik prospek primer dan suplai sedimen emas ke titik-titik aluvial di hilirnya.",
     )
-    buf_multi = gambar_peta_multipanel_satelit(data_raster, df_singkapan, aoi_rings)
+    buf_multi = gambar_peta_multipanel_satelit(data_raster, df_singkapan, df_float, aoi_rings)
     tambah_gambar_dengan_caption(
         doc, buf_multi, daftar_gambar_log,
         "Peta Multi-Panel Analisis Satelit Sesuai Batas AOI: (A) Kelurusan Sesar SAR, (B) Alterasi Oksida Besi, (C) Alterasi Argilik, dan (D) Alterasi Silisifikasi",
@@ -2182,81 +2146,86 @@ def buat_laporan_word(
     buf_sap, buf_geol, buf_mpi = gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_lembar, aoi_rings)
     tambah_gambar_dengan_caption(doc, buf_sap, daftar_gambar_log, "Peta Ketebalan Lapisan Tanah Lapuk (Saprolit) & Zona Oksida Sesuai Batas Poligon AOI", width_in=5.9)
     tambah_gambar_dengan_caption(doc, buf_geol, daftar_gambar_log, "Peta Sebaran Satuan Batuan Lokal Hasil Klasifikasi Multi-Spektral Sesuai Batas AOI", width_in=5.9)
-    tambah_gambar_dengan_caption(doc, buf_mpi, daftar_gambar_log, "Peta Prospektivitas Mineral Terpadu (MPI) dan Delimitasi Zona Target Prioritas", width_in=5.9)
+    tambah_gambar_dengan_caption(doc, buf_mpi, daftar_gambar_log, "Peta Prospektivitas Mineral Terpadu (MPI): Seluruh Titik Target Primer & Aluvial", width_in=5.9)
 
     tambah_subbab(doc, "3.4 Penampang Bawah Permukaan (3 Lintasan) dan Statistik Anomali MPI", level=1)
-    tambah_paragraf(
-        doc,
-        "Untuk memvisualisasikan geometri ketebalan zona pelapukan oksida (saprolit) terhadap kedalaman batuan dasar segar "
-        "(fresh bedrock), dibuat tiga sayatan penampang geologi melintang arah barat-timur yang memotong sektor utara (A-A'), "
-        "sektor tengah/inti (B-B'), dan sektor selatan (C-C') dari blok penelitian.",
-    )
-    penampang_list, buf_stat = gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan)
+    penampang_list, buf_stat = gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan, df_float)
     for jdl_cs, buf_cs in penampang_list:
         tambah_gambar_dengan_caption(doc, buf_cs, daftar_gambar_log, jdl_cs, width_in=6.0)
     tambah_gambar_dengan_caption(doc, buf_stat, daftar_gambar_log, "Histogram Distribusi Nilai MPI dan Proporsi Luas Zonasi Prospektivitas Mineral", width_in=6.0)
 
-    tambah_subbab(doc, "3.5 Evaluasi Detail Per Klaster dan Kartu Stasiun Target Lapangan", level=1)
+    # ==========================================================================
+    # 3.5 EVALUASI LENGKAP SELURUH TITIK PRIMER & SELURUH TITIK ALUVIAL
+    # ==========================================================================
+    tambah_subbab(doc, "3.5 Evaluasi Lengkap Seluruh Titik Target Primer & Titik Jebakan Aluvial", level=1)
+    tambah_paragraf(
+        doc,
+        f"Peta di bawah ini menampilkan sebaran utuh seluruh {jml_singkapan} titik target primer (segitiga merah) di zona "
+        f"punggungan/simpul sesar dan seluruh {jml_float} titik jebakan aluvial/sungai (lingkaran biru) di alur lembah. "
+        f"Selanjutnya, masing-masing titik primer maupun aluvial dievaluasi secara individual sesuai karakter geologi "
+        f"dan metode pengolahannya.",
+    )
     peta_klaster_list = gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan, aoi_rings)
     for jdl_pk, buf_pk in peta_klaster_list:
-        tambah_gambar_dengan_caption(doc, buf_pk, daftar_gambar_log, jdl_pk, width_in=5.8)
+        tambah_gambar_dengan_caption(doc, buf_pk, daftar_gambar_log, jdl_pk, width_in=6.0)
 
+    # --- BAGIAN 3.5.A: SELURUH TITIK PRIMER (SINGKAPAN / SIMPUL STRUKTUR) ---
+    tambah_subbab(doc, f"3.5.A Kartu Evaluasi & Log 1D Seluruh Titik Target Primer ({jml_singkapan} Titik)", level=2)
     if df_singkapan is not None and len(df_singkapan) > 0:
         for idx_s, r in df_singkapan.iterrows():
-            raw_kode = r.get("kode", r.get("sumber_float", ""))
-            kode_st = f"ST-{idx_s+1}" if _cek_nilai_kosong(raw_kode) else str(raw_kode).strip()
-            klaster_st = str(r.get("klaster", "Klaster Prospek Utama"))
-            lit_st = str(r.get("litologi", r.get("litologi_target", "Andesit / Diorit Teralterasi")))
-            alt_st = str(r.get("alterasi", r.get("kronologi_lahan", "Silika - Argilik")))
-            mpi_st = float(r.get("mpi", r.get("skor_mpi", 0.60)))
-            str_st = float(r.get("kontrol_struktur", 0.75))
-            elev_st = float(r.get("elev_target", r.get("elevasi", 120.0)))
+            raw_kode = r.get("kode", r.get("kode_target", r.get("sumber_float", "")))
+            kode_st = f"PR-{idx_s+1}" if _cek_nilai_kosong(raw_kode) else str(raw_kode).strip()
+            klaster_st = str(r.get("klaster", r.get("klaster_zona", "Zona Target Primer")))
+            lit_st = str(r.get("litologi", r.get("litologi_target", r.get("tipe_endapan", "Andesit / Diorit Teralterasi"))))
+            alt_st = str(r.get("alterasi", r.get("kronologi_lahan", r.get("potensi_mineral", "Silika - Argilik"))))
+            mpi_st = float(r.get("mpi", r.get("skor_mpi", 0.65)))
+            str_st = float(r.get("kontrol_struktur", 0.78))
+            elev_st = float(r.get("elev_target", r.get("elevasi_mdpl", r.get("elevasi", 150.0))))
             jarak_hulu = r.get("jarak_hulu_m", "-")
             naik_elev = r.get("naik_elevasi_m", "-")
-            kebulatan_f = str(r.get("kebulatan_float", "Sub-Angular (Sumber Dekat)"))
+            kebulatan_f = str(r.get("kebulatan_float", "In-Situ / Simpul Struktur Primer"))
 
             teks_hulu_narasi, teks_hulu_tabel = _format_info_hulu(jarak_hulu, naik_elev)
 
-            if "mafik" in lit_st.lower() or "intrusif" in lit_st.lower() or "diorit" in lit_st.lower():
+            if "mafik" in lit_st.lower() or "intrusif" in lit_st.lower() or "diorit" in lit_st.lower() or "porfiri" in lit_st.lower():
                 min_st = "Kalkopirit (CuFeS2), Bornit, Pirit Disseminated, Magnetit, Kuarsa Veinlet & Emas-Tembaga"
                 metode_olah = (
-                    "Jalur Kombinasi Intrusi/Porfiri-Transisi: (1) Zona Oksida Atas (0-14 m): Rotary Scrubber + Gravitasi + CIL; "
-                    "(2) Zona Segar Bawah (>14 m): Peremukan Halus + Froth Flotation Konsentrat Cu-Au."
+                    "Pengolahan Bijih Primer Intrusi/Porfiri: (1) Zona Oksida Atas (0-14 m): Rotary Scrubber + Gravitasi + CIL; "
+                    "(2) Zona Segar Bawah (>14 m): Crushing + Ball Mill + Froth Flotation Konsentrat Cu-Au."
                 )
             else:
                 min_st = "Kuarsa Kalsedonik-Krustiform, Adularia/Serisit, Limonit-Goetit (Gossan), Pirit & Emas Bebas (Elektrum)"
                 metode_olah = (
-                    "Jalur A/B Epitermal Silika-Oksida: (1) Saprolit Lempung: Rotary Trommel Scrubber + Centrifugal Concentrator; "
+                    "Pengolahan Bijih Primer Epitermal: (1) Saprolit Oksida: Rotary Trommel Scrubber + Centrifugal Concentrator; "
                     "(2) Urat Kuarsa Keras: Jaw/Cone Crusher + Ball Mill + Sianidasi CIL Bebas Merkuri."
                 )
 
-            tambah_subbab(doc, f"3.5.{idx_s+1} Kartu Evaluasi Stasiun Target {kode_st} ({klaster_st})", level=2)
+            tambah_subbab(doc, f"3.5.A.{idx_s+1} Stasiun Target Primer {kode_st} ({klaster_st})", level=2)
             tambah_paragraf(
                 doc,
-                f"Stasiun target {kode_st} terletak pada koordinat {r.get('lat', 0):.5f}° LU dan {r.get('lon', 0):.5f}° BT "
-                f"pada ketinggian {elev_st:.1f} mdpl di dalam zona {klaster_st}. Berdasarkan penelusuran hidrologi hulu dari "
-                f"temuan float sungai dengan tingkat kebulatan '{kebulatan_f}', posisi sumber singkapan diperkirakan "
-                f"{teks_hulu_narasi} dengan skor prospektivitas MPI {mpi_st:.3f} dan indeks kontrol struktur sesar {str_st:.3f}.",
+                f"Stasiun target primer {kode_st} berada pada koordinat {r.get('lat', 0):.5f}° LU dan {r.get('lon', 0):.5f}° BT "
+                f"pada elevasi {elev_st:.1f} mdpl ({klaster_st}). Titik ini merupakan target cebakan batuan induk (in-situ) "
+                f"yang {teks_hulu_narasi} dengan skor prospektivitas MPI {mpi_st:.3f}.",
             )
             card_rows = [
-                ["Identitas & Klaster Target", f"Kode Sumber: {kode_st}  |  Zona Klaster: {klaster_st}"],
-                ["Koordinat & Elevasi Target", f"{r.get('lat', 0):.5f}° LU, {r.get('lon', 0):.5f}° BT  |  Elevasi: {elev_st:.1f} mdpl"],
-                ["Indeks MPI & Kontrol Struktur", f"Skor MPI: {mpi_st:.3f}  |  Indeks Kontrol Struktur SAR: {str_st:.3f}"],
-                ["Jarak Hulu & Kebulatan Float", f"Jarak ke Hulu: {teks_hulu_tabel}  |  Kebulatan: {kebulatan_f}"],
-                ["Litologi & Kronologi Lahan", f"{lit_st}  |  Zona Lahan: {alt_st}"],
-                ["Himpunan Mineral Asosiasi", min_st],
-                ["Rekomendasi Metode Pengolahan", metode_olah],
+                ["Klasifikasi & Identitas", f"TARGET PRIMER (In-Situ)  |  Kode: {kode_st}  |  Zona: {klaster_st}"],
+                ["Koordinat & Elevasi", f"{r.get('lat', 0):.5f}° LU, {r.get('lon', 0):.5f}° BT  |  Elevasi: {elev_st:.1f} mdpl"],
+                ["Indeks MPI & Struktur", f"Skor MPI: {mpi_st:.3f}  |  Indeks Kontrol Struktur SAR: {str_st:.3f}"],
+                ["Posisi Pelacakan Hulu", f"{teks_hulu_tabel}  |  Status: {kebulatan_f}"],
+                ["Litologi & Karakter Zona", f"{lit_st}  |  Alterasi/Target: {alt_st}"],
+                ["Himpunan Mineral Primer", min_st],
+                ["Metode Pengolahan Bijih", metode_olah],
             ]
             tambah_tabel_profesional(
-                doc, ["Parameter Teknis Stasiun", f"Deskripsi Geologi & Rekomendasi Metalurgi ({kode_st})"],
-                card_rows, daftar_tabel_log, f"Kartu Evaluasi Geologi & Rekomendasi Pengolahan Bijih Stasiun {kode_st}", col_widths=[2.05, 4.1]
+                doc, ["Parameter Teknis Stasiun Primer", f"Deskripsi Geologi & Rekomendasi Metalurgi ({kode_st})"],
+                card_rows, daftar_tabel_log, f"Kartu Evaluasi Geologi & Pengolahan Bijih Primer — Stasiun {kode_st}", col_widths=[2.05, 4.1]
             )
 
             lbl_1d = _ringkas_kode_label(kode_st) or kode_st
-            buf_log1d = gambar_log_vertikal_stasiun(lbl_1d, lit_st, tebal_saprolit_rata, elev_st)
+            buf_log1d = gambar_log_vertikal_stasiun(lbl_1d, lit_st, tebal_saprolit_rata, elev_st, jenis_titik="PRIMER")
             tambah_gambar_dengan_caption(
                 doc, buf_log1d, daftar_gambar_log,
-                f"Model Log Penampang Litologi Vertikal 1D (0 - 50 m) pada Stasiun Target {lbl_1d}",
+                f"Model Log Penampang Litologi Primer 1D (0 - 50 m) — Stasiun {lbl_1d}",
                 width_in=5.8
             )
 
@@ -2277,34 +2246,80 @@ def buat_laporan_word(
                     f"Dokumentasi Lapangan Singkapan Tebing dan Detail Urat Stasiun {kode_st}", width_in=5.8
                 )
 
+    # --- BAGIAN 3.5.B: SELURUH TITIK ALUVIAL (JEBAKAN SUNGAI / FLOAT) ---
+    tambah_subbab(doc, f"3.5.B Kartu Evaluasi & Log 1D Seluruh Titik Jebakan Aluvial / Sungai ({jml_float} Titik)", level=2)
+    tambah_paragraf(
+        doc,
+        "Berbeda dengan titik primer di perbukitan, titik-titik aluvial berada di dasar lembah dan kelokan sungai "
+        "dengan gradien landai sehingga berperan sebagai jebakan akumulasi butiran emas bebas (placer/free gold) dan "
+        "fragmen batuan hasil erosi (float). Pengolahan material aluvial tidak memerlukan peremukan batuan keras (crushing), "
+        "melainkan pencucian trommel dan pemisahan gravitasi murni tanpa bahan kimia.",
+    )
     if df_float is not None and len(df_float) > 0:
-        tambah_subbab(doc, "3.5.B Evaluasi Sampel Float Sungai dan Pelacakan Sumber Hulu", level=2)
-        tambah_paragraf(
-            doc,
-            "Tabel berikut merangkum seluruh sampel fragmen batuan lepas (float) yang ditemukan di alur sungai beserta "
-            "tingkat kebulatannya sebagai indikator jarak transportasi mekanis dari singkapan urat di lereng atas.",
-        )
-        fl_headers = ["Kode Float", "Koordinat (LU, BT)", "Litologi Fragmen", "Kebulatan", "Mineral Teramati"]
+        fl_headers = ["Kode Aluvial", "Koordinat (LU, BT)", "Elevasi", "Litologi / Zona Sungai", "Kebulatan / Jebakan", "Metode Pengolahan Aluvial"]
         fl_rows = []
         kode_sudah_dipakai = set()
         for idx_f, rf in df_float.iterrows():
-            raw_kf = rf.get("kode", "")
-            kf = f"FL-{idx_f+1}" if _cek_nilai_kosong(raw_kf) else str(raw_kf).strip()
+            raw_kf = rf.get("kode", rf.get("kode_target", rf.get("id", "")))
+            kf = f"AL-{idx_f+1}" if _cek_nilai_kosong(raw_kf) else str(raw_kf).strip()
             if kf in kode_sudah_dipakai:
-                kf = f"FL-{idx_f+1}"
+                kf = f"AL-{idx_f+1}"
             kode_sudah_dipakai.add(kf)
+            elev_f = float(rf.get("elevasi_mdpl", rf.get("elev_dem", elev_min + 15.0)))
             fl_rows.append([
                 kf,
                 f"{rf.get('lat', 0):.5f}, {rf.get('lon', 0):.5f}",
-                str(rf.get("litologi", "Kuarsa / Andesit Teralterasi")),
-                str(rf.get("kebulatan", "Sub-Angular (Sumber Dekat)")),
-                str(rf.get("mineral", "Kuarsa, Pirit, Oksida")),
+                f"{elev_f:.1f} mdpl",
+                str(rf.get("litologi", rf.get("klaster_zona", "Endapan Aluvial Sungai (Qal)"))),
+                str(rf.get("kebulatan", rf.get("potensi_mineral", "Jebakan Plaser & Float"))),
+                "Trommel Screen + Sluice Box / Centrifugal Concentrator",
             ])
         tambah_tabel_profesional(
             doc, fl_headers, fl_rows, daftar_tabel_log,
-            "Rekapitulasi Sampel Float Sungai dan Indikator Jarak Transportasi dari Sumber Urat",
-            col_widths=[0.9, 1.3, 1.35, 1.25, 1.35]
+            f"Rekapitulasi Seluruh Titik Jebakan Aluvial / Sungai ({jml_float} Titik) dan Metode Pengolahan Gravitasi",
+            col_widths=[0.85, 1.25, 0.75, 1.15, 1.05, 1.1]
         )
+
+        kode_card_dipakai = set()
+        for idx_f, rf in df_float.iterrows():
+            raw_kf = rf.get("kode", rf.get("kode_target", rf.get("id", "")))
+            kf = f"AL-{idx_f+1}" if _cek_nilai_kosong(raw_kf) else str(raw_kf).strip()
+            if kf in kode_card_dipakai:
+                kf = f"AL-{idx_f+1}"
+            kode_card_dipakai.add(kf)
+            elev_f = float(rf.get("elevasi_mdpl", rf.get("elev_dem", elev_min + 15.0)))
+            zona_f = str(rf.get("klaster_zona", rf.get("klaster", "Alur Lembah Sungai Utama")))
+            lit_f = str(rf.get("litologi", "Endapan Kerikil-Pasir Aluvial (Qal)"))
+            pot_f = str(rf.get("potensi_mineral", rf.get("mineral", "Emas Plaser Bebas (Free Gold), Magnetit & Fragmen Float")))
+            keb_f = str(rf.get("kebulatan", "Jebakan Kelokan Sungai (SPI Tinggi)"))
+
+            tambah_subbab(doc, f"3.5.B.{idx_f+1} Titik Jebakan Aluvial / Sungai {kf} ({zona_f})", level=2)
+            tambah_paragraf(
+                doc,
+                f"Titik aluvial {kf} terletak pada koordinat {rf.get('lat', 0):.5f}° LU dan {rf.get('lon', 0):.5f}° BT "
+                f"pada elevasi {elev_f:.1f} mdpl ({zona_f}). Secara hidrologi dan geomorfologi sungai, titik ini merupakan "
+                f"zona perlambatan arus (point bar / kelokan lembah) yang efektif mengendapkan mineral berat seperti emas "
+                f"aluvial bebas (placer) dan fragmen float dari perbukitan di bagian hulunya.",
+            )
+            al_card_rows = [
+                ["Klasifikasi & Identitas", f"TARGET ALUVIAL / SEKUNDER  |  Kode: {kf}  |  Zona: {zona_f}"],
+                ["Koordinat & Elevasi", f"{rf.get('lat', 0):.5f}° LU, {rf.get('lon', 0):.5f}° BT  |  Elevasi: {elev_f:.1f} mdpl"],
+                ["Karakter Endapan Sungai", f"{lit_f}  |  Indikator: {keb_f}"],
+                ["Mineral Berat Asosiasi", pot_f],
+                ["Metode Uji Lapangan", "Pendulangan sistematis (panning), sumur uji aluvial (test pit) hingga batas false bedrock."],
+                ["Metode Pengolahan Bijih", "Pengolahan Aluvial Murni (Tanpa Bahan Kimia & Tanpa Crushing): Rotary Trommel Screen -> Jig / Sluice Box -> Shaking Table -> Peleburan Langsung."],
+            ]
+            tambah_tabel_profesional(
+                doc, ["Parameter Teknis Titik Aluvial", f"Deskripsi Endapan Sungai & Rekomendasi Pengolahan ({kf})"],
+                al_card_rows, daftar_tabel_log, f"Kartu Evaluasi Endapan Aluvial & Pengolahan Gravitasi — Titik {kf}", col_widths=[2.05, 4.1]
+            )
+
+            buf_log_al = gambar_log_vertikal_stasiun(kf, lit_f, tebal_saprolit_rata, elev_f, jenis_titik="ALUVIAL")
+            tambah_gambar_dengan_caption(
+                doc, buf_log_al, daftar_gambar_log,
+                f"Model Log Penampang Endapan Aluvial & Paystreak 1D (0 - 50 m) — Titik {kf}",
+                width_in=5.8
+            )
 
     if df_tanah is not None and len(df_tanah) > 0:
         tambah_subbab(doc, "3.5.C Evaluasi Profil Tanah Lapangan (Saprolit dan Laterit)", level=2)
@@ -2317,7 +2332,7 @@ def buat_laporan_word(
         tn_headers = ["Kode Profil", "Koordinat (LU, BT)", "Warna / Horizon Tanah", "Tekstur Dominan", "Jalur Pengolahan Direkomendasikan"]
         tn_rows = []
         for idx_t, rt in df_tanah.iterrows():
-            raw_kt = rt.get("kode", "")
+            raw_kt = rt.get("kode", rt.get("id", ""))
             kt = f"SP-{idx_t+1}" if _cek_nilai_kosong(raw_kt) else str(raw_kt).strip()
             kt = kt.replace(" ()", "").replace("()", "").strip()
             tekstur = str(rt.get("tekstur", "Lempung Pasiran (Clayey Sand)"))
@@ -2325,7 +2340,7 @@ def buat_laporan_word(
             tn_rows.append([
                 kt,
                 f"{rt.get('lat', 0):.5f}, {rt.get('lon', 0):.5f}",
-                str(rt.get("warna", "Merah Kecoklatan (Horizon B/Saprolit)")),
+                str(rt.get("warna", rt.get("warna_tanah", "Merah Kecoklatan (Horizon B/Saprolit)"))),
                 tekstur,
                 jalur_t,
             ])
@@ -2342,36 +2357,23 @@ def buat_laporan_word(
 
     # 3.6 INVENTARISASI MINERAL
     tambah_subbab(doc, "3.6 Inventarisasi Jenis Mineral Bijih, Sulfida, Oksida dan Alterasi", level=1)
-    tambah_paragraf(
-        doc,
-        "Berdasarkan sintesis asosiasi litologi, respons spektral satelit, serta pengamatan megaskopis lapangan, "
-        "paragenesis mineral pada sistem hidrotermal di blok penelitian mencakup kelompok logam mulia, logam dasar "
-        "sulfida, mineral oksida supergen, serta mineral ubahan hidrotermal yang dirangkum dalam matriks berikut:",
-    )
     min_headers = ["Kelompok Mineral", "Nama Mineral & Rumus Kimia", "Zona Alterasi / Horizon", "Ciri Fisik & Nilai Ekonomis / Indikator"]
     min_rows = [
-        ["Logam Mulia Utama", "Emas Natif / Elektrum (Au, Ag)", "Urat Kuarsa Silika & Zona Oksida Gossan", "Inklusi mikroskopis dalam kuarsa kalsedonik & pirit teroksidasi. Komoditas ekonomis utama."],
-        ["Logam Dasar Ekonomis", "Kalkopirit (CuFeS2) & Bornit (Cu5FeS4)", "Zona Sulfida Primer (Hipogen) & Transisi", "Kilap logam kuning kuningan hingga ungu pelangi. Pembawa utama logam tembaga (Cu) & emas ikutan."],
-        ["Mineral Sulfida Pembawa", "Pirit (FeS2), Galena (PbS), Sfalerit (ZnS)", "Zona Silisifikasi & Propilitik Dalam", "Kristal kubik kuning pucat (pirit) tersebar (disseminated) & mengisi veinlet kuarsa."],
-        ["Mineral Oksida Supergen", "Limonit (FeO(OH)-nH2O), Hematit (Fe2O3), Goetit", "Zona Oksidasi Permukaan / Gossan", "Warna merah bata, jingga, hingga coklat karatan; penciri pelindian sulfida pembawa emas bebas."],
-        ["Mineral Gangue Utama", "Kuarsa Kalsedonik & Kristalin (SiO2), Kalsit", "Zona Silisifikasi / Inti Urat", "Tekstur masif, berlapis (colloform-crustiform), dan vuggy silica yang menjebak fluida pembawa Au."],
-        ["Mineral Alterasi Dinding", "Klorit, Epidot, Serisit/Illit, Kaolinit", "Selubung Argilik & Propilitik", "Klorit-epidot (hijau) menandai zona propilitik luas; kaolinit-illit menandai selubung argilik dekat urat."],
+        ["Logam Mulia Primer", "Emas Natif / Elektrum (Au, Ag)", "Urat Kuarsa Silika & Zona Oksida Gossan", "Inklusi mikroskopis dalam kuarsa kalsedonik & pirit teroksidasi."],
+        ["Logam Mulia Aluvial", "Emas Plaser Bebas (Free Placer Gold)", "Endapan Kerikil-Pasir Sungai (Paystreak)", "Butiran pipih/membulat bebas di dasar aluvial; diolah gravitasi murni."],
+        ["Logam Dasar Ekonomis", "Kalkopirit (CuFeS2) & Bornit (Cu5FeS4)", "Zona Sulfida Primer (Hipogen) & Transisi", "Kilap logam kuning kuningan hingga ungu pelangi. Pembawa tembaga (Cu)."],
+        ["Mineral Sulfida Pembawa", "Pirit (FeS2), Galena (PbS), Sfalerit (ZnS)", "Zona Silisifikasi & Propilitik Dalam", "Kristal kubik kuning pucat (pirit) tersebar & mengisi veinlet kuarsa."],
+        ["Mineral Oksida Supergen", "Limonit (FeO(OH)-nH2O), Hematit (Fe2O3)", "Zona Oksidasi Permukaan / Gossan", "Warna merah bata hingga coklat karatan; penciri pelindian sulfida."],
+        ["Mineral Gangue & Alterasi", "Kuarsa (SiO2), Klorit, Epidot, Serisit, Kaolinit", "Inti Silika hingga Selubung Propilitik", "Kuarsa masif/berlapis di inti urat; lempung & klorit-epidot di dinding."],
     ]
     tambah_tabel_profesional(
         doc, min_headers, min_rows, daftar_tabel_log,
-        "Inventarisasi Lengkap Jenis Mineral Bijih, Sulfida, Oksida, dan Mineral Alterasi di Blok Kajian",
+        "Inventarisasi Lengkap Jenis Mineral Bijih Primer, Aluvial, Sulfida, Oksida, dan Alterasi",
         col_widths=[1.25, 1.45, 1.4, 2.05]
     )
 
     # 3.7 ESTIMASI CADANGAN AWAL & SENSITIVITAS EKONOMI
     tambah_subbab(doc, "3.7 Pemodelan Estimasi Potensi Sumber Daya dan Sensitivitas Ekonomi Awal", level=1)
-    tambah_paragraf(
-        doc,
-        "Perhitungan estimasi sumber daya konseptual (Target Eksplorasi Awal) dilakukan menggunakan metode poligon "
-        "prospektivitas tinggi yang dikalikan dengan faktor kerapatan urat/badan bijih efektif (3,5% dari footprint anomali tinggi), "
-        "ketebalan rata-rata zona oksida berdasarkan model saprolit, serta berat jenis (bulk density) standar batuan teralterasi "
-        "(2,25 t/m³ untuk zona oksida lapuk dan 2,68 t/m³ untuk zona sulfida primer segar).",
-    )
     luas_target_m2 = luas_prospek_tinggi_ha * 10000.0
     luas_badan_bijih_m2 = luas_target_m2 * 0.035
     tebal_vertikal_oksida_m = min(25.0, max(10.0, tebal_saprolit_rata))
@@ -2428,84 +2430,45 @@ def buat_laporan_word(
     )
 
     # 3.8 DESAIN PENGOLAHAN EMAS & NERACA METALURGI
-    tambah_subbab(doc, "3.8 Desain Cara Pengolahan Emas Berbasis Struktur Tanah dan Zona Batuan", level=1)
-    tambah_paragraf(
-        doc,
-        f"Pemilihan teknologi pengolahan emas harus disesuaikan secara ketat dengan struktur tanah pelapukan (saprolit rata-rata "
-        f"{tebal_saprolit_rata:.1f} m) dan sifat mineralogi bijih agar perolehan emas (gold recovery) maksimal dan ramah lingkungan "
-        f"(100% bebas merkuri / zero mercury). Pada lapisan saprolit dangkal yang kaya lempung dan oksida besi, butiran emas bebas "
-        f"(free-milling gold) cenderung terbungkus oleh gumpalan lempung plastis (clay ball). Jika langsung dimasukkan ke dalam "
-        f"tong sianidasi atau meja goyang tanpa pencucian mekanis, emas akan terbawa terbuang bersama ampas lempung (slime loss).",
-    )
-    tambah_paragraf(
-        doc,
-        "Oleh karena itu, rangkaian pengolahan dibagi menjadi dua jalur terpisah (dual-circuit processing plant): "
-        "(1) Jalur A untuk bijih lunak saprolit/oksida menggunakan Rotary Trommel Scrubber bertekanan air tinggi untuk "
-        "meluruhkan lempung, diikuti konsentrasi gravitasi sentrifugal (Knelson/Falcon concentrator) untuk menangkap emas kasar "
-        "dan pelindian Carbon-in-Leach (CIL) tertutup untuk emas halus; serta (2) Jalur B untuk bijih keras sulfida primer "
-        "menggunakan peremukan bertingkat (Jaw & Cone Crusher), penggerusan halus (Ball Mill hingga P80 < 75 mikron), dan "
-        "flotasi buih (froth flotation) untuk menghasilkan konsentrat tembaga-emas (Cu-Au) bernilai tinggi.",
-    )
-
+    tambah_subbab(doc, "3.8 Desain Cara Pengolahan Emas Berbasis Struktur Tanah, Aluvial dan Batuan Primer", level=1)
     buf_flow = gambar_flowsheet_pengolahan_emas(tebal_saprolit_rata)
     tambah_gambar_dengan_caption(
         doc, buf_flow, daftar_gambar_log,
-        "Diagram Alir (Flowsheet) Pengolahan Emas & Tembaga Berbasis Struktur Tanah dan Kedalaman Batuan", width_in=6.1
+        "Diagram Alir (Flowsheet) Pengolahan Emas & Tembaga Berbasis Struktur Tanah, Aluvial, dan Batuan Primer", width_in=6.1
     )
 
-    olah_headers = ["Zona Kedalaman & Struktur Tanah", "Karakteristik Mineralogi & Kekerasan", "Tahapan Pengolahan Wajib (Bebas Merkuri)", "Target Recovery"]
+    olah_headers = ["Tipe Bijih & Zona Kedalaman", "Karakteristik Mineralogi & Kekerasan", "Tahapan Pengolahan Wajib (Bebas Merkuri)", "Target Recovery"]
     olah_rows = [
         [
-            f"Zona 1: Saprolit / Oksida Dangkal\n(0 - {tebal_saprolit_rata:.1f} m | Lempung >35%)",
+            "Endapan Aluvial / Plaser Sungai\n(Titik Jebakan Sungai / Float)",
+            "Kerikil-pasir lepas, butiran emas bebas (free placer gold), tanpa matriks batuan keras.",
+            "1. Rotary Trommel Screen & Penyemprotan Air\n2. Jig / Sluice Box & Centrifugal Concentrator\n3. Shaking Table & Peleburan Langsung (Tanpa Sianida/Merkuri)",
+            "88% - 95% Au"
+        ],
+        [
+            f"Zona 1 Primer: Saprolit / Oksida\n(0 - {tebal_saprolit_rata:.1f} m | Lempung >35%)",
             "Tanah lapuk lunak, oksida besi (limonit/hematit), emas bebas (free-milling), tidak perlu peledakan.",
             "1. Rotary Trommel Scrubber (pemecah lempung)\n2. Centrifugal Concentrator & Shaking Table\n3. Sianidasi Tangki Tertutup (CIL) untuk fine gold",
             "85% - 92% Au"
         ],
         [
-            f"Zona 2: Zona Transisi Argilik-Silika\n({tebal_saprolit_rata:.1f} - {tebal_saprolit_rata+15:.1f} m | Kekerasan Sedang)",
-            "Campuran lempung argilik, kuarsa remuk, dan sebagian sulfida teroksidasi sebagian.",
-            "1. Jaw Crusher & Ball Mill (P80 < 100 um)\n2. Konsentrasi Gravitasi Emas Kasar\n3. Pelindian CIL dengan injeksi oksigen/peroksida",
-            "78% - 86% Au"
-        ],
-        [
-            f"Zona 3: Zona Primer / Fresh Bedrock\n(> {tebal_saprolit_rata+15:.1f} m | Batuan Keras Sulfida)",
+            f"Zona 2 Primer: Fresh Bedrock\n(> {tebal_saprolit_rata:.1f} m | Batuan Keras Sulfida)",
             "Batuan diorit/andesit tersilisifikasi keras; emas terikat dalam Pirit (FeS2) & Kalkopirit (CuFeS2).",
-            "1. Peledakan Selektif, Crushing & Fine Grinding (P80 < 75 um)\n2. Froth Flotation (menghasilkan konsentrat Cu-Au)\n3. Oksidasi tekanan/bio-oksidasi sebelum CIL",
+            "1. Peledakan Selektif, Crushing & Ball Mill (P80 < 75 um)\n2. Froth Flotation (menghasilkan konsentrat Cu-Au)\n3. Oksidasi sebelum CIL untuk emas refraktori",
             "80% - 88% Au\n85% - 90% Cu"
         ],
     ]
     tambah_tabel_profesional(
         doc, olah_headers, olah_rows, daftar_tabel_log,
-        "Matriks Pemilihan Cara Pengolahan Emas Berdasarkan Struktur Tanah dan Kedalaman Zona Bijih",
+        "Matriks Pemilihan Cara Pengolahan Emas Berdasarkan Tipe Bijih Aluvial, Oksida, dan Primer Sulfida",
         col_widths=[1.45, 1.55, 2.25, 0.9]
     )
 
-    neraca_headers = ["Unit Operasi Metalurgi", "Spesifikasi Teknis Peralatan (Skala Pilot 100 TPD)", "Konsumsi Reagen / Utilitas", "Fungsi Utama & Kontrol Kualitas"]
-    neraca_rows = [
-        ["Rotary Trommel Scrubber", "Diameter 1,5 m x Panjang 4,5 m, semprotan air 3 bar", "Air proses 2,5 m³/ton (resirkulasi 85%)", "Meluruhkan fraksi lempung saprolit & mencegah slime coating."],
-        ["Ball Mill & Hydrocyclone", "Overflow Ball Mill 1,8 m x 3,0 m, target P80 < 75 µm", "Bola baja tempa 0,8 kg/ton bijih", "Membebaskan butiran emas halus & sulfida dari matriks kuarsa."],
-        ["Centrifugal Concentrator", "Batch G-Force 60G + Shaking Table Pembersih", "Air pembilas bersih 4 m³/jam", "Menangkap emas bebas kasar (gravity recoverable gold 35-45%)."],
-        ["Tangki Pelindian CIL", "6 unit tangki berpengaduk, waktu tinggal 24-36 jam", "NaCN 0,6-1,0 kg/t; Kapur 2,5 kg/t (pH 10,8)", "Melarutkan emas halus & menyerapnya pada karbon aktif tempurung."],
-        ["Unit Detoksifikasi & Filter", "Reaktor INCO SO2/Udara + Filter Press Dry Stack", "SMBS 1,8 kg/t; CuSO4 katalis 0,05 kg/t", "Menurunkan sianida bebas (WAD CN) < 0,5 ppm sebelum penimbunan."],
-    ]
-    tambah_tabel_profesional(
-        doc, neraca_headers, neraca_rows, daftar_tabel_log,
-        "Spesifikasi Teknis Unit Pengolahan, Neraca Reagen, dan Kontrol Lingkungan (Skala Pilot 100 Ton/Hari)",
-        col_widths=[1.35, 1.75, 1.35, 1.7]
-    )
-
     tambah_subbab(doc, "3.9 Rancangan Tata Letak Infrastruktur Tambang dan Pabrik Pengolahan", level=1)
-    tambah_paragraf(
-        doc,
-        "Berdasarkan analisis peta kemiringan lereng (Slope) dan elevasi DEM di dalam batas poligon wilayah kajian, "
-        "penempatan fasilitas permukaan seperti pabrik pengolahan (processing plant), basecamp, gudang reagen, dan "
-        "fasilitas penimbunan tailing kering (Dry Stack Tailing) diarahkan pada sektor datar-landai (kemiringan < 8°) "
-        "di luar zona anomali mineralisasi utama namun tetap dekat dengan sumber air proses dan jalur transportasi utama.",
-    )
-    buf_layout = gambar_peta_tata_letak_tambang(data_raster, df_singkapan, aoi_rings)
+    buf_layout = gambar_peta_tata_letak_tambang(data_raster, df_singkapan, df_float, aoi_rings)
     tambah_gambar_dengan_caption(
         doc, buf_layout, daftar_gambar_log,
-        "Peta Konseptual Zonasi Bukaan Tambang, Lokasi Pabrik Pengolahan (CIL/Flotasi), dan Fasilitas Dry Stack Tailing Sesuai Batas AOI",
+        "Peta Konseptual Zonasi Bukaan Primer, Operasi Aluvial, Pabrik Pengolahan, dan Dry Stack Tailing Sesuai Batas AOI",
         width_in=5.9
     )
 
@@ -2517,20 +2480,14 @@ def buat_laporan_word(
     tambah_subbab(doc, "4.1 Kesimpulan Utama", level=1)
     kesimpulan_poin = [
         f"1. Korelasi Geologi Regional Otomatis: Wilayah kajian ({lokasi_admin}) dikorelasikan secara geologis dengan {info_lembar['nama_lembar']}, di mana sistem mineralisasi hidrotermal dikontrol oleh terobosan intrusi {info_lembar['intrusif_utama']} yang menerobos satuan batuan induk {info_lembar['host_rock_utama']}.",
-        f"2. Delimitasi Prospek Multi-Sensor Satelit: Integrasi 9 lapisan parameter satelit di dalam batas poligon kajian mendelineasi zona prospek prioritas tinggi seluas {luas_prospek_tinggi_ha:,.2f} Ha dan prospek sedang seluas {luas_prospek_sedang_ha:,.2f} Ha dari total luas blok {luas_ha:,.2f} Ha.",
-        f"3. Asosiasi Mineral dan Potensi Cadangan: Teridentifikasi komoditas Emas (Au), Perak (Ag), dan Tembaga (Cu) yang berasosiasi dengan Kalkopirit, Pirit, Bornit, Limonit, dan Kuarsa Kalsedonik, dengan estimasi potensi sumber daya awal sebesar {total_tonase:,.0f} ton bijih ({au_konservatif_kg:,.1f}-{au_moderat_kg:,.1f} kg Au).",
-        f"4. Desain Pengolahan Adaptif Struktur Tanah: Dengan ketebalan saprolit rata-rata {tebal_saprolit_rata:.1f} m, pengolahan bijih zona oksida dangkal wajib menerapkan Rotary Trommel Scrubber + Konsentrasi Gravitasi + CIL bebas merkuri, sedangkan zona sulfida primer dalam menggunakan jalur Peremukan Halus + Froth Flotation.",
+        f"2. Pemisahan Target Primer dan Aluvial: Dari total luas area {luas_ha:,.2f} Ha, teridentifikasi {jml_singkapan} titik target primer di zona perbukitan/simpul sesar dan {jml_float} titik jebakan aluvial/sungai di alur lembah dengan skor MPI puncak {mpi_max:.3f}.",
+        f"3. Asosiasi Mineral dan Potensi Cadangan: Teridentifikasi komoditas Emas (Au), Perak (Ag), dan Tembaga (Cu) dengan estimasi potensi sumber daya primer awal sebesar {total_tonase:,.0f} ton bijih ({au_konservatif_kg:,.1f}-{au_moderat_kg:,.1f} kg Au) ditambah potensi endapan plaser di alur sungai.",
+        f"4. Desain Pengolahan Adaptif: Endapan aluvial diolah dengan pencucian trommel dan gravitasi murni; bijih primer zona oksida (0-{tebal_saprolit_rata:.1f} m) menggunakan Rotary Trommel Scrubber + gravitasi + CIL bebas merkuri; sedangkan zona sulfida primer menggunakan Crushing + Ball Mill + Froth Flotation.",
     ]
     for kp in kesimpulan_poin:
         tambah_paragraf(doc, kp, bold=False, space_after=6, indent_first=0.25)
 
     tambah_subbab(doc, "4.2 Matriks Mitigasi Risiko Teknis, Sosial dan Lingkungan (ESG)", level=1)
-    tambah_paragraf(
-        doc,
-        "Keberlanjutan operasional pertambangan dari tahap eksplorasi detail menuju konstruksi dan produksi sangat "
-        "bergantung pada pengelolaan risiko geologi, metalurgi, kelestarian lingkungan, serta penerimaan sosial masyarakat "
-        "setempat sebagaimana dirangkum dalam tabel mitigasi berikut:",
-    )
     risk_headers = ["Aspek Risiko", "Potensi Kendala di Lapangan", "Strategi Mitigasi Teknis & Lingkungan"]
     risk_rows = [
         ["Geologi & Kontinuitas Urat", "Pembajian (pinching) atau pergeseran urat akibat sesar pasca-mineralisasi.", "Pembuatan paritan uji (trenching) melintang jurus setiap spasi 25-50 m sebelum pemboran."],
@@ -2545,17 +2502,11 @@ def buat_laporan_word(
     )
 
     tambah_subbab(doc, "4.3 Rekomendasi Rencana Kerja dan Estimasi Anggaran Eksplorasi Lanjutan", level=1)
-    tambah_paragraf(
-        doc,
-        "Untuk meningkatkan tingkat keyakinan geologi dari Target Eksplorasi Awal menjadi Sumber Daya Tertunjuk (Indicated) "
-        "dan Cadangan Terkira (Probable) sesuai standar SNI 4726 / KCMI, direkomendasikan pelaksanaan program eksplorasi "
-        "detail bertahap selama tiga bulan pertama sebagai berikut:",
-    )
     rek_headers = ["Tahap / Jadwal", "Program Kerja Teknis", "Target Lokasi & Volume", "Estimasi Biaya (Rp)", "Output & Keputusan Teknis"]
     rek_rows = [
-        ["Tahap 1\n(Hari 1-15)", "Pemetaan Geologi Detail (1:2.500) & Channel Sampling", "Seluruh titik target pada zona klaster utama", "Rp 185.000.000", "Peta sebaran urat akurat & batas zona alterasi detail."],
-        ["Tahap 2\n(Hari 16-35)", "Uji Paritan (Trenching) & Sumur Uji (Test Pit)", "6-8 paritan melintang jurus urat utama", "Rp 260.000.000", "Mengukur ketebalan sejati urat (true width) & profil saprolit aktual."],
-        ["Tahap 3\n(Hari 36-60)", "Uji Lab Geokimia (Fire Assay) & Bottle Roll Test", "50 sampel channel & 4 komposit metalurgi", "Rp 210.000.000", "Kadar pasti Au-Ag-Cu & parameter konsumsi reagen CIL/Flotasi."],
+        ["Tahap 1\n(Hari 1-15)", "Pemetaan Detail Primer & Pendulangan Aluvial", f"Seluruh {jml_singkapan} titik primer & {jml_float} titik aluvial", "Rp 185.000.000", "Peta sebaran urat primer & peta sebaran kadar plaser sungai."],
+        ["Tahap 2\n(Hari 16-35)", "Uji Paritan (Trenching) & Sumur Uji Aluvial", "6-8 paritan urat & sumur uji paystreak sungai", "Rp 260.000.000", "Mengukur ketebalan sejati urat (true width) & ketebalan gravel aluvial."],
+        ["Tahap 3\n(Hari 36-60)", "Uji Lab Geokimia (Fire Assay) & Metalurgi", "50 sampel channel & 4 komposit metalurgi", "Rp 210.000.000", "Kadar pasti Au-Ag-Cu & parameter konsumsi reagen CIL/Flotasi."],
         ["Tahap 4\n(Bulan ke-3)", "Survei Geofisika IP & Pemboran Inti (Core Drilling)", "Lintasan IP 4 km & 4 titik bor inti (400 m)", "Rp 1.450.000.000", "Delimitasi tubuh sulfida bawah permukaan & peningkatan status cadangan."],
     ]
     tambah_tabel_profesional(
@@ -2590,24 +2541,6 @@ def buat_laporan_word(
     p_anchor_daftar_tabel.alignment = WD_ALIGN_PARAGRAPH.LEFT
     p_anchor_daftar_tabel.paragraph_format.space_after = Pt(4)
     p_anchor_daftar_tabel.paragraph_format.line_spacing = 1.6
-    for idx_dt, dt in enumerate(daftar_tabel_log):
-        if idx_dt == 0:
-            r_dt = p_anchor_daftar_tabel.add_run(dt)
-            r_dt.font.name = FONT_UTAMA
-            r_dt.font.size = Pt(11)
-            r_dt.font.color.rgb = WARNA_TEKS
-        else:
-            p_baru_dt = p_anchor_daftar_tabel.insert_paragraph_before(dt)
-            p_baru_dt.alignment = WD_ALIGN_PARAGRAPH.LEFT
-            p_baru_dt.paragraph_format.space_after = Pt(4)
-            p_baru_dt.paragraph_format.line_spacing = 1.6
-            for run in p_baru_dt.runs:
-                run.font.name = FONT_UTAMA
-                run.font.size = Pt(11)
-                run.font.color.rgb = WARNA_TEKS
-
-    # Urutkan kembali paragraf Daftar Tabel karena insert_paragraph_before menyisipkan di atas anchor
-    # Gunakan metode bersih: isi p_anchor dengan item pertama, lalu insert_paragraph_before untuk sisanya secara terbalik
     p_anchor_daftar_tabel.clear()
     if daftar_tabel_log:
         for dt in daftar_tabel_log[:-1]:
@@ -2649,94 +2582,149 @@ def buat_laporan_word(
 
 
 # ==============================================================================
-# 5. ADAPTER / WRAPPER KOMPATIBILITAS DENGAN APP.PY (MENANGKAP POLIGON SHP)
+# 5. ADAPTER / WRAPPER KOMPATIBILITAS DENGAN APP.PY (MEMISAHKAN PRIMER & ALUVIAL)
 # ==============================================================================
 def _ekstrak_argumen_app(args, kwargs):
+    """
+    Menangkap argumen persis sesuai urutan pemanggilan di app.py:
+    - args: (nama_proyek, area_km2, auto_scale, bounds, dem_arr, mpi_arr, lit_arr,
+             iron_arr, clay_arr, silica_arr, struct_arr, history_arr, soil_arr, spi_arr,
+             df_geologi_auto, df_float, df_outcrop, df_recon, df_trap, gambar_laporan)
+    """
     data_raster = {}
-    df_float = kwargs.get("df_float") if kwargs.get("df_float") is not None else kwargs.get("float_df")
-    df_singkapan = kwargs.get("df_singkapan") if kwargs.get("df_singkapan") is not None else kwargs.get("singkapan_df")
-    df_tanah = kwargs.get("df_tanah") if kwargs.get("df_tanah") is not None else kwargs.get("tanah_df")
-    hasil_ai_list = kwargs.get("hasil_ai_list") or kwargs.get("analisis_ai") or []
-    nama_proyek = kwargs.get("nama_proyek") or kwargs.get("judul_proyek") or "Prospeksi Mineral & Emas Terpadu"
-    lokasi_admin = kwargs.get("lokasi_admin") or kwargs.get("lokasi") or "Provinsi Gorontalo"
+    nama_proyek = kwargs.get("nama_proyek") or "Prospeksi Mineral & Emas Terpadu"
+    lokasi_admin = kwargs.get("lokasi_admin") or "Provinsi Gorontalo"
+    hasil_ai_list = kwargs.get("hasil_ai_list") or []
     extent_terdeteksi = None
     aoi_rings = []
 
-    semua_kandidat = list(args) + list(kwargs.values())
+    df_list = []
+    arr_list = []
 
-    for item in semua_kandidat:
+    for item in args:
         if item is None:
             continue
-        if isinstance(item, dict):
-            if any(k in item for k in ["dem", "mpi", "extent", "bounds", "saprolit", "geologi", "alt_oksida"]):
-                data_raster.update(item)
-            elif any(k in item for k in ["tab1", "tab2", "tab3", "float", "singkapan", "tanah"]):
-                if df_float is None:
-                    df_float = item.get("tab1") or item.get("float")
-                if df_singkapan is None:
-                    df_singkapan = item.get("tab2") or item.get("singkapan")
-                if df_tanah is None:
-                    df_tanah = item.get("tab3") or item.get("tanah")
+        if isinstance(item, str) and len(item.strip()) > 0:
+            if nama_proyek == "Prospeksi Mineral & Emas Terpadu":
+                nama_proyek = item.strip()
+        elif hasattr(item, "left") and hasattr(item, "right") and hasattr(item, "bottom") and hasattr(item, "top"):
+            # rasterio.coords.BoundingBox
+            extent_terdeteksi = [float(item.left), float(item.right), float(item.bottom), float(item.top)]
         elif hasattr(item, "total_bounds"):
             b = item.total_bounds
             extent_terdeteksi = [float(b[0]), float(b[2]), float(b[1]), float(b[3])]
             rings_baru = _ekstrak_poligon_aoi_dari_objek(item)
             if rings_baru:
                 aoi_rings = rings_baru
-            elif isinstance(item, pd.DataFrame) and len(item) > 0:
-                cols = " ".join([str(c).lower() for c in item.columns])
-                if "sumber_float" in cols or "skor_mpi" in cols or "klaster" in cols:
-                    df_singkapan = item
+        elif isinstance(item, np.ndarray) and item.ndim == 2:
+            arr_list.append(item)
         elif isinstance(item, pd.DataFrame):
-            cols = " ".join([str(c).lower() for c in item.columns])
-            if "sumber_float" in cols or "skor_mpi" in cols or "klaster" in cols:
-                df_singkapan = item
-            elif "kebulatan" in cols or "float" in cols:
-                df_float = item
-            elif "tekstur" in cols or "warna" in cols or "tanah" in cols:
-                df_tanah = item
-            elif df_singkapan is None:
-                df_singkapan = item
-            elif df_float is None:
-                df_float = item
-            elif df_tanah is None:
-                df_tanah = item
-        elif isinstance(item, (list, tuple)) and len(item) == 4 and all(isinstance(x, (int, float)) for x in item):
-            extent_terdeteksi = [float(item[0]), float(item[1]), float(item[2]), float(item[3])]
-        elif isinstance(item, list) and len(item) > 0 and isinstance(item[0], str):
-            hasil_ai_list = item
-        elif isinstance(item, str) and len(item.strip()) > 0:
-            if nama_proyek == "Prospeksi Mineral & Emas Terpadu":
-                nama_proyek = item.strip()
-            elif lokasi_admin == "Provinsi Gorontalo":
-                lokasi_admin = item.strip()
+            df_list.append(item)
 
-    for df_tmp in [df_float, df_singkapan, df_tanah]:
-        if isinstance(df_tmp, pd.DataFrame):
-            if "lat" not in df_tmp.columns and "lat_target" in df_tmp.columns:
-                df_tmp["lat"] = df_tmp["lat_target"]
-            if "lon" not in df_tmp.columns and "lon_target" in df_tmp.columns:
-                df_tmp["lon"] = df_tmp["lon_target"]
-            if "kode" not in df_tmp.columns and "sumber_float" in df_tmp.columns:
-                df_tmp["kode"] = df_tmp["sumber_float"]
-            if "mpi" not in df_tmp.columns and "skor_mpi" in df_tmp.columns:
-                df_tmp["mpi"] = df_tmp["skor_mpi"]
+    # Ekstrak gdf_aoi dan paket_data_tabs dari kwargs
+    if kwargs.get("gdf_aoi") is not None:
+        gdf_aoi = kwargs["gdf_aoi"]
+        rings_baru = _ekstrak_poligon_aoi_dari_objek(gdf_aoi)
+        if rings_baru:
+            aoi_rings = rings_baru
+        if hasattr(gdf_aoi, "total_bounds"):
+            b = gdf_aoi.total_bounds
+            extent_terdeteksi = [float(b[0]), float(b[2]), float(b[1]), float(b[3])]
 
-    raw_ext = data_raster.get("extent") or extent_terdeteksi
-    extent_final = _validasi_extent_geografis(raw_ext, df_singkapan, df_float, aoi_rings=aoi_rings)
+    df_tanah = None
+    if kwargs.get("paket_data_tabs"):
+        tabs_ai = kwargs["paket_data_tabs"]
+        if "3_Profil_Tanah" in tabs_ai and isinstance(tabs_ai["3_Profil_Tanah"], pd.DataFrame):
+            df_tanah = tabs_ai["3_Profil_Tanah"].copy()
+            if "interpretasi_ai" in df_tanah.columns:
+                hasil_ai_list.extend(df_tanah["interpretasi_ai"].dropna().astype(str).tolist())
+        if "1_Data_Float" in tabs_ai and isinstance(tabs_ai["1_Data_Float"], pd.DataFrame):
+            if "interpretasi_ai" in tabs_ai["1_Data_Float"].columns:
+                hasil_ai_list.extend(tabs_ai["1_Data_Float"]["interpretasi_ai"].dropna().astype(str).tolist())
+        if "2_Singkapan_Tebing" in tabs_ai and isinstance(tabs_ai["2_Singkapan_Tebing"], pd.DataFrame):
+            if "interpretasi_ai" in tabs_ai["2_Singkapan_Tebing"].columns:
+                hasil_ai_list.extend(tabs_ai["2_Singkapan_Tebing"]["interpretasi_ai"].dropna().astype(str).tolist())
+
+    # Pemetaan array 2D berdasarkan urutan pengiriman dari app.py
+    if len(arr_list) >= 2:
+        data_raster["dem"] = _pastikan_array_2d(arr_list[0])
+        data_raster["mpi"] = _pastikan_array_2d(arr_list[1])
+    if len(arr_list) >= 7:
+        # Urutan pada buat_dokumen_word_lengkap: dem, mpi, lit, iron, clay, silica, struct, history, soil, spi
+        data_raster["alt_oksida"] = _pastikan_array_2d(arr_list[3])
+        data_raster["alt_argilik"] = _pastikan_array_2d(arr_list[4])
+        data_raster["alt_silika"] = _pastikan_array_2d(arr_list[5])
+        data_raster["sar_lineament"] = _pastikan_array_2d(arr_list[6])
+        if len(arr_list) >= 9:
+            soil_norm = _pastikan_array_2d(arr_list[8])
+            data_raster["saprolit"] = 4.0 + soil_norm * 12.0
+
+    # Identifikasi tegas 4 DataFrame: df_float, df_outcrop, df_recon, df_trap
+    df_float_raw = pd.DataFrame()
+    df_outcrop_raw = pd.DataFrame()
+    df_recon_raw = pd.DataFrame()
+    df_trap_raw = pd.DataFrame()
+
+    # Dalam pemanggilan app.py, df_list selalu berisi [df_geologi_auto, df_float, df_outcrop, df_recon, df_trap]
+    if len(df_list) >= 5:
+        df_float_raw = df_list[1].copy()
+        df_outcrop_raw = df_list[2].copy()
+        df_recon_raw = df_list[3].copy()
+        df_trap_raw = df_list[4].copy()
+    else:
+        for df_cand in df_list:
+            cols = " ".join([str(c).lower() for c in df_cand.columns])
+            if "sumber_float" in cols:
+                df_outcrop_raw = df_cand.copy()
+            elif "kebulatan" in cols:
+                df_float_raw = df_cand.copy()
+            elif "jenis_titik" in cols and not df_cand.empty:
+                jenis_str = " ".join(df_cand["jenis_titik"].astype(str).tolist()).lower()
+                if "sungai" in jenis_str or "jebakan" in jenis_str or "aluvial" in jenis_str:
+                    df_trap_raw = df_cand.copy()
+                else:
+                    df_recon_raw = df_cand.copy()
+
+    # Pisahkan secara tegas:
+    # 1. df_singkapan = SELURUH TITIK PRIMER (df_outcrop jika ada, atau df_recon jika mode belum survei)
+    # 2. df_float     = SELURUH TITIK ALUVIAL (df_float jika ada, atau df_trap jika mode belum survei)
+    if not df_outcrop_raw.empty:
+        df_singkapan = df_outcrop_raw.copy()
+        df_singkapan["lat"] = df_singkapan["lat_target"]
+        df_singkapan["lon"] = df_singkapan["lon_target"]
+        df_singkapan["kode"] = df_singkapan["kode_target"]
+        df_singkapan["mpi"] = df_singkapan["skor_mpi"]
+    elif not df_recon_raw.empty:
+        df_singkapan = df_recon_raw.copy()
+        df_singkapan["kode"] = df_singkapan["kode_target"]
+        df_singkapan["mpi"] = df_singkapan["skor_mpi"]
+    else:
+        df_singkapan = pd.DataFrame()
+
+    if not df_float_raw.empty:
+        df_float = df_float_raw.copy()
+        if "kode" not in df_float.columns and "id" in df_float.columns:
+            df_float["kode"] = df_float["id"]
+    elif not df_trap_raw.empty:
+        df_float = df_trap_raw.copy()
+        if "kode" not in df_float.columns and "kode_target" in df_float.columns:
+            df_float["kode"] = df_float["kode_target"]
+    else:
+        df_float = pd.DataFrame()
+
+    if df_tanah is not None and not df_tanah.empty:
+        df_tanah["lat"] = pd.to_numeric(df_tanah["lat"], errors="coerce")
+        df_tanah["lon"] = pd.to_numeric(df_tanah["lon"], errors="coerce")
+        df_tanah = df_tanah.dropna(subset=["lat", "lon"]).reset_index(drop=True)
+        if "kode" not in df_tanah.columns and "id" in df_tanah.columns:
+            df_tanah["kode"] = df_tanah["id"]
+
+    extent_final = _validasi_extent_geografis(extent_terdeteksi, df_singkapan, df_float, aoi_rings=aoi_rings)
     if not aoi_rings:
         aoi_rings = _buat_poligon_default_berbasis_titik(extent_final, df_singkapan, df_float)
 
     data_raster["extent"] = extent_final
     data_raster["aoi_rings"] = aoi_rings
-
-    for k_raster in ["dem", "mpi", "saprolit", "geologi", "sar_lineament", "alt_oksida", "alt_argilik", "alt_silika"]:
-        if k_raster in data_raster:
-            val_r = data_raster[k_raster]
-            if isinstance(val_r, (str, bytes)) or not hasattr(val_r, "shape"):
-                data_raster.pop(k_raster, None)
-            else:
-                data_raster[k_raster] = _pastikan_array_2d(val_r)
 
     return {
         "nama_proyek": nama_proyek,
@@ -2764,18 +2752,18 @@ def buat_gambar_peta_dan_grafik_laporan(*args, **kwargs):
     saprolit = data_raster.get("saprolit")
     tebal_sap_rata = float(np.nanmean(saprolit)) if saprolit is not None else 11.5
 
-    buf_inset = gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan)
+    buf_inset = gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan, df_float)
     buf_alir = gambar_diagram_alir()
     buf_strat = gambar_kolom_stratigrafi(info_lembar)
     buf_zon = gambar_zonasi_mineralisasi_vertikal()
     buf_flow = gambar_flowsheet_pengolahan_emas(tebal_sap_rata)
     buf_morf, buf_slope, buf_3d = gambar_peta_morfologi_dan_3d(data_raster, df_float, df_singkapan, aoi_rings)
     buf_hidro, buf_struk = gambar_peta_hidrologi_dan_struktur(data_raster, df_float, df_singkapan, aoi_rings)
-    buf_multi = gambar_peta_multipanel_satelit(data_raster, df_singkapan, aoi_rings)
+    buf_multi = gambar_peta_multipanel_satelit(data_raster, df_singkapan, df_float, aoi_rings)
     buf_sap, buf_geol, buf_mpi = gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_lembar, aoi_rings)
-    penampang_list, buf_stat = gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan)
+    penampang_list, buf_stat = gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan, df_float)
     klaster_list = gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan, aoi_rings)
-    buf_layout = gambar_peta_tata_letak_tambang(data_raster, df_singkapan, aoi_rings)
+    buf_layout = gambar_peta_tata_letak_tambang(data_raster, df_singkapan, df_float, aoi_rings)
 
     return {
         "inset": buf_inset,
