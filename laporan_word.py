@@ -13,6 +13,13 @@ from matplotlib.path import Path as MplPath
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401
 from PIL import Image
 
+try:
+    import geopandas as gpd
+    from shapely.geometry import box as shapely_box
+    HAS_GEOPANDAS = True
+except Exception:
+    HAS_GEOPANDAS = False
+
 from docx import Document
 from docx.shared import Inches, Pt, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -407,7 +414,6 @@ def _buat_poligon_default_berbasis_titik(extent, df_singkapan, df_float):
     xmin, xmax, ymin, ymax = extent
     dx = xmax - xmin
     dy = ymax - ymin
-    # Membentuk poligon segi delapan memanjang mengikuti orientasi sebaran titik/lembah
     pts = [
         (xmin + 0.06 * dx, ymin + 0.14 * dy),
         (xmin + 0.02 * dx, ymin + 0.48 * dy),
@@ -657,6 +663,140 @@ def tambah_elemen_kartografi(ax, extent, judul_peta=""):
     )
 
 
+def _gambar_garis_pantai_gorontalo_akurat(ax_reg, lon_min, lon_max, lat_min, lat_max):
+    """
+    Menggambar bentuk asli Provinsi Gorontalo & Lengan Utara Sulawesi yang akurat
+    menggunakan batas administrasi/garis pantai nyata (GeoBoundaries / Natural Earth)
+    dengan fallback kontur garis pantai detail beresolusi tinggi (lekukan Teluk Tomini,
+    Tanjung Panjang, Teluk Kwandang, Tanjung Dondo, dan semenanjung Sulut).
+    """
+    berhasil_geojson = False
+    if HAS_GEOPANDAS:
+        bbox_clip = shapely_box(lon_min - 0.25, lat_min - 0.25, lon_max + 0.25, lat_max + 0.25)
+        urls_geojson = [
+            "https://github.com/wmgeolab/geoBoundaries/raw/main/releaseData/gbOpen/IDN/ADM1/geoBoundaries-IDN-ADM1_simplified.geojson",
+            "https://raw.githubusercontent.com/superpikar/indonesia-geojson/master/indonesia-prov.json",
+            "https://naciscdn.org/naturalearth/10m/cultural/ne_10m_admin_1_states_provinces.zip",
+        ]
+        for url in urls_geojson:
+            try:
+                gdf_tmp = gpd.read_file(url)
+                if gdf_tmp is not None and not gdf_tmp.empty:
+                    gdf_tmp = gdf_tmp.to_crs("EPSG:4326")
+                    gdf_clip = gpd.clip(gdf_tmp, bbox_clip)
+                    if not gdf_clip.empty:
+                        gdf_clip.plot(
+                            ax=ax_reg,
+                            facecolor="#EAE0C8",
+                            edgecolor="#4A3F35",
+                            linewidth=0.95,
+                            zorder=2,
+                        )
+                        for col_nama in ["shapeName", "NAME_1", "name", "Propinsi", "PROVINSI"]:
+                            if col_nama in gdf_clip.columns:
+                                gdf_gtlo = gdf_clip[
+                                    gdf_clip[col_nama].astype(str).str.contains("Gorontalo", case=False, na=False)
+                                ]
+                                if not gdf_gtlo.empty:
+                                    gdf_gtlo.plot(
+                                        ax=ax_reg,
+                                        facecolor="#DFCFAF",
+                                        edgecolor="#2C221E",
+                                        linewidth=1.25,
+                                        zorder=3,
+                                    )
+                                break
+                        berhasil_geojson = True
+                        break
+            except Exception:
+                continue
+
+    if not berhasil_geojson:
+        # Kontur garis pantai nyata Lengan Utara Sulawesi & Provinsi Gorontalo (detail teluk & tanjung)
+        # Pantai Selatan (Teluk Tomini dari Tolitoli -> Marisa -> Tanjung Panjang -> Tilamuta -> Gorontalo -> Bolmong)
+        pantai_selatan = [
+            (120.65, 0.36), (120.78, 0.42), (120.91, 0.45), (121.05, 0.44), (121.18, 0.44),
+            (121.32, 0.45), (121.45, 0.46), (121.58, 0.46), (121.70, 0.47), (121.82, 0.45),
+            (121.92, 0.43), (122.00, 0.44), (122.06, 0.48), (122.15, 0.50), (122.25, 0.51),
+            (122.34, 0.51), (122.42, 0.49), (122.52, 0.49), (122.63, 0.48), (122.74, 0.47),
+            (122.85, 0.46), (122.96, 0.45), (123.06, 0.48), (123.14, 0.46), (123.24, 0.43),
+            (123.36, 0.42), (123.48, 0.44), (123.60, 0.47), (123.74, 0.51), (123.88, 0.55),
+            (124.02, 0.59), (124.16, 0.63), (124.30, 0.68), (124.45, 0.74), (124.60, 0.80),
+            (124.80, 0.88)
+        ]
+        # Pantai Utara (Laut Sulawesi dari Bolmong Utara -> Kwandang -> Sumalata -> Paleleh -> Buol -> Tolitoli)
+        pantai_utara = [
+            (124.80, 1.32), (124.62, 1.24), (124.45, 1.15), (124.32, 1.07), (124.18, 1.01),
+            (124.02, 0.96), (123.88, 0.92), (123.74, 0.90), (123.60, 0.91), (123.46, 0.93),
+            (123.32, 0.94), (123.18, 0.95), (123.05, 0.97), (122.93, 0.99), (122.85, 0.94),
+            (122.78, 0.98), (122.66, 1.01), (122.52, 1.02), (122.38, 1.03), (122.24, 1.04),
+            (122.10, 1.06), (121.96, 1.08), (121.82, 1.09), (121.68, 1.07), (121.54, 1.05),
+            (121.40, 1.05), (121.26, 1.02), (121.14, 0.99), (121.02, 0.97), (120.92, 0.94),
+            (120.84, 0.86), (120.78, 0.76), (120.72, 0.65), (120.66, 0.52)
+        ]
+        poly_coords = pantai_selatan + pantai_utara
+        px = [c[0] for c in poly_coords]
+        py = [c[1] for c in poly_coords]
+        ax_reg.fill(px, py, color="#EAE0C8", edgecolor="#3E2723", linewidth=1.2, zorder=2)
+
+        # Poligon Provinsi Gorontalo (batas barat Pohuwato-Sulteng s.d. batas timur Bone Bolango/Gorut-Bolmong)
+        gorontalo_poly = [
+            (121.18, 0.44), (121.32, 0.45), (121.45, 0.46), (121.58, 0.46), (121.70, 0.47),
+            (121.82, 0.45), (121.92, 0.43), (122.00, 0.44), (122.06, 0.48), (122.15, 0.50),
+            (122.25, 0.51), (122.34, 0.51), (122.42, 0.49), (122.52, 0.49), (122.63, 0.48),
+            (122.74, 0.47), (122.85, 0.46), (122.96, 0.45), (123.06, 0.48), (123.14, 0.46),
+            (123.24, 0.43), (123.36, 0.42), (123.48, 0.44), (123.56, 0.46),
+            # Batas timur Gorontalo - Bolaang Mongondow
+            (123.52, 0.62), (123.46, 0.78), (123.38, 0.93),
+            # Pantai utara Gorontalo (Gorontalo Utara)
+            (123.32, 0.94), (123.18, 0.95), (123.05, 0.97), (122.93, 0.99), (122.85, 0.94),
+            (122.78, 0.98), (122.66, 1.01), (122.52, 1.02), (122.38, 1.03), (122.24, 1.04),
+            (122.10, 1.06),
+            # Batas barat Gorontalo (Pohuwato) - Sulawesi Tengah (Buol/Parigi Moutong)
+            (121.92, 0.92), (121.72, 0.85), (121.52, 0.82), (121.35, 0.72), (121.24, 0.58),
+            (121.18, 0.44)
+        ]
+        gx = [c[0] for c in gorontalo_poly]
+        gy = [c[1] for c in gorontalo_poly]
+        ax_reg.fill(gx, gy, color="#DFCFAF", edgecolor="#2C221E", linewidth=1.35, zorder=3)
+
+        # Batas antar-kabupaten realistis di Provinsi Gorontalo
+        batas_kab_real = [
+            # Pohuwato - Boalemo
+            ([122.14, 122.12, 122.18, 122.22], [0.50, 0.66, 0.82, 0.92]),
+            # Boalemo - Kab. Gorontalo / Gorontalo Utara
+            ([122.64, 122.62, 122.68, 122.74], [0.48, 0.64, 0.80, 0.98]),
+            # Kab. Gorontalo - Gorontalo Utara (memanjang barat-timur pegunungan utara)
+            ([122.22, 122.48, 122.75, 123.02, 123.22], [0.92, 0.86, 0.80, 0.76, 0.75]),
+            # Kab. Gorontalo / Kota Gorontalo - Bone Bolango
+            ([123.08, 123.11, 123.16, 123.22], [0.47, 0.58, 0.68, 0.75]),
+        ]
+        for bx, by in batas_kab_real:
+            ax_reg.plot(bx, by, linestyle="--", color="#5D4037", linewidth=0.9, zorder=4)
+
+    # Plot Danau Limboto & Pulau-pulau kecil ikonik Gorontalo (Pulau Saronde / Ponelo & Pulau Bitila)
+    danau_limboto = patches.Ellipse((122.98, 0.60), width=0.075, height=0.045, angle=-20, facecolor="#AED6F1", edgecolor="#2E86C1", linewidth=0.7, zorder=4)
+    ax_reg.add_patch(danau_limboto)
+    ax_reg.scatter([122.87, 122.83, 121.86], [1.03, 1.02, 0.41], s=[12, 10, 14], color="#DFCFAF", edgecolor="#3E2723", linewidth=0.6, zorder=4)
+
+    # Label Kabupaten/Kota sesuai posisi geografis sebenarnya
+    ax_reg.text(121.65, 0.65, "KAB.\nPOHUWATO", fontsize=6.6, ha="center", va="center", color="#3E2723", fontweight="bold", zorder=5)
+    ax_reg.text(122.38, 0.66, "KAB.\nBOALEMO", fontsize=6.8, ha="center", va="center", color="#1B2631", fontweight="bold", zorder=5)
+    ax_reg.text(122.86, 0.88, "GORONTALO\nUTARA", fontsize=6.0, ha="center", va="center", color="#3E2723", fontweight="bold", zorder=5)
+    ax_reg.text(122.86, 0.64, "KAB.\nGORONTALO", fontsize=6.2, ha="center", va="center", color="#3E2723", fontweight="bold", zorder=5)
+    ax_reg.text(123.31, 0.59, "BONE\nBOLANGO", fontsize=6.4, ha="center", va="center", color="#3E2723", fontweight="bold", zorder=5)
+    ax_reg.text(124.08, 0.78, "BOLAANG\nMONGONDOW\n(SULUT)", fontsize=6.5, ha="center", va="center", color="#4A3F35", zorder=5)
+
+    # Titik Kota Gorontalo sebagai referensi ibukota provinsi
+    ax_reg.plot(123.058, 0.542, marker="s", markersize=3.8, color="#122B4E", zorder=6)
+    ax_reg.text(123.058, 0.518, "Kota Gorontalo", fontsize=5.8, ha="center", va="top", color="#122B4E", fontweight="bold", zorder=6)
+
+    # Handle legenda daratan agar rapi
+    patch_darat = patches.Patch(facecolor="#DFCFAF", edgecolor="#2C221E", linewidth=1.1, label="Provinsi Gorontalo")
+    patch_sulut = patches.Patch(facecolor="#EAE0C8", edgecolor="#4A3F35", linewidth=0.9, label="Sulut / Sulteng")
+    return [patch_darat, patch_sulut]
+
+
 def gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan=None):
     xmin, xmax, ymin, ymax = extent
     xc = (xmin + xmax) / 2.0
@@ -665,61 +805,47 @@ def gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan=Non
     fig, (ax_reg, ax_lok) = plt.subplots(1, 2, figsize=(11.2, 5.0), gridspec_kw={"width_ratios": [1.35, 1]})
     fig.patch.set_facecolor("white")
 
-    # Panel A: Geografi Teluk Tomini, Laut Sulawesi & Batas Kabupaten Gorontalo yang presisi
+    # Panel A: Peta Provinsi Gorontalo & Lengan Utara Sulawesi yang Akurat
+    lon_min, lon_max = 120.85, 124.65
+    lat_min, lat_max = 0.18, 1.38
     ax_reg.set_facecolor("#D6EAF8")
-    daratan_x = [
-        120.75, 121.05, 121.35, 121.65, 121.95, 122.25, 122.55, 122.85, 123.15, 123.45,
-        123.80, 124.20, 124.60, 124.95, 125.15, 125.00, 124.75, 124.45, 124.10, 123.75,
-        123.40, 123.05, 122.75, 122.45, 122.15, 121.85, 121.55, 121.25, 120.95, 120.75
-    ]
-    daratan_y = [
-        0.43, 0.44, 0.45, 0.47, 0.49, 0.50, 0.48, 0.45, 0.43, 0.46,
-        0.52, 0.62, 0.74, 0.90, 1.35, 1.52, 1.30, 1.12, 0.99, 0.92,
-        0.95, 0.98, 1.01, 1.03, 1.05, 1.06, 1.04, 1.00, 0.88, 0.43
-    ]
-    ax_reg.fill(daratan_x, daratan_y, color="#EAE0C8", edgecolor="#3E2723", linewidth=1.3, label="Daratan Provinsi Gorontalo & Sulut")
 
-    # Garis batas kabupaten yang proporsional (Pohuwato | Boalemo | Gorontalo | Bone Bolango | Bolmong)
-    batas_kab = [
-        ([122.10, 122.14, 122.18], [0.49, 0.76, 1.05]),
-        ([122.63, 122.68, 122.72], [0.48, 0.74, 1.01]),
-        ([123.12, 123.16, 123.20], [0.43, 0.69, 0.96]),
-        ([123.56, 123.62, 123.68], [0.47, 0.71, 0.93]),
-    ]
-    for bx, by in batas_kab:
-        ax_reg.plot(bx, by, linestyle="--", color="#5D4037", linewidth=1.0)
+    legend_handles = _gambar_garis_pantai_gorontalo_akurat(ax_reg, lon_min, lon_max, lat_min, lat_max)
 
-    ax_reg.text(121.48, 0.75, "KAB.\nPOHUWATO", fontsize=7.0, ha="center", va="center", color="#3E2723", fontweight="bold")
-    ax_reg.text(122.38, 0.77, "KAB.\nBOALEMO", fontsize=7.3, ha="center", va="center", color="#1B2631", fontweight="bold")
-    ax_reg.text(122.90, 0.73, "KAB.\nGORONTALO", fontsize=6.8, ha="center", va="center", color="#3E2723", fontweight="bold")
-    ax_reg.text(123.36, 0.70, "BONE\nBOLANGO", fontsize=6.9, ha="center", va="center", color="#3E2723", fontweight="bold")
-    ax_reg.text(124.15, 0.80, "BOLAANG\nMONGONDOW", fontsize=7.0, ha="center", va="center", color="#3E2723")
-
-    ax_reg.text(122.40, 1.24, "L A U T   S U L A W E S I", fontsize=8.5, fontstyle="italic", fontweight="bold", color="#154360", ha="center")
-    ax_reg.text(122.90, 0.25, "T E L U K   T O M I N I", fontsize=8.5, fontstyle="italic", fontweight="bold", color="#154360", ha="center")
+    ax_reg.text(122.35, 1.24, "L A U T   S U L A W E S I", fontsize=8.5, fontstyle="italic", fontweight="bold", color="#154360", ha="center", zorder=4)
+    ax_reg.text(122.85, 0.25, "T E L U K   T O M I N I", fontsize=8.5, fontstyle="italic", fontweight="bold", color="#154360", ha="center", zorder=4)
 
     # Poligon miniatur AOI pada inset
     for ring in aoi_rings:
-        ax_reg.fill(ring[:, 0], ring[:, 1], facecolor="#D50000", edgecolor="#D50000", alpha=0.85, zorder=6)
+        ax_reg.fill(ring[:, 0], ring[:, 1], facecolor="#D50000", edgecolor="#D50000", alpha=0.85, zorder=7)
     box_w = max(0.14, (xmax - xmin) * 2.8)
     box_h = max(0.12, (ymax - ymin) * 2.8)
-    ax_reg.add_patch(patches.Rectangle((xc - box_w / 2, yc - box_h / 2), box_w, box_h, fill=False, edgecolor="#D50000", linewidth=2.2, zorder=6, label="Lokasi Blok Kajian (AOI)"))
+    rect_aoi = patches.Rectangle(
+        (xc - box_w / 2, yc - box_h / 2), box_w, box_h,
+        fill=False, edgecolor="#D50000", linewidth=2.2, zorder=7, label="Lokasi Blok Kajian (AOI)"
+    )
+    ax_reg.add_patch(rect_aoi)
+    legend_handles.append(rect_aoi)
+
+    # Penempatan kotak anotasi lokasi proyek otomatis agar tidak keluar bingkai
+    offset_x_teks = xc - 0.72 if xc > 122.0 else xc + 0.35
+    offset_y_teks = yc - 0.23 if yc > 0.45 else yc + 0.22
     ax_reg.annotate(
         f"LOKASI PROYEK\n({yc:.3f}°LU, {xc:.3f}°BT)",
-        xy=(xc, yc), xytext=(xc - 0.75, yc - 0.23),
+        xy=(xc, yc), xytext=(offset_x_teks, offset_y_teks),
         arrowprops=dict(arrowstyle="->", color="#D50000", lw=1.4),
-        fontsize=7.3, fontweight="bold", color="#B71C1C",
-        bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#D50000", alpha=0.95), zorder=8
+        fontsize=7.2, fontweight="bold", color="#B71C1C",
+        bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#D50000", alpha=0.95), zorder=9
     )
 
-    ax_reg.set_xlim(120.85, 124.65)
-    ax_reg.set_ylim(0.18, 1.38)
+    ax_reg.set_xlim(lon_min, lon_max)
+    ax_reg.set_ylim(lat_min, lat_max)
     ax_reg.set_title("A. Peta Inset Regional Provinsi Gorontalo & Lengan Utara Sulawesi", fontsize=9.5, fontweight="bold", color="#122B4E")
     ax_reg.set_xlabel("Bujur Timur (°BT)", fontsize=8)
     ax_reg.set_ylabel("Lintang Utara (°LU)", fontsize=8)
     ax_reg.tick_params(labelsize=7.5)
     ax_reg.grid(True, linestyle=":", alpha=0.55)
-    ax_reg.legend(loc="lower right", fontsize=7.2, framealpha=0.95)
+    ax_reg.legend(handles=legend_handles, loc="lower right", fontsize=7.0, framealpha=0.95)
 
     # Panel B: Geometri Poligon Asli Blok Kajian (SHP) + Sebaran Klaster Target
     ax_lok.set_facecolor("#F4F6F7")
@@ -1254,7 +1380,6 @@ def gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan):
             if len(sub_koridor) == 0:
                 sub_koridor = df_singkapan.copy()
             sub_koridor = sub_koridor.sort_values("lon").reset_index(drop=True)
-            # Penempatan kotak label 4 tingkat agar tidak ada satupun yang saling bertumpuk
             y_tiers = [14, 34, 54, 74]
             x_shifts = [-28, 12, -16, 28]
             for idx_k, (_, r) in enumerate(sub_koridor.iterrows()):
@@ -1350,7 +1475,6 @@ def gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan, aoi_rings):
             ax.scatter(df_float["lon"], df_float["lat"], c="#00E5FF", edgecolor="black", s=55, label="Float / Sedimen")
         sub_sorted = sub_df.sort_values("lon").reset_index(drop=True)
         ax.scatter(sub_sorted["lon"], sub_sorted["lat"], c="#FF1744", edgecolor="white", s=130, marker="^", label="Singkapan Target", zorder=6)
-        # Penempatan label menjauh ke kiri-atas dan kanan-bawah agar 100% terpisah
         offsets_k = [(-78, 22), (18, -28), (18, 24), (-78, -28)]
         for idx_k, (_, r) in enumerate(sub_sorted.iterrows()):
             ox, oy = offsets_k[idx_k % len(offsets_k)]
