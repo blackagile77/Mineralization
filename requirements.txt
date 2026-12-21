@@ -11,3 +11,6 @@ plotly
 matplotlib
 Pillow
 python-docx
+google-genai
+pydantic
+openpyxl
