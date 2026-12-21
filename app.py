@@ -3546,8 +3546,9 @@ def jalankan_pemodelan_gee(
     # 3. COPERNICUS DEM & HIDROLOGI
     dem = ee.ImageCollection("COPERNICUS/DEM/GLO30").filterBounds(aoi_geom).select("DEM").mosaic().clip(aoi_geom).rename("dem")
     slope = ee.Terrain.slope(dem)
+    slope_rad = slope.max(0.5).multiply(np.pi / 180.0)
     merit_acc = ee.Image("MERIT/Hydro/v1_0_1").select("upa").clip(aoi_geom).unmask(0.01)
-    spi = norm_p(merit_acc.add(0.01).log().multiply(slope.max(0.5).radians().tan().add(0.001).log()).rename("spi"), "spi")
+    spi = norm_p(merit_acc.add(0.01).log().multiply(slope_rad.tan().add(0.001).log()).rename("spi"), "spi")
 
     # 4. SENTINEL-1 SAR (STRUKTUR SESAR ORDE-1 & ORDE-2)
     s1 = (
