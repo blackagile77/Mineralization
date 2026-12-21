@@ -3506,7 +3506,7 @@ def jalankan_pemodelan_gee(_gdf_aoi_json, _gdf_float_json, scale_m, has_fl):
     tir_si = l8.select("ST_B10").multiply(0.00341802).add(149.0)
     silica = norm_p(swir_si.multiply(0.65).add(norm_p(tir_si.rename("t"), "t").multiply(0.35)).rename("silica"), "silica")
 
-  # 4. SENTINEL-1 SAR (STRUKTUR SESAR ORDE-1 & ORDE-2)
+# 4. SENTINEL-1 SAR (STRUKTUR SESAR ORDE-1 & ORDE-2)
     s1 = (
         ee.ImageCollection("COPERNICUS/S1_GRD")
         .filterBounds(aoi_geom)
