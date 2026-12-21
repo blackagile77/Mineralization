@@ -239,6 +239,7 @@ with st.sidebar:
     st.divider()
     if st.button("🚪 Keluar / Kunci Aplikasi", use_container_width=True):
         st.session_state["terautentikasi"] = False
+        st.session_state["akses_unduh_laporan"] = False
         st.rerun()
 
 # ==============================================================================
@@ -1612,7 +1613,7 @@ if "hasil_prospeksi" in st.session_state:
         c3.download_button("📥 Unduh GeoTIFF 13-Band (10–15 m)", res["tif_bytes"], "Hasil_Prospeksi_Geologi_Presisi10m.tif")
 
     # ==========================================================================
-    # PEMBUATAN & UNDUHAN LAPORAN WORD (.DOCX) DENGAN AUTO-RELOAD MODUL
+    # PEMBUATAN & UNDUHAN LAPORAN WORD (.DOCX) DENGAN KUNCI PASSWORD DOKUMEN
     # ==========================================================================
     st.divider()
     st.subheader("📄 Laporan Teknis Geologi & Kartografi Lengkap (.docx)")
@@ -1642,10 +1643,33 @@ if "hasil_prospeksi" in st.session_state:
             st.session_state["docx_filename_siap"] = f"Laporan_Kajian_Geologi_Prospeksi_{res['nama_proyek'].replace(' ', '_')}.docx"
 
     with col_doc2:
-        st.download_button(
-            label="📥 Unduh Laporan Teknis Lengkap (.docx)",
-            data=st.session_state["docx_bytes_siap"],
-            file_name=st.session_state["docx_filename_siap"],
-            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            use_container_width=True
-        )
+        if not st.session_state.get("akses_unduh_laporan", False):
+            with st.form("form_password_laporan"):
+                pw_laporan = st.text_input(
+                    "🔐 Masukkan Password Dokumen untuk Membuka Unduhan Laporan (.docx):",
+                    type="password",
+                    placeholder="Password khusus unduh laporan..."
+                )
+                buka_laporan = st.form_submit_button("🔓 Buka Kunci Unduhan Laporan", use_container_width=True)
+
+            if buka_laporan:
+                target_pw_doc = st.secrets.get("DOC_PASSWORD", "laporan2026")
+                if hmac.compare_digest(pw_laporan, target_pw_doc):
+                    st.session_state["akses_unduh_laporan"] = True
+                    st.rerun()
+                else:
+                    st.error("❌ Password dokumen salah. Unduhan laporan tetap terkunci.")
+        else:
+            c_dl, c_lock = st.columns([3, 1])
+            with c_dl:
+                st.download_button(
+                    label="📥 Unduh Laporan Teknis Lengkap (.docx)",
+                    data=st.session_state["docx_bytes_siap"],
+                    file_name=st.session_state["docx_filename_siap"],
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    use_container_width=True
+                )
+            with c_lock:
+                if st.button("🔒 Kunci Lagi", use_container_width=True):
+                    st.session_state["akses_unduh_laporan"] = False
+                    st.rerun()
