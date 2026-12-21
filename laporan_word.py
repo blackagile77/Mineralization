@@ -98,7 +98,6 @@ def _cek_nilai_kosong(val):
 
 
 def _format_info_hulu(jarak_hulu, naik_elev):
-    """Memformat keterangan pelacakan hulu agar tidak muncul placeholder '- m (+- m)'."""
     j_kosong = _cek_nilai_kosong(jarak_hulu)
     e_kosong = _cek_nilai_kosong(naik_elev)
     if j_kosong and e_kosong:
@@ -1328,6 +1327,8 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
             ax2.scatter(sub_f["lon"], sub_f["lat"], c="#00E5FF", edgecolor="black", s=60, marker="o", label="Titik Aluvial / Jebakan Sungai", zorder=5)
             for idx_f, (_, rf) in enumerate(sub_f.iterrows()):
                 ox, oy = offsets_zig[(idx_f + 1) % len(offsets_zig)]
+                if rf["lon"] > xmin + 0.85 * (xmax - xmin) and ox > 0:
+                    ox = -68
                 lbl_f = _ringkas_kode_label(rf.get("kode", f"AL-{idx_f+1}")) or f"AL-{idx_f+1}"
                 ax2.annotate(
                     lbl_f, (rf["lon"], rf["lat"]), xytext=(ox, oy), textcoords="offset points",
@@ -1341,6 +1342,8 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
             ax2.scatter(sub_s["lon"], sub_s["lat"], c="#FF1744", edgecolor="white", s=110, marker="^", label="Target Primer / Singkapan", zorder=6)
             for idx_pt, (_, r) in enumerate(sub_s.iterrows()):
                 ox, oy = offsets_zig[idx_pt % len(offsets_zig)]
+                if r["lon"] > xmin + 0.85 * (xmax - xmin) and ox > 0:
+                    ox = -68
                 lbl_pendek = _ringkas_kode_label(r.get("kode", f"ST-{idx_pt+1}")) or f"ST-{idx_pt+1}"
                 ax2.annotate(
                     lbl_pendek, (r["lon"], r["lat"]), xytext=(ox, oy), textcoords="offset points",
@@ -1509,6 +1512,8 @@ def gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan, aoi_rings):
         ax.scatter(sub_f["lon"], sub_f["lat"], c="#00E5FF", edgecolor="black", s=68, marker="o", label=f"Titik Aluvial / Sungai ({len(sub_f)} Titik)", zorder=5)
         for idx_f, (_, rf) in enumerate(sub_f.iterrows()):
             ox, oy = offsets_k[(idx_f + 1) % len(offsets_k)]
+            if rf["lon"] > xmin + 0.85 * (xmax - xmin) and ox > 0:
+                ox = -72
             lbl_f = _ringkas_kode_label(rf.get("kode", f"AL-{idx_f+1}")) or f"AL-{idx_f+1}"
             ax.annotate(
                 lbl_f, (rf["lon"], rf["lat"]), xytext=(ox, oy), textcoords="offset points",
@@ -1522,6 +1527,8 @@ def gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan, aoi_rings):
         ax.scatter(sub_s["lon"], sub_s["lat"], c="#FF1744", edgecolor="white", s=125, marker="^", label=f"Target Primer / Singkapan ({len(sub_s)} Titik)", zorder=6)
         for idx_k, (_, r) in enumerate(sub_s.iterrows()):
             ox, oy = offsets_k[idx_k % len(offsets_k)]
+            if r["lon"] > xmin + 0.85 * (xmax - xmin) and ox > 0:
+                ox = -72
             lbl_k = _ringkas_kode_label(r.get("kode", f"ST-{idx_k+1}")) or f"ST-{idx_k+1}"
             ax.annotate(
                 lbl_k, (r["lon"], r["lat"]), xytext=(ox, oy), textcoords="offset points",
@@ -1540,8 +1547,8 @@ def gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan, aoi_rings):
 
 
 def gambar_log_vertikal_stasiun(kode_st, lit_st, tebal_sap_st, elev_st, jenis_titik="PRIMER"):
-    fig, ax = plt.subplots(figsize=(8.6, 3.45))
-    ax.set_xlim(0, 10.5)
+    fig, ax = plt.subplots(figsize=(8.8, 3.65))
+    ax.set_xlim(0, 11.4)
     ax.set_ylim(51.5, -2.2)
     ax.axis("off")
 
@@ -1569,9 +1576,21 @@ def gambar_log_vertikal_stasiun(kode_st, lit_st, tebal_sap_st, elev_st, jenis_ti
         judul_log = f"Model Log Penampang Litologi Primer 1D (0 - 50 m) — Stasiun {kode_st} (Elevasi {elev_st:.1f} mdpl)"
 
     for d0, d1, col, desk in lapisan:
-        ax.add_patch(patches.Rectangle((0.4, d0), 1.8, d1 - d0, facecolor=col, edgecolor="black", lw=1.0))
-        ax.add_patch(patches.Rectangle((2.2, d0), 8.0, d1 - d0, facecolor="#F8F9F9", edgecolor="black", lw=0.7))
-        ax.text(2.4, (d0 + d1) / 2.0, desk, va="center", ha="left", fontsize=7.5, fontweight="bold", color="#1B2631")
+        tinggi = d1 - d0
+        ax.add_patch(patches.Rectangle((0.3, d0), 1.7, tinggi, facecolor=col, edgecolor="black", lw=1.0))
+        ax.add_patch(patches.Rectangle((2.0, d0), 9.1, tinggi, facecolor="#F8F9F9", edgecolor="black", lw=0.7))
+
+        if tinggi <= 3.5:
+            teks_rapi = desk
+            ukuran_font = 7.2
+        else:
+            teks_rapi = textwrap.fill(desk, width=82)
+            ukuran_font = 7.3
+
+        ax.text(
+            2.18, (d0 + d1) / 2.0, teks_rapi,
+            va="center", ha="left", fontsize=ukuran_font, fontweight="bold", color="#1B2631"
+        )
 
     ax.set_title(judul_log, fontsize=9.2, fontweight="bold", color="#122B4E", pad=6)
     buf = io.BytesIO()
@@ -1686,7 +1705,6 @@ def buat_laporan_word(
     data_raster["aoi_rings"] = aoi_rings
     data_raster = _bangun_raster_terkalibrasi(data_raster, extent, df_singkapan, df_float)
 
-    # Konfigurasi Section 0 (Halaman Sampul & Bagian Awal: Halaman Romawi i, ii, iii...)
     sec0 = doc.sections[0]
     sec0.top_margin = Inches(1.0)
     sec0.bottom_margin = Inches(1.0)
@@ -1731,7 +1749,6 @@ def buat_laporan_word(
     luas_prospek_sedang_ha = max(luas_ha * 0.14, float(np.mean((mpi >= 0.55) & (mpi < 0.70))) * luas_ha)
     tebal_saprolit_rata = float(np.nanmean(saprolit))
 
-    # Hanya gunakan fallback jika BOTH df_float dan df_trap benar-benar kosong
     if (df_float is None or len(df_float) == 0) and df_singkapan is not None and len(df_singkapan) > 0:
         rows_fl = []
         counter_fl = 1
@@ -2585,12 +2602,6 @@ def buat_laporan_word(
 # 5. ADAPTER / WRAPPER KOMPATIBILITAS DENGAN APP.PY (MEMISAHKAN PRIMER & ALUVIAL)
 # ==============================================================================
 def _ekstrak_argumen_app(args, kwargs):
-    """
-    Menangkap argumen persis sesuai urutan pemanggilan di app.py:
-    - args: (nama_proyek, area_km2, auto_scale, bounds, dem_arr, mpi_arr, lit_arr,
-             iron_arr, clay_arr, silica_arr, struct_arr, history_arr, soil_arr, spi_arr,
-             df_geologi_auto, df_float, df_outcrop, df_recon, df_trap, gambar_laporan)
-    """
     data_raster = {}
     nama_proyek = kwargs.get("nama_proyek") or "Prospeksi Mineral & Emas Terpadu"
     lokasi_admin = kwargs.get("lokasi_admin") or "Provinsi Gorontalo"
@@ -2608,7 +2619,6 @@ def _ekstrak_argumen_app(args, kwargs):
             if nama_proyek == "Prospeksi Mineral & Emas Terpadu":
                 nama_proyek = item.strip()
         elif hasattr(item, "left") and hasattr(item, "right") and hasattr(item, "bottom") and hasattr(item, "top"):
-            # rasterio.coords.BoundingBox
             extent_terdeteksi = [float(item.left), float(item.right), float(item.bottom), float(item.top)]
         elif hasattr(item, "total_bounds"):
             b = item.total_bounds
@@ -2621,7 +2631,6 @@ def _ekstrak_argumen_app(args, kwargs):
         elif isinstance(item, pd.DataFrame):
             df_list.append(item)
 
-    # Ekstrak gdf_aoi dan paket_data_tabs dari kwargs
     if kwargs.get("gdf_aoi") is not None:
         gdf_aoi = kwargs["gdf_aoi"]
         rings_baru = _ekstrak_poligon_aoi_dari_objek(gdf_aoi)
@@ -2645,12 +2654,10 @@ def _ekstrak_argumen_app(args, kwargs):
             if "interpretasi_ai" in tabs_ai["2_Singkapan_Tebing"].columns:
                 hasil_ai_list.extend(tabs_ai["2_Singkapan_Tebing"]["interpretasi_ai"].dropna().astype(str).tolist())
 
-    # Pemetaan array 2D berdasarkan urutan pengiriman dari app.py
     if len(arr_list) >= 2:
         data_raster["dem"] = _pastikan_array_2d(arr_list[0])
         data_raster["mpi"] = _pastikan_array_2d(arr_list[1])
     if len(arr_list) >= 7:
-        # Urutan pada buat_dokumen_word_lengkap: dem, mpi, lit, iron, clay, silica, struct, history, soil, spi
         data_raster["alt_oksida"] = _pastikan_array_2d(arr_list[3])
         data_raster["alt_argilik"] = _pastikan_array_2d(arr_list[4])
         data_raster["alt_silika"] = _pastikan_array_2d(arr_list[5])
@@ -2659,13 +2666,11 @@ def _ekstrak_argumen_app(args, kwargs):
             soil_norm = _pastikan_array_2d(arr_list[8])
             data_raster["saprolit"] = 4.0 + soil_norm * 12.0
 
-    # Identifikasi tegas 4 DataFrame: df_float, df_outcrop, df_recon, df_trap
     df_float_raw = pd.DataFrame()
     df_outcrop_raw = pd.DataFrame()
     df_recon_raw = pd.DataFrame()
     df_trap_raw = pd.DataFrame()
 
-    # Dalam pemanggilan app.py, df_list selalu berisi [df_geologi_auto, df_float, df_outcrop, df_recon, df_trap]
     if len(df_list) >= 5:
         df_float_raw = df_list[1].copy()
         df_outcrop_raw = df_list[2].copy()
@@ -2685,9 +2690,6 @@ def _ekstrak_argumen_app(args, kwargs):
                 else:
                     df_recon_raw = df_cand.copy()
 
-    # Pisahkan secara tegas:
-    # 1. df_singkapan = SELURUH TITIK PRIMER (df_outcrop jika ada, atau df_recon jika mode belum survei)
-    # 2. df_float     = SELURUH TITIK ALUVIAL (df_float jika ada, atau df_trap jika mode belum survei)
     if not df_outcrop_raw.empty:
         df_singkapan = df_outcrop_raw.copy()
         df_singkapan["lat"] = df_singkapan["lat_target"]
