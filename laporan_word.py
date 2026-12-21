@@ -1665,19 +1665,127 @@ def buat_laporan_word(
 # ==============================================================================
 # 5. ADAPTER / WRAPPER KOMPATIBILITAS DENGAN APP.PY
 # ==============================================================================
-def buat_gambar_peta_dan_grafik_laporan(
-    data_raster=None,
-    df_float=None,
-    df_singkapan=None,
-    lokasi_admin="Kabupaten Boalemo / Bone Bolango, Gorontalo",
-    *args,
-    **kwargs,
-):
+def _ekstrak_argumen_app(args, kwargs):
     """
-    Wrapper agar pemanggilan `buat_gambar_peta_dan_grafik_laporan` di app.py
-    langsung menghasilkan dictionary berisi seluruh buffer peta & grafik terbaru.
+    Mendeteksi secara otomatis objek raster (dict/ndarray), AOI (GeoDataFrame/bounds),
+    DataFrame lapangan (float, singkapan, tanah), serta teks proyek dari argumen app.py.
     """
-    data_raster = data_raster or kwargs.get("raster_dict") or kwargs.get("hasil_raster") or {}
+    data_raster = {}
+    df_float = kwargs.get("df_float") if kwargs.get("df_float") is not None else kwargs.get("float_df")
+    df_singkapan = kwargs.get("df_singkapan") if kwargs.get("df_singkapan") is not None else kwargs.get("singkapan_df")
+    df_tanah = kwargs.get("df_tanah") if kwargs.get("df_tanah") is not None else kwargs.get("tanah_df")
+    hasil_ai_list = kwargs.get("hasil_ai_list") or kwargs.get("analisis_ai") or []
+    nama_proyek = kwargs.get("nama_proyek") or kwargs.get("judul_proyek") or "Prospeksi Mineral & Emas Terpadu"
+    lokasi_admin = kwargs.get("lokasi_admin") or kwargs.get("lokasi") or "Provinsi Gorontalo"
+    extent_terdeteksi = None
+
+    semua_kandidat = list(args) + list(kwargs.values())
+
+    for item in semua_kandidat:
+        if item is None:
+            continue
+        # 1. Jika dictionary (bisa raster_dict atau paket_data_tabs)
+        if isinstance(item, dict):
+            if any(k in item for k in ["dem", "mpi", "extent", "bounds", "saprolit", "geologi", "alt_oksida"]):
+                data_raster.update(item)
+            elif any(k in item for k in ["tab1", "tab2", "tab3", "float", "singkapan", "tanah"]):
+                if df_float is None:
+                    df_float = item.get("tab1") or item.get("float")
+                if df_singkapan is None:
+                    df_singkapan = item.get("tab2") or item.get("singkapan")
+                if df_tanah is None:
+                    df_tanah = item.get("tab3") or item.get("tanah")
+        # 2. Jika GeoDataFrame (misal gdf_aoi) -> ambil total_bounds sebagai extent
+        elif hasattr(item, "total_bounds"):
+            b = item.total_bounds  # [minx, miny, maxx, maxy]
+            extent_terdeteksi = [float(b[0]), float(b[2]), float(b[1]), float(b[3])]
+            if isinstance(item, pd.DataFrame) and len(item) > 0:
+                cols = " ".join([str(c).lower() for c in item.columns])
+                if "sumber_float" in cols or "skor_mpi" in cols or "klaster" in cols:
+                    df_singkapan = item
+        # 3. Jika DataFrame biasa (tab float, target singkapan, atau tanah)
+        elif isinstance(item, pd.DataFrame):
+            cols = " ".join([str(c).lower() for c in item.columns])
+            if "sumber_float" in cols or "skor_mpi" in cols or "klaster" in cols:
+                df_singkapan = item
+            elif "kebulatan" in cols or "float" in cols:
+                df_float = item
+            elif "tekstur" in cols or "warna" in cols or "tanah" in cols:
+                df_tanah = item
+            elif df_singkapan is None:
+                df_singkapan = item
+            elif df_float is None:
+                df_float = item
+            elif df_tanah is None:
+                df_tanah = item
+        # 4. Jika list/tuple 4 angka -> kemungkinan extent/bounds
+        elif isinstance(item, (list, tuple)) and len(item) == 4 and all(isinstance(x, (int, float)) for x in item):
+            extent_terdeteksi = [float(item[0]), float(item[1]), float(item[2]), float(item[3])]
+        # 5. Jika list teks AI
+        elif isinstance(item, list) and len(item) > 0 and isinstance(item[0], str):
+            hasil_ai_list = item
+        # 6. Jika string nama proyek / lokasi
+        elif isinstance(item, str) and len(item.strip()) > 0:
+            if nama_proyek == "Prospeksi Mineral & Emas Terpadu":
+                nama_proyek = item.strip()
+            elif lokasi_admin == "Provinsi Gorontalo":
+                lokasi_admin = item.strip()
+
+    # Normalisasi kunci extent di dalam data_raster
+    if "extent" not in data_raster:
+        if "bounds" in data_raster and len(data_raster["bounds"]) == 4:
+            b = data_raster["bounds"]
+            # Cek apakah format [xmin, ymin, xmax, ymax] atau [xmin, xmax, ymin, ymax]
+            if b[1] < b[2] and b[0] > 90 and b[2] > 90:
+                data_raster["extent"] = [float(b[0]), float(b[2]), float(b[1]), float(b[3])]
+            else:
+                data_raster["extent"] = [float(b[0]), float(b[1]), float(b[2]), float(b[3])]
+        elif extent_terdeteksi is not None:
+            data_raster["extent"] = extent_terdeteksi
+        elif df_singkapan is not None and "lon_target" in df_singkapan.columns and len(df_singkapan) > 0:
+            pad = 0.015
+            data_raster["extent"] = [
+                float(df_singkapan["lon_target"].min()) - pad,
+                float(df_singkapan["lon_target"].max()) + pad,
+                float(df_singkapan["lat_target"].min()) - pad,
+                float(df_singkapan["lat_target"].max()) + pad,
+            ]
+        else:
+            data_raster["extent"] = [122.25, 122.30, 0.50, 0.55]
+
+    # Samakan nama kolom lat/lon agar cocok dengan kolom app.py (lat_target / lon_target)
+    for df_tmp in [df_float, df_singkapan, df_tanah]:
+        if isinstance(df_tmp, pd.DataFrame):
+            if "lat" not in df_tmp.columns and "lat_target" in df_tmp.columns:
+                df_tmp["lat"] = df_tmp["lat_target"]
+            if "lon" not in df_tmp.columns and "lon_target" in df_tmp.columns:
+                df_tmp["lon"] = df_tmp["lon_target"]
+            if "kode" not in df_tmp.columns and "sumber_float" in df_tmp.columns:
+                df_tmp["kode"] = df_tmp["sumber_float"]
+            if "mpi" not in df_tmp.columns and "skor_mpi" in df_tmp.columns:
+                df_tmp["mpi"] = df_tmp["skor_mpi"]
+
+    return {
+        "nama_proyek": nama_proyek,
+        "lokasi_admin": lokasi_admin,
+        "data_raster": data_raster,
+        "df_float": df_float,
+        "df_singkapan": df_singkapan,
+        "df_tanah": df_tanah,
+        "hasil_ai_list": hasil_ai_list,
+    }
+
+
+def buat_gambar_peta_dan_grafik_laporan(*args, **kwargs):
+    """
+    Wrapper aman untuk `buat_gambar_peta_dan_grafik_laporan` dari app.py.
+    """
+    p = _ekstrak_argumen_app(args, kwargs)
+    data_raster = p["data_raster"]
+    df_float = p["df_float"]
+    df_singkapan = p["df_singkapan"]
+    lokasi_admin = p["lokasi_admin"]
+
     extent = data_raster.get("extent", [122.25, 122.30, 0.50, 0.55])
     info_lembar = deteksi_lembar_geologi(extent)
 
@@ -1717,59 +1825,17 @@ def buat_gambar_peta_dan_grafik_laporan(
 
 def buat_dokumen_word_lengkap(*args, **kwargs):
     """
-    Wrapper universal untuk `buat_dokumen_word_lengkap` dari app.py.
-    Menangani berbagai variasi urutan argumen maupun keyword arguments dari app.py.
+    Wrapper aman untuk `buat_dokumen_word_lengkap` dari app.py.
     """
-    nama_proyek = kwargs.get("nama_proyek") or kwargs.get("judul_proyek") or "Prospeksi Mineral & Emas Terpadu"
-    lokasi_admin = kwargs.get("lokasi_admin") or kwargs.get("lokasi") or "Provinsi Gorontalo"
-    data_raster = kwargs.get("data_raster") or kwargs.get("raster_dict") or kwargs.get("hasil_raster") or {}
-    df_float = kwargs.get("df_float") if kwargs.get("df_float") is not None else kwargs.get("float_df")
-    df_singkapan = kwargs.get("df_singkapan") if kwargs.get("df_singkapan") is not None else kwargs.get("singkapan_df")
-    df_tanah = kwargs.get("df_tanah") if kwargs.get("df_tanah") is not None else kwargs.get("tanah_df")
-    hasil_ai_list = kwargs.get("hasil_ai_list") or kwargs.get("analisis_ai") or []
-    info_tambahan = kwargs.get("info_tambahan") or {}
-
-    # Jika app.py mengirim argumen secara posisional (*args)
-    for item in args:
-        if isinstance(item, dict) and ("mpi" in item or "dem" in item or "extent" in item):
-            data_raster = item
-        elif isinstance(item, pd.DataFrame):
-            cols = " ".join([str(c).lower() for c in item.columns])
-            if "kebulatan" in cols or "float" in cols:
-                df_float = item
-            elif "tekstur" in cols or "warna" in cols or "tanah" in cols:
-                df_tanah = item
-            elif df_singkapan is None:
-                df_singkapan = item
-            elif df_float is None:
-                df_float = item
-            else:
-                df_tanah = item
-        elif isinstance(item, list):
-            hasil_ai_list = item
-        elif isinstance(item, str):
-            if nama_proyek == "Prospeksi Mineral & Emas Terpadu":
-                nama_proyek = item
-            else:
-                lokasi_admin = item
-
-    # Jika app.py mengirim paket_data_tabs (dictionary berisi 3 tab Excel)
-    paket_tabs = kwargs.get("paket_data_tabs") or kwargs.get("tabs_ai")
-    if isinstance(paket_tabs, dict):
-        if df_float is None:
-            df_float = paket_tabs.get("tab1") or paket_tabs.get("float")
-        if df_singkapan is None:
-            df_singkapan = paket_tabs.get("tab2") or paket_tabs.get("singkapan")
-        if df_tanah is None:
-            df_tanah = paket_tabs.get("tab3") or paket_tabs.get("tanah")
-
+    p = _ekstrak_argumen_app(args, kwargs)
     return buat_laporan_word(
-        nama_proyek=nama_proyek,
-        lokasi_admin=lokasi_admin,
-        data_raster=data_raster,
-        df_float=df_float,
-        df_singkapan=df_singkapan,
-        df_tanah=df_tanah,
-        hasil_ai_list=hasil_ai_list,
-        info_tambahan=info_tambahan,
+        nama_proyek=p["nama_proyek"],
+        lokasi_admin=p["lokasi_admin"],
+        data_raster=p["data_raster"],
+        df_float=p["df_float"],
+        df_singkapan=p["df_singkapan"],
+        df_tanah=p["df_tanah"],
+        hasil_ai_list=p["hasil_ai_list"],
+        info_tambahan=kwargs,
+    )bahan,
     )
