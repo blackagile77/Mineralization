@@ -4,7 +4,7 @@ import pandas as pd
 from PIL import Image
 import openpyxl
 from pydantic import BaseModel, Field
-import os, zipfile, io, base64
+import os, zipfile, io, base64, time
 
 try:
     from google import genai
@@ -110,7 +110,7 @@ def ekspor_paket_tabs_ke_excel(data_tabs):
     buf.seek(0)
     return buf.getvalue()
 
-def kompres_gambar_ke_bytes(pil_img, max_size=1200, quality=88):
+def kompres_gambar_ke_bytes(pil_img, max_size=960, quality=85):
     img = pil_img.convert("RGB")
     img.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
@@ -118,13 +118,22 @@ def kompres_gambar_ke_bytes(pil_img, max_size=1200, quality=88):
     buf.seek(0)
     return img, buf
 
-def ambil_api_key_gemini():
+def ambil_daftar_api_key_gemini():
+    raw_keys = ""
     try:
-        if "GEMINI_API_KEY" in st.secrets:
-            return st.secrets["GEMINI_API_KEY"]
+        if "GEMINI_API_KEYS" in st.secrets:
+            raw_keys = str(st.secrets["GEMINI_API_KEYS"])
+        elif "GEMINI_API_KEY" in st.secrets:
+            raw_keys = str(st.secrets["GEMINI_API_KEY"])
     except Exception:
         pass
-    return os.environ.get("GEMINI_API_KEY", "")
+    if not raw_keys:
+        raw_keys = os.environ.get("GEMINI_API_KEYS") or os.environ.get("GEMINI_API_KEY", "")
+    return [k.strip() for k in raw_keys.replace("\n", ",").split(",") if k.strip()]
+
+def ambil_api_key_gemini():
+    keys = ambil_daftar_api_key_gemini()
+    return keys[0] if keys else ""
 
 def sel_kosong(val):
     if val is None:
@@ -135,51 +144,61 @@ def sel_kosong(val):
     return s in ("", "nan", "none", "null", "-")
 
 def panggil_gemini_vision_aman(client, contents, config):
-    # 1. Ambil daftar model yang benar-benar aktif pada API key Anda
-    model_aktif_api = []
-    try:
-        for m in client.models.list():
-            nama = getattr(m, "name", "").replace("models/", "")
-            aksi = getattr(m, "supported_actions", []) or []
-            if "gemini" in nama.lower() and ("generateContent" in aksi or not aksi):
-                # Hindari model khusus audio/embedding/imagen
-                if not any(x in nama.lower() for x in ["embedding", "imagen", "veo", "aqa", "tts", "audio"]):
-                    model_aktif_api.append(nama)
-    except Exception:
-        pass
+    daftar_keys = ambil_daftar_api_key_gemini()
+    if not daftar_keys:
+        raise RuntimeError("GEMINI_API_KEY belum diatur di secrets.")
 
-    # Urutkan prioritas model flash/pro terbaru yang ditemukan
-    prioritas = [m for m in model_aktif_api if "flash" in m.lower()] + \
-                [m for m in model_aktif_api if "pro" in m.lower()] + \
-                model_aktif_api
-
-    # Gabungkan dengan kandidat cadangan jika list() kosong
-    kandidat_model = list(dict.fromkeys(prioritas + [
+    # Model-model yang umumnya memiliki kuota Free Tier aktif
+    model_free_tier = [
+        "gemini-2.5-flash-lite",
         "gemini-2.5-flash",
-        "gemini-2.5-pro",
-        "gemini-3-flash-preview",
-        "gemini-3.1-flash-lite-preview",
-        "gemini-2.0-flash"
-    ]))
+        "gemini-2.0-flash",
+        "gemini-2.0-flash-lite",
+    ]
 
     error_terakhir = None
-    for nama_model in kandidat_model:
+    for idx_key, api_key in enumerate(daftar_keys):
+        klien_aktif = client if (idx_key == 0 and client is not None) else genai.Client(api_key=api_key)
+
+        # Cari juga model aktif dari API key ini (seperti seri helium / flash)
+        model_dinamis = []
         try:
-            return client.models.generate_content(
-                model=nama_model,
-                contents=contents,
-                config=config
-            )
-        except Exception as e:
-            error_terakhir = e
-            if "404" in str(e) or "NOT_FOUND" in str(e):
-                continue
-            raise e
-    raise RuntimeError(f"Model aktif di API Key: {model_aktif_api} | Error: {error_terakhir}")
+            for m in klien_aktif.models.list():
+                nama = getattr(m, "name", "").replace("models/", "")
+                aksi = getattr(m, "supported_actions", []) or []
+                if "gemini" in nama.lower() and ("generateContent" in aksi or not aksi):
+                    if any(k in nama.lower() for k in ["helium", "flash"]) and not any(
+                        x in nama.lower() for x in ["embedding", "imagen", "veo", "aqa", "tts", "audio"]
+                    ):
+                        model_dinamis.append(nama)
+        except Exception:
+            pass
+
+        # Prioritaskan helium terlebih dahulu, lalu flash dinamis, lalu daftar standar
+        model_helium = [m for m in model_dinamis if "helium" in m.lower()]
+        model_flash = [m for m in model_dinamis if "flash" in m.lower()]
+        kandidat_model = list(dict.fromkeys(model_helium + model_flash + model_free_tier))
+
+        for nama_model in kandidat_model:
+            try:
+                return klien_aktif.models.generate_content(
+                    model=nama_model,
+                    contents=contents,
+                    config=config
+                )
+            except Exception as e:
+                error_terakhir = e
+                err_str = str(e)
+                # Jika model tidak ditemukan (404) atau kuota model ini 0/penuh (429), lanjut otomatis ke model/key berikutnya
+                if any(kode in err_str for kode in ["404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED"]):
+                    continue
+                raise e
+
+    raise RuntimeError(f"Semua model/API key free tier mencapai batas kuota. Detail: {error_terakhir}")
 
 def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
-    api_key = ambil_api_key_gemini()
-    client = genai.Client(api_key=api_key) if (HAS_GENAI and api_key) else None
+    daftar_keys = ambil_daftar_api_key_gemini()
+    client = genai.Client(api_key=daftar_keys[0]) if (HAS_GENAI and daftar_keys) else None
 
     bobot_map = {"Angular": 1.0, "Sub-Angular": 0.9, "Sub-Rounded": 0.6, "Rounded": 0.3}
     target_tabs = ["1_Data_Float", "2_Singkapan_Tebing", "3_Profil_Tanah"]
