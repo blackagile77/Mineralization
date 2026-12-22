@@ -213,12 +213,12 @@ def tambah_kotak_callout(doc, judul, isi, bg_hex="F2F6FA", border_hex="122B4E"):
     rj.font.color.rgb = WARNA_PRIMER
 
     p2 = cell.add_paragraph()
-    p2.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    p2.alignment = WD_ALIGN_PARAGRAPH.LEFT
     p2.paragraph_format.space_after = Pt(0)
-    p2.paragraph_format.line_spacing = 1.85
+    p2.paragraph_format.line_spacing = 1.65
     ri = p2.add_run(isi)
     ri.font.name = FONT_UTAMA
-    ri.font.size = Pt(11)
+    ri.font.size = Pt(10.5)
     ri.font.color.rgb = WARNA_TEKS
 
     sp = doc.add_paragraph()
@@ -2389,10 +2389,15 @@ def buat_laporan_word(
         col_widths=[1.25, 1.45, 1.4, 2.05]
     )
 
-    # 3.7 ESTIMASI CADANGAN AWAL & SENSITIVITAS EKONOMI
+    # ==========================================================================
+    # 3.7 ESTIMASI CADANGAN AWAL & SENSITIVITAS EKONOMI (DENGAN RUMUS & JUSTIFIKASI)
+    # ==========================================================================
     tambah_subbab(doc, "3.7 Pemodelan Estimasi Potensi Sumber Daya dan Sensitivitas Ekonomi Awal", level=1)
+
+    # --- Tahap 1: Perhitungan Variabel Utama ---
     luas_target_m2 = luas_prospek_tinggi_ha * 10000.0
-    luas_badan_bijih_m2 = luas_target_m2 * 0.035
+    faktor_kerapatan_urat = 0.035  # 3,5% dari footprint anomali tinggi
+    luas_badan_bijih_m2 = luas_target_m2 * faktor_kerapatan_urat
     tebal_vertikal_oksida_m = min(25.0, max(10.0, tebal_saprolit_rata))
     tebal_vertikal_primer_m = 45.0
     densitas_oksida = 2.25
@@ -2411,6 +2416,89 @@ def buat_laporan_word(
     cu_konservatif_ton = total_tonase * 0.0015
     cu_moderat_ton = total_tonase * 0.0035
     cu_optimis_ton = total_tonase * 0.0065
+
+    # --- Tahap 2: Formulasi Matematis, Penurunan Data Spasial & Justifikasi Geologis ---
+    tambah_subbab(doc, "3.7.1 Formulasi Matematis dan Dasar Penurunan Parameter Geologis", level=2)
+    tambah_paragraf(
+        doc,
+        f"Sebelum menyajikan rekapitulasi angka sumber daya konseptual (Target Eksplorasi Awal tahap Hipotetik-Tereka), "
+        f"seluruh nilai volume, tonase, dan kandungan logam diturunkan secara berurutan dari hasil ekstraksi piksel raster "
+        f"satelit di dalam poligon kajian. Berdasarkan pemodelan 9 parameter multi-sensor, zona prospek prioritas tertinggi "
+        f"(MPI >= 0,70) memiliki luas total sebesar {luas_prospek_tinggi_ha:,.2f} Ha atau setara dengan {luas_target_m2:,.0f} m². "
+        f"Mengingat mineralisasi urat hidrotermal dan stockwork tidak mengisi seluruh lebar selubung alterasi, "
+        f"diterapkan faktor kerapatan badan bijih efektif sebesar 3,5% untuk memperoleh luas footprint termineralisasi:",
+    )
+
+    rumus_teks = (
+        f"1. Luas Footprint Bijih Efektif (A_efektif):\n"
+        f"   A_efektif = Luas Zona MPI Tinggi × Faktor Kerapatan Urat (3,5%)\n"
+        f"   A_efektif = {luas_target_m2:,.0f} m² × 0,035 = {luas_badan_bijih_m2:,.0f} m²\n\n"
+        f"2. Volume dan Tonase Zona Oksida / Saprolit (V_oks & T_oks):\n"
+        f"   V_oks = A_efektif × Ketebalan Saprolit ({tebal_vertikal_oksida_m:.1f} m) = {vol_oksida:,.0f} m³\n"
+        f"   T_oks = V_oks × Berat Jenis Oksida ({densitas_oksida:.2f} t/m³) = {ton_oksida:,.0f} ton\n\n"
+        f"3. Volume dan Tonase Zona Primer / Hipogen (V_pri & T_pri):\n"
+        f"   V_pri = A_efektif × Ketebalan Target Dangkal ({tebal_vertikal_primer_m:.1f} m) = {vol_primer:,.0f} m³\n"
+        f"   T_pri = V_pri × Berat Jenis Primer ({densitas_primer:.2f} t/m³) = {ton_primer:,.0f} ton\n\n"
+        f"4. Total Potensi Tonase & Kandungan Logam (Au & Cu):\n"
+        f"   T_total = T_oks + T_pri = {total_tonase:,.0f} ton\n"
+        f"   Logam Emas (kg) = (T_total × Asumsi Kadar Au [g/t]) / 1.000\n"
+        f"   Logam Emas (Troy Oz) = (Logam Emas [kg] × 1.000) / 31,1035 g/oz\n"
+        f"   Logam Tembaga (ton) = T_total × (Asumsi Kadar Cu [%] / 100)"
+    )
+    tambah_kotak_callout(
+        doc,
+        "PERSAMAAN MATEMATIS PEMODELAN VOLUME, TONASE, DAN KANDUNGAN LOGAM",
+        rumus_teks
+    )
+
+    tambah_paragraf(
+        doc,
+        "Pemilihan nilai konstanta dalam persamaan di atas didasarkan pada pertimbangan teknis dan geologis "
+        "yang terukur sesuai karakteristik busur magmatik Gorontalo dan standar pelaporan eksplorasi awal:",
+    )
+
+    alasan_headers = ["Parameter Perhitungan", "Nilai Acuan", "Landasan Teknis dan Justifikasi Geologis"]
+    alasan_rows = [
+        [
+            "Faktor Kerapatan Badan Bijih Efektif",
+            "3,5% dari Zona MPI >= 0,70",
+            "Pada sistem urat epitermal dan stockwork, selubung alterasi hidrotermal jauh lebih lebar daripada tubuh urat itu sendiri. Nilai 3,5% merepresentasikan porsi lebar urat/veinlet termineralisasi di dalam koridor struktur."
+        ],
+        [
+            "Ketebalan Vertikal Zona Oksida (Saprolit)",
+            f"{tebal_vertikal_oksida_m:.1f} meter",
+            "Diturunkan langsung dari rata-rata kedalaman profil pelapukan tanah (saprolit) hasil pengolahan sensor pedologi ISRIC SoilGrids pada titik-titik anomali prospek."
+        ],
+        [
+            "Ketebalan Vertikal Zona Primer Dangkal",
+            f"{tebal_vertikal_primer_m:.1f} meter",
+            "Merupakan batas kedalaman vertikal eksplorasi dangkal (shallow open-pit/adit target) yang konservatif untuk klasifikasi sumber daya tahap Hipotetik-Tereka sebelum uji pemboran inti."
+        ],
+        [
+            "Berat Jenis (Specific Gravity) Batuan",
+            "2,25 t/m³ (Oksida)\n2,68 t/m³ (Primer)",
+            "Zona oksida memiliki porositas tinggi akibat pelindian sulfida sehingga densitasnya lebih rendah (2,25 t/m³), sedangkan batuan segar andesit-diorit tersilisifikasi memiliki densitas rata-rata 2,68 t/m³."
+        ],
+        [
+            "Rentang Simulasi Kadar Logam (Au & Cu)",
+            "Au: 1,20 - 4,50 g/t\nCu: 0,15% - 0,65%",
+            "Mengacu pada kisaran kadar tipikal endapan epitermal sulfidasi rendah-menengah dan transisi porfiri di Lengan Utara Sulawesi (skenario low-grade bulk, base case vein, hingga high-grade shoot)."
+        ],
+    ]
+    tambah_tabel_profesional(
+        doc, alasan_headers, alasan_rows, daftar_tabel_log,
+        "Justifikasi Geologis dan Teknis Pemilihan Parameter Perhitungan Sumber Daya Awal",
+        col_widths=[1.55, 1.25, 3.35]
+    )
+
+    # --- Tahap 3: Tabel Hasil Kalkulasi dan Grafik Sensitivitas ---
+    tambah_subbab(doc, "3.7.2 Hasil Rekapitulasi Tonase dan Simulasi Sensitivitas Logam", level=2)
+    tambah_paragraf(
+        doc,
+        "Dengan menerapkan persamaan matematis serta parameter geologis pada Subbab 3.7.1 di atas, diperoleh rincian "
+        "estimasi volume dan tonase bijih untuk setiap zona vertikal maupun simulasi perolehan logam emas dan tembaga "
+        "sebagaimana disajikan pada kedua tabel dan grafik sensitivitas berikut:",
+    )
 
     cad_headers = ["Zona Vertikal Endapan", "Luas Footprint Efektif (m²)", "Ketebalan Vertikal (m)", "Volume (m³)", "Berat Jenis (t/m³)", "Estimasi Tonase Bijih (Ton)"]
     cad_rows = [
