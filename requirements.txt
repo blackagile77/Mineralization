@@ -12,4 +12,4 @@ pillow
 openpyxl
 pydantic
 python-docx
-google-genai
+google-genai>=1.0.0
