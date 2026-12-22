@@ -14,6 +14,7 @@ from vision_ai import (
     buat_template_paket_lapangan_zip,
     ekspor_paket_tabs_ke_excel,
     ekstrak_paket_lapangan_zip,
+    render_form_input_lapangan_web,
     sel_kosong,
     standarisasi_kebulatan
 )
@@ -85,10 +86,10 @@ if not cek_password():
 # JUDUL UTAMA APLIKASI (Hanya muncul setelah berhasil login)
 # ==============================================================================
 st.title("⛏️ Pemodelan Prospeksi Emas 2D/3D, Sejarah Struktur Bumi & Geologi Satelit")
-st.caption("Integrasi Multi-Sensor: Resolusi Tinggi 10–15 m, Hidrologi Priority-Flood & Spektral, Paket Lapangan 3-Tab + Auto-Fill Vision AI + Garmin 76S & Laporan Word Lengkap")
+st.caption("Integrasi Multi-Sensor: Resolusi Tinggi 10–15 m, Hidrologi Priority-Flood & Spektral, Input Form Web / Paket 3-Tab + Auto-Fill Vision AI + Garmin 76S & Laporan Word Lengkap")
 
 # ==============================================================================
-# PANEL TAMPILAN HASIL EXCEL, GALERI FOTO & ANALISIS AI LANGSUNG DI WEB
+# PANEL TAMPILAN HASIL DATA, GALERI FOTO & ANALISIS AI LANGSUNG DI WEB
 # ==============================================================================
 def tampilkan_panel_hasil_excel_dan_ai():
     if "paket_data_tabs" not in st.session_state or not st.session_state["paket_data_tabs"]:
@@ -97,8 +98,15 @@ def tampilkan_panel_hasil_excel_dan_ai():
     tabs_ai = st.session_state["paket_data_tabs"]
     foto_map = st.session_state.get("paket_foto_map", {})
 
-    st.subheader("🤖 Hasil Data Excel & Interpretasi Vision AI + Garmin 76S")
-    st.caption("Seluruh kolom kosong pada Excel telah diisi otomatis oleh AI, dapat disunting langsung di layar web, dan otomatis terplot ke Peta 2D/3D serta Laporan Word.")
+    ada_isi = any(
+        (k in tabs_ai and isinstance(tabs_ai[k], pd.DataFrame) and not tabs_ai[k].empty)
+        for k in ["1_Data_Float", "2_Singkapan_Tebing", "3_Profil_Tanah"]
+    )
+    if not ada_isi:
+        return
+
+    st.subheader("🤖 Hasil Data Lapangan & Interpretasi Vision AI + Garmin 76S")
+    st.caption("Seluruh kolom kosong telah diisi otomatis oleh AI (baik dari Paket .zip maupun Form Web), dapat disunting langsung di layar, dan otomatis terplot ke Peta 2D/3D serta Laporan Word.")
 
     t1, t2, t3 = st.tabs([
         "1️⃣ Data Float & Lup 10x",
@@ -124,7 +132,7 @@ def tampilkan_panel_hasil_excel_dan_ai():
                             f"**Interpretasi Geologi AI:**\n\n{r.get('interpretasi_ai', '-')}"
                         )
         else:
-            st.info("Tidak ada baris data pada Tab 1 (1_Data_Float).")
+            st.info("Belum ada baris data pada Tab 1 (1_Data_Float).")
 
     with t2:
         if "2_Singkapan_Tebing" in tabs_ai and not tabs_ai["2_Singkapan_Tebing"].empty:
@@ -148,7 +156,7 @@ def tampilkan_panel_hasil_excel_dan_ai():
                             f"**Analisis Struktur AI:**\n\n{r.get('interpretasi_ai', '-')}"
                         )
         else:
-            st.info("Tidak ada baris data pada Tab 2 (2_Singkapan_Tebing).")
+            st.info("Belum ada baris data pada Tab 2 (2_Singkapan_Tebing).")
 
     with t3:
         if "3_Profil_Tanah" in tabs_ai and not tabs_ai["3_Profil_Tanah"].empty:
@@ -166,19 +174,31 @@ def tampilkan_panel_hasil_excel_dan_ai():
                             f"**Analisis Pedologi AI:**\n\n{r.get('interpretasi_ai', '-')}"
                         )
         else:
-            st.info("Tidak ada baris data pada Tab 3 (3_Profil_Tanah).")
+            st.info("Belum ada baris data pada Tab 3 (3_Profil_Tanah).")
 
-    st.download_button(
-        label="📥 Unduh Excel Hasil Auto-Fill AI (.xlsx)",
-        data=ekspor_paket_tabs_ke_excel(tabs_ai),
-        file_name="Hasil_Data_Lapangan_AutoFill_AI.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    )
+    col_exp1, col_exp2 = st.columns([2, 1])
+    with col_exp1:
+        st.download_button(
+            label="📥 Unduh Excel Hasil Auto-Fill AI (.xlsx)",
+            data=ekspor_paket_tabs_ke_excel(tabs_ai),
+            file_name="Hasil_Data_Lapangan_AutoFill_AI.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True
+        )
+    with col_exp2:
+        if st.button("🗑️ Kosongkan Semua Input Data Lapangan", use_container_width=True):
+            st.session_state.pop("paket_data_tabs", None)
+            st.session_state.pop("paket_foto_map", None)
+            st.session_state.pop("last_lapangan_zip", None)
+            st.rerun()
     st.divider()
 
 # ==============================================================================
 # SIDEBAR UI
 # ==============================================================================
+OPSI_MODE_FORM_WEB = "Input Langsung di Web (Form + Foto Satu per Satu)"
+OPSI_MODE_UPLOAD = "Upload Paket Lapangan (.zip / .xlsx / .csv / .geojson)"
+
 with st.sidebar:
     st.header("📂 Data Proyek & Survei")
     nama_proyek = st.text_input("Nama Blok / Proyek", value="Blok Dulupi (Acuan Awal)")
@@ -188,13 +208,14 @@ with st.sidebar:
         "2. Status Survei / Data Lapangan:",
         [
             "Acuan Dulupi",
-            "Upload Paket Lapangan (.zip / .xlsx / .csv / .geojson)",
+            OPSI_MODE_FORM_WEB,
+            OPSI_MODE_UPLOAD,
             "Belum Survei (Cari Target Otomatis dari Satelit)"
         ]
     )
 
     uploaded_float = None
-    if mode_float == "Upload Paket Lapangan (.zip / .xlsx / .csv / .geojson)":
+    if mode_float == OPSI_MODE_UPLOAD:
         st.download_button(
             label="📥 Unduh Template Paket 3-Tab (.zip)",
             data=buat_template_paket_lapangan_zip(),
@@ -206,6 +227,8 @@ with st.sidebar:
             "Upload Paket .zip (Excel 3-Tab + Foto + Garmin) atau File Float (.xlsx/.csv/.geojson)",
             type=["zip", "xlsx", "xls", "csv", "geojson", "json"]
         )
+    elif mode_float == OPSI_MODE_FORM_WEB:
+        st.info("Isi titik Float, Tebing (+ foto layar Garmin 76S), atau Profil Tanah satu per satu pada form di layar utama sebelah kanan.")
 
     st.divider()
     uploaded_sungai = st.file_uploader(
@@ -243,9 +266,9 @@ with st.sidebar:
         st.rerun()
 
 # ==============================================================================
-# PROSES EKSTRAKSI & AUTO-FILL PAKET .ZIP DI SIDEBAR (TERSIMPAN DI SESSION STATE)
+# PROSES EKSTRAKSI & AUTO-FILL PAKET .ZIP ATAU RENDER FORM INPUT WEB
 # ==============================================================================
-if mode_float == "Upload Paket Lapangan (.zip / .xlsx / .csv / .geojson)" and uploaded_float is not None:
+if mode_float == OPSI_MODE_UPLOAD and uploaded_float is not None:
     if uploaded_float.name.lower().endswith(".zip"):
         if st.session_state.get("last_lapangan_zip") != uploaded_float.name:
             tabs_ai, fotos_map = ekstrak_paket_lapangan_zip(uploaded_float.read())
@@ -256,13 +279,16 @@ if mode_float == "Upload Paket Lapangan (.zip / .xlsx / .csv / .geojson)" and up
         st.session_state.pop("paket_data_tabs", None)
         st.session_state.pop("paket_foto_map", None)
         st.session_state.pop("last_lapangan_zip", None)
-elif mode_float != "Upload Paket Lapangan (.zip / .xlsx / .csv / .geojson)":
+elif mode_float == OPSI_MODE_FORM_WEB:
+    # Tampilkan Form Input Satu per Satu langsung di layar utama
+    render_form_input_lapangan_web()
+else:
     st.session_state.pop("paket_data_tabs", None)
     st.session_state.pop("paket_foto_map", None)
     st.session_state.pop("last_lapangan_zip", None)
 
 # ==============================================================================
-# TAMPILKAN HASIL EXCEL & AUTO-FILL AI LANGSUNG DI WEB SAAT FILE DIUNGGAH
+# TAMPILKAN HASIL DATA & AUTO-FILL AI LANGSUNG DI WEB
 # ==============================================================================
 tampilkan_panel_hasil_excel_dan_ai()
 
@@ -273,14 +299,36 @@ if jalankan:
     if uploaded_zip is None and mode_float == "Belum Survei (Cari Target Otomatis dari Satelit)":
         st.error("Unggah file Tapak_Proyek.zip terlebih dahulu agar sistem bisa memindai geologi & sejarah struktur di dalam wilayah konsesi.")
         st.stop()
-    if mode_float == "Upload Paket Lapangan (.zip / .xlsx / .csv / .geojson)" and uploaded_float is None:
+    if mode_float == OPSI_MODE_UPLOAD and uploaded_float is None:
         st.error("Silakan unggah paket lapangan (.zip) atau file titik float (.xlsx, .csv, .geojson) pada panel sebelah kiri.")
         st.stop()
 
     with st.spinner(f"Memproses analisis resolusi tinggi (10–15 m), hidrologi Priority-Flood & menyusun data untuk {nama_proyek}..."):
         koneksi_gee(PROJECT_ID_DEFAULT)
 
-        df_float, gdf_float = proses_input_float(mode_float, uploaded_float)
+        # Ambil data float baik dari mode Form Web maupun mode Upload / Acuan
+        if mode_float == OPSI_MODE_FORM_WEB:
+            tabs_web = st.session_state.get("paket_data_tabs", {})
+            df_web_f = tabs_web.get("1_Data_Float", pd.DataFrame()).copy()
+            if df_web_f.empty:
+                st.error("Belum ada titik Float yang dimasukkan pada Form Web. Silakan tambahkan minimal 1 titik Float terlebih dahulu (atau pilih mode 'Belum Survei' jika hanya memiliki data tebing/tanah atau poligon SHP).")
+                st.stop()
+            df_web_f["lat"] = pd.to_numeric(df_web_f["lat"], errors="coerce")
+            df_web_f["lon"] = pd.to_numeric(df_web_f["lon"], errors="coerce")
+            df_float = df_web_f.dropna(subset=["lat", "lon"]).reset_index(drop=True)
+            if df_float.empty:
+                st.error("Koordinat Latitude/Longitude pada titik Float di Form Web tidak valid.")
+                st.stop()
+            df_float["foto_b64"] = None
+            df_float["vis_gossan"] = df_float["vis_quartz"] = df_float["vis_sulfide"] = df_float["vis_cu_chl"] = 0.0
+            gdf_float = gpd.GeoDataFrame(
+                df_float.drop(columns=["foto_b64"], errors="ignore"),
+                geometry=gpd.points_from_xy(df_float["lon"], df_float["lat"]),
+                crs="EPSG:4326"
+            )
+        else:
+            df_float, gdf_float = proses_input_float(mode_float, uploaded_float)
+
         line_1, target_1 = buat_proyeksi_hulu(gdf_float, AZ1, JARAK_HULU)
         line_2, target_2 = buat_proyeksi_hulu(gdf_float, AZ2, JARAK_HULU)
 
@@ -1623,7 +1671,6 @@ if "hasil_prospeksi" in st.session_state:
 
     if buat_ulang_word or "docx_bytes_siap" not in st.session_state:
         with st.spinner("Menyusun Peta Kartografi Resolusi Tinggi (Inset Gorontalo Akurat) & Laporan Teknis Word (.docx)..."):
-            # Paksa muat ulang laporan_word.py agar setiap perubahan peta langsung dipakai
             importlib.reload(laporan_word)
             gambar_laporan = laporan_word.buat_gambar_peta_dan_grafik_laporan(
                 res["nama_proyek"], bounds, dem_arr, mpi_arr, geo_grid, iron_arr, clay_arr, silica_arr,
