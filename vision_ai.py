@@ -134,6 +134,27 @@ def sel_kosong(val):
     s = str(val).strip().lower()
     return s in ("", "nan", "none", "null", "-")
 
+def panggil_gemini_vision_aman(client, contents, config):
+    kandidat_model = [
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash"
+    ]
+    error_terakhir = None
+    for nama_model in kandidat_model:
+        try:
+            return client.models.generate_content(
+                model=nama_model,
+                contents=contents,
+                config=config
+            )
+        except Exception as e:
+            error_terakhir = e
+            if "404" in str(e) or "NOT_FOUND" in str(e):
+                continue
+            raise e
+    raise error_terakhir
+
 def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
     api_key = ambil_api_key_gemini()
     client = genai.Client(api_key=api_key) if (HAS_GENAI and api_key) else None
@@ -174,8 +195,8 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                         f"{catatan_user} Identifikasi nama litologi standar, tingkat kebulatan fragmen (Angular, Sub-Angular, Sub-Rounded, Rounded), "
                         f"bobot kedekatan sumber (0.3-1.0), serta narasi geologi 1 paragraf."
                     )
-                    res = client.models.generate_content(
-                        model="gemini-2.5-flash",
+                    res = panggil_gemini_vision_aman(
+                        client=client,
                         contents=[prompt] + imgs,
                         config=types.GenerateContentConfig(
                             response_mime_type="application/json",
@@ -233,8 +254,8 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
             fn_gps = str(row.get("foto_garmin", "")).strip().lower()
             if fn_gps in foto_map and client is not None:
                 try:
-                    res_gps = client.models.generate_content(
-                        model="gemini-2.5-flash",
+                    res_gps = panggil_gemini_vision_aman(
+                        client=client,
                         contents=[
                             "Baca layar GPS Garmin 76S ini secara presisi. Ekstrak Latitude & Longitude (konversi ke desimal derajat jika format derajat-menit) serta angka derajat Heading/Bearing/Kompas jika tampil di layar.",
                             foto_map[fn_gps]["pil"]
@@ -269,8 +290,8 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                         f"Identifikasi jenis litologi batuan induk, tipe alterasi hidrotermal, estimasi kemiringan (dip 0-90 derajat) bidang urat/rekahan di foto, "
                         f"serta susun 1 paragraf narasi geologi teknis."
                     )
-                    res_tbg = client.models.generate_content(
-                        model="gemini-2.5-flash",
+                    res_tbg = panggil_gemini_vision_aman(
+                        client=client,
                         contents=[prompt_tbg] + imgs_tbg,
                         config=types.GenerateContentConfig(
                             response_mime_type="application/json",
@@ -333,8 +354,8 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                         f"{petunjuk_warna} Tentukan estimasi kedalaman profil dalam cm, konversi warna dominan ke padanan Kode Munsell Soil Color terdekat, "
                         f"klasifikasikan tekstur/zona lapukan (misal Lempung Pasiran / Saprolit), serta susun 1 paragraf narasi teknis."
                     )
-                    res_tnh = client.models.generate_content(
-                        model="gemini-2.5-flash",
+                    res_tnh = panggil_gemini_vision_aman(
+                        client=client,
                         contents=[prompt_tnh, foto_map[fn_tnh]["pil"]],
                         config=types.GenerateContentConfig(
                             response_mime_type="application/json",
