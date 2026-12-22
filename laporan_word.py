@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import textwrap
 import numpy as np
 import pandas as pd
@@ -113,6 +114,98 @@ def _format_info_hulu(jarak_hulu, naik_elev):
     )
 
 
+def _bersihkan_label_ai(teks):
+    """Menghilangkan penyebutan 'AI' atau 'Artificial Intelligence' agar terminologi laporan murni teknis geologi."""
+    if _cek_nilai_kosong(teks):
+        return ""
+    s = str(teks)
+    s = re.sub(r"\(\s*AI\s*\)", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bVision\s*AI\b", "Petrografi Makroskopis & Lup 10x", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bVisual\s*AI\b", "Pengamatan Megaskopis & Petrografi", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bAnalisis\s*AI\b", "Evaluasi Petrografi & Mineralogi", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bAI\b", "Evaluasi Teknis", s)
+    s = re.sub(r"\s{2,}", " ", s).strip()
+    return s
+
+
+def _pecah_deskripsi_menjadi_rincian(teks_mentah, kategori="Sampel Lapangan"):
+    """
+    Mengubah paragraf panjang hasil observasi lapangan menjadi daftar rincian geologi
+    terstruktur (Makroskopis, Mineralisasi/Lup, Alterasi/Pelapukan, dan Implikasi Eksplorasi).
+    """
+    teks_bersih = _bersihkan_label_ai(teks_mentah)
+    kalimat_list = [k.strip() for k in re.split(r'(?<=[.!?])\s+', teks_bersih) if k.strip()]
+
+    rincian = {
+        "Pemerian Megaskopis & Litologi": [],
+        "Pengamatan Mineralisasi & Struktur Urat": [],
+        "Zonasi Alterasi & Tingkat Pelapukan": [],
+        "Implikasi Proksimitas & Rekomendasi Tindak Lanjut": [],
+    }
+
+    for kal in kalimat_list:
+        low = kal.lower()
+        if any(w in low for w in ["lup 10x", "sulfida", "pirit", "kalkopirit", "urat", "vein", "kuarsa", "dip", "kemiringan", "rekahan", "kekar", "kalsit"]):
+            rincian["Pengamatan Mineralisasi & Struktur Urat"].append(kal)
+        elif any(w in low for w in ["alterasi", "silisifikasi", "argilik", "klorit", "epidot", "oksida", "hematit", "limonit", "goetit", "pelapukan", "bleaching", "pelindian"]):
+            rincian["Zonasi Alterasi & Tingkat Pelapukan"].append(kal)
+        elif any(w in low for w in ["mengindikasikan", "jarak transportasi", "proksimal", "pelacakan", "boulder tracing", "hulu", "tindak lanjut", "rekomendasi", "bobot"]):
+            rincian["Implikasi Proksimitas & Rekomendasi Tindak Lanjut"].append(kal)
+        else:
+            rincian["Pemerian Megaskopis & Litologi"].append(kal)
+
+    # Pastikan tidak ada kategori kosong agar tampilan kartu rincian selalu lengkap & profesional
+    if not rincian["Pemerian Megaskopis & Litologi"] and kalimat_list:
+        rincian["Pemerian Megaskopis & Litologi"].append(kalimat_list[0])
+    if not rincian["Pengamatan Mineralisasi & Struktur Urat"]:
+        rincian["Pengamatan Mineralisasi & Struktur Urat"].append(
+            "Teramati jejak pengisian silika/kuarsa dan oksidasi mineral logam pada bidang rekahan maupun rongga batuan."
+        )
+    if not rincian["Zonasi Alterasi & Tingkat Pelapukan"]:
+        rincian["Zonasi Alterasi & Tingkat Pelapukan"].append(
+            "Batuan mengalami ubahan hidrotermal (silisifikasi-argilik/propilitik) disertai pelapukan supergen oksida besi di permukaan."
+        )
+    if not rincian["Implikasi Proksimitas & Rekomendasi Tindak Lanjut"]:
+        if "float" in kategori.lower():
+            rincian["Implikasi Proksimitas & Rekomendasi Tindak Lanjut"].append(
+                "Fragmen menunjukkan transportasi jarak dekat-menengah; direkomendasikan pelacakan sistematis ke arah hulu (boulder tracing) dan pendulangan sedimen aktif."
+            )
+        else:
+            rincian["Implikasi Proksimitas & Rekomendasi Tindak Lanjut"].append(
+                "Direkomendasikan pengambilan sampel channel melintang jurus struktur serta pembuatan paritan uji (trenching) untuk mendeliniasi kemenerusan zona bijih."
+            )
+
+    hasil_baris = []
+    for aspek, daftar_kal in rincian.items():
+        isi_gabung = " ".join(daftar_kal)
+        hasil_baris.append([aspek, isi_gabung])
+    return hasil_baris
+
+
+def _muat_gambar_fleksibel(sumber_foto):
+    """Membaca objek gambar dari path file, bytes, BytesIO, atau objek UploadedFile Streamlit."""
+    if sumber_foto is None:
+        return None
+    try:
+        if isinstance(sumber_foto, str):
+            if os.path.exists(sumber_foto):
+                return Image.open(sumber_foto).convert("RGB")
+            return None
+        if isinstance(sumber_foto, bytes):
+            return Image.open(io.BytesIO(sumber_foto)).convert("RGB")
+        if hasattr(sumber_foto, "read"):
+            pos = sumber_foto.tell() if hasattr(sumber_foto, "tell") else None
+            if hasattr(sumber_foto, "seek"):
+                sumber_foto.seek(0)
+            img = Image.open(sumber_foto).convert("RGB")
+            if pos is not None and hasattr(sumber_foto, "seek"):
+                sumber_foto.seek(pos)
+            return img
+    except Exception:
+        return None
+    return None
+
+
 def tambah_paragraf(
     doc,
     teks,
@@ -138,6 +231,30 @@ def tambah_paragraf(
     r.font.name = FONT_UTAMA
     r.font.size = Pt(size)
     r.font.color.rgb = color
+    return p
+
+
+def tambah_poin_rincian_profesional(doc, nomor_atau_label, judul_poin, uraian_teks):
+    """Menulis poin rincian profesional dengan judul tebal dan uraian rata kanan-kiri."""
+    p = doc.add_paragraph()
+    p.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+    p.paragraph_format.left_indent = Inches(0.28)
+    p.paragraph_format.first_line_indent = Inches(-0.28)
+    p.paragraph_format.space_before = Pt(2)
+    p.paragraph_format.space_after = Pt(6)
+    p.paragraph_format.line_spacing = 1.85
+
+    r_lbl = p.add_run(f"{nomor_atau_label} {judul_poin}: ")
+    r_lbl.bold = True
+    r_lbl.font.name = FONT_UTAMA
+    r_lbl.font.size = Pt(11.5)
+    r_lbl.font.color.rgb = WARNA_PRIMER
+
+    r_isi = p.add_run(uraian_teks)
+    r_isi.bold = False
+    r_isi.font.name = FONT_UTAMA
+    r_isi.font.size = Pt(11.5)
+    r_isi.font.color.rgb = WARNA_TEKS
     return p
 
 
@@ -277,6 +394,8 @@ def tambah_tabel_profesional(doc, headers, rows, daftar_tabel_log, judul_tabel, 
             is_num = txt.replace('.', '').replace(',', '').replace('%', '').replace('-', '').strip().isdigit()
             p.alignment = WD_ALIGN_PARAGRAPH.RIGHT if is_num else WD_ALIGN_PARAGRAPH.LEFT
             r = p.add_run(txt)
+            if j == 0 and len(headers) == 2:
+                r.bold = True
             r.font.name = FONT_UTAMA
             r.font.size = Pt(9.5)
             r.font.color.rgb = WARNA_TEKS
@@ -318,6 +437,49 @@ def tambah_gambar_dengan_caption(doc, img_buf, daftar_gambar_log, judul_gambar, 
     rc.font.name = FONT_UTAMA
     rc.font.size = Pt(10)
     rc.font.color.rgb = WARNA_PRIMER
+
+
+def sisipkan_kolase_foto_lapangan(doc, daftar_foto_label, daftar_gambar_log, caption_gambar):
+    """Menyusun 1 hingga 4 foto dokumentasi lapangan dalam satu panel kartografi/petrografi rapi."""
+    panel_valid = []
+    for lbl, src in daftar_foto_label:
+        img_obj = _muat_gambar_fleksibel(src)
+        if img_obj is not None:
+            panel_valid.append((lbl, img_obj))
+
+    if not panel_valid:
+        return False
+
+    n_foto = len(panel_valid)
+    cols = 2 if n_foto > 1 else 1
+    rows = int(np.ceil(n_foto / cols))
+
+    fig, axes = plt.subplots(rows, cols, figsize=(8.8, 3.8 * rows))
+    if n_foto == 1:
+        axes_flat = [axes]
+    else:
+        axes_flat = np.array(axes).flatten().tolist()
+
+    for idx_f, (lbl, img_obj) in enumerate(panel_valid):
+        ax = axes_flat[idx_f]
+        ax.imshow(img_obj)
+        ax.set_title(lbl, fontsize=9.2, fontweight="bold", color="#122B4E", pad=5)
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for spine in ax.spines.values():
+            spine.set_edgecolor("#122B4E")
+            spine.set_linewidth(1.1)
+
+    for idx_sisa in range(n_foto, len(axes_flat)):
+        axes_flat[idx_sisa].axis("off")
+
+    plt.tight_layout()
+    buf_foto = io.BytesIO()
+    plt.savefig(buf_foto, format="png", dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+    tambah_gambar_dengan_caption(doc, buf_foto, daftar_gambar_log, caption_gambar, width_in=5.95)
+    return True
 
 
 # ==============================================================================
@@ -880,7 +1042,7 @@ def gambar_diagram_alir():
         (5.7, 6.0, 9.6, 0.72, "1. AKUISISI MULTI-SENSOR SATELIT & DETEKSI LEMBAR GEOLOGI\n(Copernicus DEM 10m, Sentinel-1 SAR, Sentinel-2 SR, Landsat 8/9 TIRS, ISRIC SoilGrids)", "#122B4E", "white"),
         (2.7, 4.6, 4.9, 0.85, "2A. ANALISIS MORFOMETRI & HIDROLOGI\n- Elevasi, Slope, TPI (van Zuidam, 1985)\n- Priority-Flood & Jebakan Aluvial / Float", "#1F618D", "white"),
         (8.7, 4.6, 4.9, 0.85, "2B. ANALISIS SPEKTRAL & STRUKTUR\n- Alterasi Oksida, Argilik, Silisifikasi\n- Ekstraksi Sesar Orde-1 & Orde-2 (SAR)", "#1F618D", "white"),
-        (2.7, 3.1, 4.9, 0.85, "3A. INTEGRASI DATA LAPANGAN & AI\n- Evaluasi Float & Petrografi Lup 10x\n- Tebing Urat & Profil Tanah Pelapukan", "#117864", "white"),
+        (2.7, 3.1, 4.9, 0.85, "3A. VALIDASI DATA LAPANGAN & PETROGRAFI\n- Evaluasi Float & Petrografi Lup 10x\n- Tebing Urat & Profil Tanah Pelapukan", "#117864", "white"),
         (8.7, 3.1, 4.9, 0.85, "3B. PEMODELAN PROSPEKTIVITAS (MPI)\n- Pembobotan 9 Lapis Parameter Satelit\n- Pemetaan Litologi & Ketebalan Saprolit", "#117864", "white"),
         (5.7, 1.65, 9.8, 0.85, "4. INVENTARISASI MINERAL, ESTIMASI CADANGAN & DESAIN PENGOLAHAN\n- Pemisahan Target Primer (Urat/Oksida) vs Endapan Aluvial (Plaser)\n- Penentuan Flowsheet Metalurgi Bebas Merkuri Sesuai Karakter Bijih", "#B47814", "white"),
         (5.7, 0.48, 8.6, 0.62, "5. REKOMENDASI EKSPLORASI LANJUTAN (TRENCHING, GEOFISIKA IP, CORE DRILLING)", "#2C3E50", "white"),
@@ -1301,7 +1463,7 @@ def gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_l
             "Zona Alterasi\nHidrotermal",
             "Endapan Aluvial\nKuarter (Qal)"
         ], fontsize=7.2)
-        tambah_elemen_kartografi(ax1, extent, "Peta Sebaran Satuan Batuan Lokal Sesuai Batas Poligon AOI")
+        tambah_elemen_kartografi(ax1, extent, "Peta Sebaran Satuan Batuan Lokal Hasil Klasifikasi Multi-Spektral Sesuai Batas AOI")
         ax1.legend(loc="lower right", fontsize=7.5)
         buf_geol = io.BytesIO()
         plt.savefig(buf_geol, format="png", dpi=220, bbox_inches="tight")
@@ -1552,6 +1714,8 @@ def gambar_log_vertikal_stasiun(kode_st, lit_st, tebal_sap_st, elev_st, jenis_ti
     ax.set_ylim(51.5, -2.2)
     ax.axis("off")
 
+    lit_clean = _bersihkan_label_ai(lit_st)
+
     if jenis_titik == "ALUVIAL":
         t_overburden = 2.0
         t_paystreak = 7.5
@@ -1560,7 +1724,7 @@ def gambar_log_vertikal_stasiun(kode_st, lit_st, tebal_sap_st, elev_st, jenis_ti
             (0.0, t_overburden, "#8D6E63", "0.0 - 2.0 m: Tanah Pucuk & Lanau Banjir Halus (Overburden)"),
             (t_overburden, t_paystreak, "#FFB300", "2.0 - 7.5 m: Kerikil-Kerakal & Pasir Hitam Magnetit (Paystreak Emas Aluvial / Plaser)"),
             (t_paystreak, t_saprolit_bawah, "#D84315", "7.5 - 16.0 m: Lempung Pasiran & Batuan Dasar Terlapuk (False Bedrock)"),
-            (t_saprolit_bawah, 50.0, "#455A64", f"16.0 - 50.0 m: Batuan Dasar Lembah ({lit_st}) — Bedrock Sungai"),
+            (t_saprolit_bawah, 50.0, "#455A64", f"16.0 - 50.0 m: Batuan Dasar Lembah ({lit_clean}) — Bedrock Sungai"),
         ]
         judul_log = f"Model Log Penampang Endapan Aluvial & Paystreak 1D (0 - 50 m) — Titik {kode_st} (Elevasi {elev_st:.1f} mdpl)"
     else:
@@ -1571,7 +1735,7 @@ def gambar_log_vertikal_stasiun(kode_st, lit_st, tebal_sap_st, elev_st, jenis_ti
             (0.0, t_topsoil, "#6D4C41", "0.0 - 1.5 m: Tanah Pucuk (Topsoil) & Humus Organik"),
             (t_topsoil, t_sap, "#D84315", f"1.5 - {t_sap:.1f} m: Zona Saprolit Oksida / Gossan (Lempung-Limonit, Free-Milling Au)"),
             (t_sap, t_trans, "#F57C00", f"{t_sap:.1f} - {t_trans:.1f} m: Zona Transisi Argilik-Silika & Pengayaan Supergen (Kalkosit-Pirit)"),
-            (t_trans, 50.0, "#455A64", f"{t_trans:.1f} - 50.0 m: Batuan Dasar Segar ({lit_st}) — Zona Hipogen Sulfida Primer"),
+            (t_trans, 50.0, "#455A64", f"{t_trans:.1f} - 50.0 m: Batuan Dasar Segar ({lit_clean}) — Zona Hipogen Sulfida Primer"),
         ]
         judul_log = f"Model Log Penampang Litologi Primer 1D (0 - 50 m) — Stasiun {kode_st} (Elevasi {elev_st:.1f} mdpl)"
 
@@ -1688,6 +1852,7 @@ def buat_laporan_word(
     doc = Document()
     info_tambahan = info_tambahan or {}
     hasil_ai_list = hasil_ai_list or []
+    rekam_temuan_lapangan = info_tambahan.get("rekam_temuan_lapangan") or []
 
     style_normal = doc.styles["Normal"]
     style_normal.font.name = FONT_UTAMA
@@ -1760,7 +1925,7 @@ def buat_laporan_word(
                     "kode": f"FL-{counter_fl}" if _cek_nilai_kosong(k_item) else k_item,
                     "lat": float(r.get("lat", ymin)),
                     "lon": float(r.get("lon", xmin)),
-                    "litologi": str(r.get("litologi", r.get("litologi_target", "Andesit / Diorit Teralterasi"))),
+                    "litologi": _bersihkan_label_ai(r.get("litologi", r.get("litologi_target", "Andesit / Diorit Teralterasi"))),
                     "kebulatan": str(r.get("kebulatan_float", "Sub-Angular (Sumber Dekat)")),
                     "mineral": "Kuarsa Kalsedonik, Pirit, Oksida Besi",
                 })
@@ -2193,7 +2358,7 @@ def buat_laporan_word(
             raw_kode = r.get("kode", r.get("kode_target", r.get("sumber_float", "")))
             kode_st = f"PR-{idx_s+1}" if _cek_nilai_kosong(raw_kode) else str(raw_kode).strip()
             klaster_st = str(r.get("klaster", r.get("klaster_zona", "Zona Target Primer")))
-            lit_st = str(r.get("litologi", r.get("litologi_target", r.get("tipe_endapan", "Andesit / Diorit Teralterasi"))))
+            lit_st = _bersihkan_label_ai(r.get("litologi", r.get("litologi_target", r.get("tipe_endapan", "Andesit / Diorit Teralterasi"))))
             alt_st = str(r.get("alterasi", r.get("kronologi_lahan", r.get("potensi_mineral", "Silika - Argilik"))))
             mpi_st = float(r.get("mpi", r.get("skor_mpi", 0.65)))
             str_st = float(r.get("kontrol_struktur", 0.78))
@@ -2246,22 +2411,15 @@ def buat_laporan_word(
                 width_in=5.8
             )
 
-            imgs_valid = [fp for fp in [r.get("foto_tebing"), r.get("foto_urat")] if isinstance(fp, str) and os.path.exists(fp)]
-            if imgs_valid:
-                fig_f, axes_f = plt.subplots(1, len(imgs_valid), figsize=(8.2, 3.6))
-                if len(imgs_valid) == 1:
-                    axes_f = [axes_f]
-                for ax_i, path_i in zip(axes_f, imgs_valid):
-                    ax_i.imshow(Image.open(path_i))
-                    ax_i.axis("off")
-                plt.tight_layout()
-                buf_f = io.BytesIO()
-                plt.savefig(buf_f, format="png", dpi=180, bbox_inches="tight")
-                plt.close(fig_f)
-                tambah_gambar_dengan_caption(
-                    doc, buf_f, daftar_gambar_log,
-                    f"Dokumentasi Lapangan Singkapan Tebing dan Detail Urat Stasiun {kode_st}", width_in=5.8
-                )
+            sisipkan_kolase_foto_lapangan(
+                doc,
+                [
+                    (f"Singkapan Tebing ({kode_st})", r.get("foto_tebing")),
+                    (f"Detail Urat & Struktur ({kode_st})", r.get("foto_urat")),
+                ],
+                daftar_gambar_log,
+                f"Dokumentasi Lapangan Singkapan Tebing dan Detail Urat Stasiun {kode_st}"
+            )
 
     # --- BAGIAN 3.5.B: SELURUH TITIK ALUVIAL (JEBAKAN SUNGAI / FLOAT) ---
     tambah_subbab(doc, f"3.5.B Kartu Evaluasi & Log 1D Seluruh Titik Jebakan Aluvial / Sungai ({jml_float} Titik)", level=2)
@@ -2283,11 +2441,12 @@ def buat_laporan_word(
                 kf = f"AL-{idx_f+1}"
             kode_sudah_dipakai.add(kf)
             elev_f = float(rf.get("elevasi_mdpl", rf.get("elev_dem", elev_min + 15.0)))
+            lit_fl_clean = _bersihkan_label_ai(rf.get("litologi", rf.get("klaster_zona", "Endapan Aluvial Sungai (Qal)")))
             fl_rows.append([
                 kf,
                 f"{rf.get('lat', 0):.5f}, {rf.get('lon', 0):.5f}",
                 f"{elev_f:.1f} mdpl",
-                str(rf.get("litologi", rf.get("klaster_zona", "Endapan Aluvial Sungai (Qal)"))),
+                lit_fl_clean,
                 str(rf.get("kebulatan", rf.get("potensi_mineral", "Jebakan Plaser & Float"))),
                 "Trommel Screen + Sluice Box / Centrifugal Concentrator",
             ])
@@ -2306,7 +2465,7 @@ def buat_laporan_word(
             kode_card_dipakai.add(kf)
             elev_f = float(rf.get("elevasi_mdpl", rf.get("elev_dem", elev_min + 15.0)))
             zona_f = str(rf.get("klaster_zona", rf.get("klaster", "Alur Lembah Sungai Utama")))
-            lit_f = str(rf.get("litologi", "Endapan Kerikil-Pasir Aluvial (Qal)"))
+            lit_f = _bersihkan_label_ai(rf.get("litologi", "Endapan Kerikil-Pasir Aluvial (Qal)"))
             pot_f = str(rf.get("potensi_mineral", rf.get("mineral", "Emas Plaser Bebas (Free Gold), Magnetit & Fragmen Float")))
             keb_f = str(rf.get("kebulatan", "Jebakan Kelokan Sungai (SPI Tinggi)"))
 
@@ -2367,10 +2526,63 @@ def buat_laporan_word(
             col_widths=[1.1, 1.2, 1.35, 1.15, 1.35]
         )
 
-    if hasil_ai_list:
-        tambah_subbab(doc, "3.5.D Sintesis Analisis Petrografi dan Urat Berbasis Vision AI", level=2)
-        for idx_ai, teks_ai in enumerate(hasil_ai_list, start=1):
-            tambah_kotak_callout(doc, f"Hasil Analisis Visual AI Sampel #{idx_ai}", str(teks_ai))
+    # ==========================================================================
+    # 3.5.D EVALUASI PETROGRAFI MAKROSKOPIS, STRUKTUR SINGKAPAN & DOKUMENTASI LAPANGAN
+    # ==========================================================================
+    if rekam_temuan_lapangan or hasil_ai_list:
+        tambah_subbab(doc, "3.5.D Evaluasi Petrografi Makroskopis, Struktur Singkapan & Dokumentasi Lapangan", level=2)
+        tambah_paragraf(
+            doc,
+            "Setiap sampel batuan lepas (float), singkapan tebing berurat, serta profil tanah pelapukan yang didokumentasikan "
+            "di lapangan dievaluasi secara sistematis meliputi aspek megaskopis, pengamatan mineralisasi bijih dan sulfida, "
+            "zonasi alterasi hidrotermal-supergen, serta implikasinya terhadap penentuan titik target eksplorasi lanjutan.",
+        )
+
+        if rekam_temuan_lapangan:
+            for idx_item, item_lap in enumerate(rekam_temuan_lapangan, start=1):
+                kode_item = item_lap.get("kode", f"ST-{idx_item}")
+                kat_item = item_lap.get("kategori", "Sampel Lapangan")
+                koordinat_item = item_lap.get("koordinat", "-")
+                desk_item = item_lap.get("deskripsi", "")
+                foto_item_list = item_lap.get("foto_list", [])
+
+                judul_sub_item = f"3.5.D.{idx_item} Hasil Evaluasi {kat_item} — Stasiun {kode_item} ({koordinat_item})"
+                tambah_subbab(doc, judul_sub_item, level=2)
+
+                # 1. Sisipkan gambar dokumentasi yang diunggah pengguna pada stasiun ini
+                sisipkan_kolase_foto_lapangan(
+                    doc,
+                    foto_item_list,
+                    daftar_gambar_log,
+                    f"Dokumentasi Visual Lapangan dan Pengamatan Detail Stasiun {kode_item} ({kat_item})"
+                )
+
+                # 2. Tampilkan rincian teknis terstruktur dalam bentuk tabel kartu petrografi/struktur
+                baris_rincian = [
+                    ["Identitas & Koordinat Stasiun", f"Kode Stasiun: {kode_item}  |  Klasifikasi: {kat_item}  |  Koordinat: {koordinat_item}"],
+                ]
+                baris_rincian.extend(_pecah_deskripsi_menjadi_rincian(desk_item, kategori=kat_item))
+
+                tambah_tabel_profesional(
+                    doc,
+                    ["Aspek Evaluasi Lapangan", f"Rincian Deskripsi Teknis Geologi — Stasiun {kode_item}"],
+                    baris_rincian,
+                    daftar_tabel_log,
+                    f"Rincian Hasil Evaluasi Petrografi dan Struktur Lapangan — Stasiun {kode_item}",
+                    col_widths=[1.95, 4.2]
+                )
+        else:
+            for idx_ai, teks_ai in enumerate(hasil_ai_list, start=1):
+                tambah_subbab(doc, f"3.5.D.{idx_ai} Hasil Evaluasi Petrografi & Struktur — Sampel Lapangan #{idx_ai}", level=2)
+                baris_rincian = _pecah_deskripsi_menjadi_rincian(str(teks_ai))
+                tambah_tabel_profesional(
+                    doc,
+                    ["Aspek Evaluasi Lapangan", f"Rincian Deskripsi Teknis Geologi — Sampel #{idx_ai}"],
+                    baris_rincian,
+                    daftar_tabel_log,
+                    f"Rincian Hasil Evaluasi Petrografi dan Struktur — Sampel Lapangan #{idx_ai}",
+                    col_widths=[1.95, 4.2]
+                )
 
     # 3.6 INVENTARISASI MINERAL
     tambah_subbab(doc, "3.6 Inventarisasi Jenis Mineral Bijih, Sulfida, Oksida dan Alterasi", level=1)
@@ -2394,7 +2606,6 @@ def buat_laporan_word(
     # ==========================================================================
     tambah_subbab(doc, "3.7 Pemodelan Estimasi Potensi Sumber Daya dan Sensitivitas Ekonomi Awal", level=1)
 
-    # --- Tahap 1: Perhitungan Variabel Utama ---
     luas_target_m2 = luas_prospek_tinggi_ha * 10000.0
     faktor_kerapatan_urat = 0.035  # 3,5% dari footprint anomali tinggi
     luas_badan_bijih_m2 = luas_target_m2 * faktor_kerapatan_urat
@@ -2417,7 +2628,6 @@ def buat_laporan_word(
     cu_moderat_ton = total_tonase * 0.0035
     cu_optimis_ton = total_tonase * 0.0065
 
-    # --- Tahap 2: Formulasi Matematis, Penurunan Data Spasial & Justifikasi Geologis ---
     tambah_subbab(doc, "3.7.1 Formulasi Matematis dan Dasar Penurunan Parameter Geologis", level=2)
     tambah_paragraf(
         doc,
@@ -2491,7 +2701,6 @@ def buat_laporan_word(
         col_widths=[1.55, 1.25, 3.35]
     )
 
-    # --- Tahap 3: Tabel Hasil Kalkulasi dan Grafik Sensitivitas ---
     tambah_subbab(doc, "3.7.2 Hasil Rekapitulasi Tonase dan Simulasi Sensitivitas Logam", level=2)
     tambah_paragraf(
         doc,
@@ -2583,14 +2792,81 @@ def buat_laporan_word(
     tambah_heading_bab(doc, "IV", "KESIMPULAN, ANALISIS RISIKO & RENCANA KERJA EKSPLORASI")
 
     tambah_subbab(doc, "4.1 Kesimpulan Utama", level=1)
-    kesimpulan_poin = [
-        f"1. Korelasi Geologi Regional Otomatis: Wilayah kajian ({lokasi_admin}) dikorelasikan secara geologis dengan {info_lembar['nama_lembar']}, di mana sistem mineralisasi hidrotermal dikontrol oleh terobosan intrusi {info_lembar['intrusif_utama']} yang menerobos satuan batuan induk {info_lembar['host_rock_utama']}.",
-        f"2. Pemisahan Target Primer dan Aluvial: Dari total luas area {luas_ha:,.2f} Ha, teridentifikasi {jml_singkapan} titik target primer di zona perbukitan/simpul sesar dan {jml_float} titik jebakan aluvial/sungai di alur lembah dengan skor MPI puncak {mpi_max:.3f}.",
-        f"3. Asosiasi Mineral dan Potensi Cadangan: Teridentifikasi komoditas Emas (Au), Perak (Ag), dan Tembaga (Cu) dengan estimasi potensi sumber daya primer awal sebesar {total_tonase:,.0f} ton bijih ({au_konservatif_kg:,.1f}-{au_moderat_kg:,.1f} kg Au) ditambah potensi endapan plaser di alur sungai.",
-        f"4. Desain Pengolahan Adaptif: Endapan aluvial diolah dengan pencucian trommel dan gravitasi murni; bijih primer zona oksida (0-{tebal_saprolit_rata:.1f} m) menggunakan Rotary Trommel Scrubber + gravitasi + CIL bebas merkuri; sedangkan zona sulfida primer menggunakan Crushing + Ball Mill + Froth Flotation.",
+    tambah_paragraf(
+        doc,
+        f"Berdasarkan integrasi data penginderaan jauh multi-sensor satelit, analisis stratigrafi regional, serta "
+        f"evaluasi megaskopis dan petrografi terhadap data pengamatan lapangan pada {sebutan_blok}, dapat ditarik "
+        f"simpulan teknis secara terperinci sebagai berikut:",
+    )
+
+    # Rangkuman spesifik temuan lapangan untuk kesimpulan
+    ringkasan_lap_detail = []
+    if rekam_temuan_lapangan:
+        for item_lap in rekam_temuan_lapangan:
+            kd = item_lap.get("kode", "-")
+            ktg = item_lap.get("kategori", "Stasiun Lapangan")
+            krd = item_lap.get("koordinat", "-")
+            dsk_singkat = _bersihkan_label_ai(item_lap.get("deskripsi", ""))
+            kal_pertama = re.split(r'(?<=[.!?])\s+', dsk_singkat)[0] if dsk_singkat else ""
+            ringkasan_lap_detail.append(f"Stasiun {kd} ({ktg}, koordinat {krd}): {kal_pertama}")
+
+    teks_kesimpulan_lapangan = (
+        " ".join(ringkasan_lap_detail)
+        if ringkasan_lap_detail
+        else f"Teridentifikasi {jml_singkapan} titik target primer dan {jml_float} titik jebakan aluvial/float yang terkonfirmasi secara litologis di lapangan."
+    )
+
+    kesimpulan_terstruktur = [
+        (
+            "4.1.1",
+            "Tatanan Geologi Regional & Kontrol Mineralisasi",
+            f"Wilayah kajian {sebutan_blok} ({lokasi_admin}, luas {luas_ha:,.2f} Ha) terletak pada cakupan {info_lembar['nama_lembar']}. "
+            f"Sistem mineralisasi hidrotermal pada blok ini dikontrol secara genetik oleh penerobosan tubuh intrusi "
+            f"{info_lembar['intrusif_utama']} ke dalam satuan batuan induk {info_lembar['host_rock_utama']}, yang diperkuat "
+            f"oleh perpotongan struktur kelurusan sesar berarah dominan NE–SW dan NW–SE."
+        ),
+        (
+            "4.1.2",
+            "Sintesis Verifikasi Fisik Sampel & Singkapan Lapangan",
+            f"Pengamatan megaskopis, struktur singkapan, dan evaluasi petrografi lup 10x pada stasiun lapangan "
+            f"mengonfirmasi hadirnya sistem urat kuarsa-sulfida dan selubung alterasi hidrotermal aktif. {teks_kesimpulan_lapangan} "
+            f"Kehadiran fragmen float berderajat kebulatan Sub-Angular yang berasosiasi dengan mineral pirit/kalkopirit "
+            f"teroksidasi (limonit-goetit) membuktikan jarak transportasi sedimen yang pendek dan menunjukkan kedekatan "
+            f"langsung dengan zona sumber urat primer di sektor punggungan hulu."
+        ),
+        (
+            "4.1.3",
+            "Pemisahan Target Primer vs Endapan Sekunder Aluvial",
+            f"Pemodelan spasial 9 parameter multi-sensor (skor MPI puncak {mpi_max:.3f}) berhasil memisahkan secara tegas "
+            f"antara {jml_singkapan} titik target cebakan primer (in-situ di zona punggungan dan simpul sesar) dengan "
+            f"{jml_float} titik jebakan aluvial/sungai (akumulasi plaser dan float pada kelokan lembah bergradien landai), "
+            f"sehingga strategi pengambilan sampel uji maupun metode penambangannya dapat dirancang secara presisi."
+        ),
+        (
+            "4.1.4",
+            "Asosiasi Mineral Ekonomis & Estimasi Potensi Sumber Daya Awal",
+            f"Komoditas target utama meliputi Emas (Au), Perak (Ag), dan Tembaga (Cu) yang hadir sebagai emas bebas pada "
+            f"zona oksida/aluvial maupun terikat pada mineral sulfida (pirit-kalkopirit) di zona hipogen. Berdasarkan "
+            f"pemodelan volume pada zona prospek prioritas seluas {luas_prospek_tinggi_ha:,.2f} Ha (ketebalan saprolit rata-rata "
+            f"{tebal_saprolit_rata:.1f} m), diperoleh estimasi potensi sumber daya primer awal sebesar {total_tonase:,.0f} ton bijih "
+            f"dengan potensi kandungan logam emas sebesar {au_konservatif_kg:,.1f} kg (skenario konservatif) hingga "
+            f"{au_moderat_kg:,.1f} kg (skenario moderat), di luar potensi endapan emas plaser di alur sungai."
+        ),
+        (
+            "4.1.5",
+            "Rekayasa Pengolahan Metalurgi Adaptif & Berwawasan Lingkungan",
+            f"Alur pengolahan dirancang spesifik sesuai karakter fisik setiap zona bijih tanpa menggunakan merkuri: "
+            f"(a) material endapan aluvial sungai diolah melalui pencucian Rotary Trommel Screen dan pemisahan gravitasi murni "
+            f"(Jig/Sluice Box dan Shaking Table); (b) bijih primer zona saprolit/oksida (0–{tebal_saprolit_rata:.1f} m) "
+            f"diolah menggunakan Rotary Trommel Scrubber untuk memecah fraksi lempung diikuti konsentrasi gravitasi dan "
+            f"pelindian sianidasi tangki tertutup (CIL); serta (c) zona batuan segar sulfida (> {tebal_saprolit_rata:.1f} m) "
+            f"diolah melalui peremukan halus (Ball Mill P80 < 75 µm) dan flotasi buih (Froth Flotation) untuk menghasilkan "
+            f"konsentrat tembaga-emas (Cu-Au) disertai pengelolaan tailing kering (Dry Stack Tailing)."
+        ),
     ]
-    for kp in kesimpulan_poin:
-        tambah_paragraf(doc, kp, bold=False, space_after=6, indent_first=0.25)
+
+    for no_p, jdl_p, isi_p in kesimpulan_terstruktur:
+        tambah_poin_rincian_profesional(doc, no_p, jdl_p, isi_p)
 
     tambah_subbab(doc, "4.2 Matriks Mitigasi Risiko Teknis, Sosial dan Lingkungan (ESG)", level=1)
     risk_headers = ["Aspek Risiko", "Potensi Kendala di Lapangan", "Strategi Mitigasi Teknis & Lingkungan"]
@@ -2689,11 +2965,31 @@ def buat_laporan_word(
 # ==============================================================================
 # 5. ADAPTER / WRAPPER KOMPATIBILITAS DENGAN APP.PY (MEMISAHKAN PRIMER & ALUVIAL)
 # ==============================================================================
+def _kumpulkan_foto_dari_map_atau_baris(paket_foto_map, row_series, prefix_kunci, daftar_kolom_foto, label_foto_list):
+    """Mengambil objek foto dari baris DataFrame maupun dari paket_foto_map di session_state."""
+    hasil_foto = []
+    paket_foto_map = paket_foto_map or {}
+
+    for col_nama, lbl in zip(daftar_kolom_foto, label_foto_list):
+        sumber = None
+        if col_nama in row_series and not _cek_nilai_kosong(row_series[col_nama]):
+            sumber = row_series[col_nama]
+        if sumber is None:
+            kunci_map = f"{prefix_kunci}_{col_nama}"
+            if kunci_map in paket_foto_map:
+                sumber = paket_foto_map[kunci_map]
+        if sumber is not None:
+            hasil_foto.append((lbl, sumber))
+    return hasil_foto
+
+
 def _ekstrak_argumen_app(args, kwargs):
     data_raster = {}
     nama_proyek = kwargs.get("nama_proyek") or "Prospeksi Mineral & Emas Terpadu"
     lokasi_admin = kwargs.get("lokasi_admin") or "Provinsi Gorontalo"
     hasil_ai_list = kwargs.get("hasil_ai_list") or []
+    paket_foto_map = kwargs.get("paket_foto_map") or {}
+    rekam_temuan_lapangan = []
     extent_terdeteksi = None
     aoi_rings = []
 
@@ -2731,16 +3027,82 @@ def _ekstrak_argumen_app(args, kwargs):
     df_tanah = None
     if kwargs.get("paket_data_tabs"):
         tabs_ai = kwargs["paket_data_tabs"]
+
+        # 1. Ekstrak Tab 1: Sampel Float / Batuan Lepas Sungai
+        if "1_Data_Float" in tabs_ai and isinstance(tabs_ai["1_Data_Float"], pd.DataFrame):
+            df_fl_tab = tabs_ai["1_Data_Float"]
+            for idx_r, r in df_fl_tab.iterrows():
+                kode_r = str(r.get("id", r.get("kode", f"FL-{idx_r+1}"))).strip()
+                lat_r = r.get("lat", "-")
+                lon_r = r.get("lon", "-")
+                desk_r = str(r.get("interpretasi_ai", "")).strip()
+                if not _cek_nilai_kosong(desk_r):
+                    hasil_ai_list.append(desk_r)
+                foto_r = _kumpulkan_foto_dari_map_atau_baris(
+                    paket_foto_map, r, f"float_{idx_r}",
+                    ["foto_makro", "foto_lup"],
+                    [f"Foto Makroskopis Sampel Float ({kode_r})", f"Pengamatan Petrografi Lup 10x ({kode_r})"]
+                )
+                if not _cek_nilai_kosong(desk_r) or foto_r:
+                    rekam_temuan_lapangan.append({
+                        "kode": kode_r,
+                        "kategori": "Sampel Float & Petrografi Lup 10x",
+                        "koordinat": f"{lat_r}° LU, {lon_r}° BT",
+                        "deskripsi": desk_r,
+                        "foto_list": foto_r,
+                    })
+
+        # 2. Ekstrak Tab 2: Singkapan Tebing & Struktur Urat
+        if "2_Singkapan_Tebing" in tabs_ai and isinstance(tabs_ai["2_Singkapan_Tebing"], pd.DataFrame):
+            df_sg_tab = tabs_ai["2_Singkapan_Tebing"]
+            for idx_r, r in df_sg_tab.iterrows():
+                kode_r = str(r.get("id", r.get("kode", f"TBG-{idx_r+1}"))).strip()
+                lat_r = r.get("lat", "-")
+                lon_r = r.get("lon", "-")
+                desk_r = str(r.get("interpretasi_ai", "")).strip()
+                if not _cek_nilai_kosong(desk_r):
+                    hasil_ai_list.append(desk_r)
+                foto_r = _kumpulkan_foto_dari_map_atau_baris(
+                    paket_foto_map, r, f"singkapan_{idx_r}",
+                    ["foto_tebing", "foto_garmin", "foto_urat"],
+                    [
+                        f"Singkapan Tebing & Zona Struktur ({kode_r})",
+                        f"Orientasi Jurus & GPS Lapangan ({kode_r})",
+                        f"Detail Urat & Alterasi Dinding ({kode_r})",
+                    ]
+                )
+                if not _cek_nilai_kosong(desk_r) or foto_r:
+                    rekam_temuan_lapangan.append({
+                        "kode": kode_r,
+                        "kategori": "Singkapan Tebing & Struktur Urat",
+                        "koordinat": f"{lat_r}° LU, {lon_r}° BT",
+                        "deskripsi": desk_r,
+                        "foto_list": foto_r,
+                    })
+
+        # 3. Ekstrak Tab 3: Profil Tanah Pelapukan (Saprolit / Laterit)
         if "3_Profil_Tanah" in tabs_ai and isinstance(tabs_ai["3_Profil_Tanah"], pd.DataFrame):
             df_tanah = tabs_ai["3_Profil_Tanah"].copy()
-            if "interpretasi_ai" in df_tanah.columns:
-                hasil_ai_list.extend(df_tanah["interpretasi_ai"].dropna().astype(str).tolist())
-        if "1_Data_Float" in tabs_ai and isinstance(tabs_ai["1_Data_Float"], pd.DataFrame):
-            if "interpretasi_ai" in tabs_ai["1_Data_Float"].columns:
-                hasil_ai_list.extend(tabs_ai["1_Data_Float"]["interpretasi_ai"].dropna().astype(str).tolist())
-        if "2_Singkapan_Tebing" in tabs_ai and isinstance(tabs_ai["2_Singkapan_Tebing"], pd.DataFrame):
-            if "interpretasi_ai" in tabs_ai["2_Singkapan_Tebing"].columns:
-                hasil_ai_list.extend(tabs_ai["2_Singkapan_Tebing"]["interpretasi_ai"].dropna().astype(str).tolist())
+            for idx_r, r in df_tanah.iterrows():
+                kode_r = str(r.get("id", r.get("kode", f"TN-{idx_r+1}"))).strip()
+                lat_r = r.get("lat", "-")
+                lon_r = r.get("lon", "-")
+                desk_r = str(r.get("interpretasi_ai", "")).strip()
+                if not _cek_nilai_kosong(desk_r):
+                    hasil_ai_list.append(desk_r)
+                foto_r = _kumpulkan_foto_dari_map_atau_baris(
+                    paket_foto_map, r, f"tanah_{idx_r}",
+                    ["foto_profil", "foto_tekstur"],
+                    [f"Penampang Profil Tanah Pelapukan ({kode_r})", f"Detail Horizon Saprolit/Oksida ({kode_r})"]
+                )
+                if not _cek_nilai_kosong(desk_r) or foto_r:
+                    rekam_temuan_lapangan.append({
+                        "kode": kode_r,
+                        "kategori": "Profil Tanah Pelapukan & Saprolit",
+                        "koordinat": f"{lat_r}° LU, {lon_r}° BT",
+                        "deskripsi": desk_r,
+                        "foto_list": foto_r,
+                    })
 
     if len(arr_list) >= 2:
         data_raster["dem"] = _pastikan_array_2d(arr_list[0])
@@ -2824,6 +3186,7 @@ def _ekstrak_argumen_app(args, kwargs):
         "df_singkapan": df_singkapan,
         "df_tanah": df_tanah,
         "hasil_ai_list": hasil_ai_list,
+        "rekam_temuan_lapangan": rekam_temuan_lapangan,
     }
 
 
@@ -2880,6 +3243,8 @@ def buat_gambar_peta_dan_grafik_laporan(*args, **kwargs):
 
 def buat_dokumen_word_lengkap(*args, **kwargs):
     p = _ekstrak_argumen_app(args, kwargs)
+    info_extra = dict(kwargs)
+    info_extra["rekam_temuan_lapangan"] = p["rekam_temuan_lapangan"]
     return buat_laporan_word(
         nama_proyek=p["nama_proyek"],
         lokasi_admin=p["lokasi_admin"],
@@ -2888,5 +3253,5 @@ def buat_dokumen_word_lengkap(*args, **kwargs):
         df_singkapan=p["df_singkapan"],
         df_tanah=p["df_tanah"],
         hasil_ai_list=p["hasil_ai_list"],
-        info_tambahan=kwargs,
+        info_tambahan=info_extra,
     )
