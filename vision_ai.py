@@ -135,11 +135,33 @@ def sel_kosong(val):
     return s in ("", "nan", "none", "null", "-")
 
 def panggil_gemini_vision_aman(client, contents, config):
-    kandidat_model = [
+    # 1. Ambil daftar model yang benar-benar aktif pada API key Anda
+    model_aktif_api = []
+    try:
+        for m in client.models.list():
+            nama = getattr(m, "name", "").replace("models/", "")
+            aksi = getattr(m, "supported_actions", []) or []
+            if "gemini" in nama.lower() and ("generateContent" in aksi or not aksi):
+                # Hindari model khusus audio/embedding/imagen
+                if not any(x in nama.lower() for x in ["embedding", "imagen", "veo", "aqa", "tts", "audio"]):
+                    model_aktif_api.append(nama)
+    except Exception:
+        pass
+
+    # Urutkan prioritas model flash/pro terbaru yang ditemukan
+    prioritas = [m for m in model_aktif_api if "flash" in m.lower()] + \
+                [m for m in model_aktif_api if "pro" in m.lower()] + \
+                model_aktif_api
+
+    # Gabungkan dengan kandidat cadangan jika list() kosong
+    kandidat_model = list(dict.fromkeys(prioritas + [
         "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite-preview",
         "gemini-2.0-flash"
-    ]
+    ]))
+
     error_terakhir = None
     for nama_model in kandidat_model:
         try:
@@ -153,7 +175,7 @@ def panggil_gemini_vision_aman(client, contents, config):
             if "404" in str(e) or "NOT_FOUND" in str(e):
                 continue
             raise e
-    raise error_terakhir
+    raise RuntimeError(f"Model aktif di API Key: {model_aktif_api} | Error: {error_terakhir}")
 
 def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
     api_key = ambil_api_key_gemini()
@@ -220,7 +242,7 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                         df1.at[idx, "kebulatan"] = "Sub-Angular"
                     if sel_kosong(row["bobot"]):
                         df1.at[idx, "bobot"] = 0.85
-                    df1.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:75]})."
+                    df1.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:350]})."
             else:
                 if sel_kosong(row["litologi"]):
                     df1.at[idx, "litologi"] = "Sampel Float Lapangan"
@@ -317,7 +339,7 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                         df2.at[idx, "tipe_alterasi"] = "Alterasi Hidrotermal"
                     if sel_kosong(row["strike_dip"]):
                         df2.at[idx, "strike_dip"] = f"N {azimuth_garmin}° E / 60°" if azimuth_garmin else "-"
-                    df2.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:75]})."
+                    df2.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:350]})."
             else:
                 if sel_kosong(row["litologi"]):
                     df2.at[idx, "litologi"] = "Batuan Singkapan Tebing"
@@ -378,7 +400,7 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                         df3.at[idx, "warna_tanah"] = "Cokelat Kemerahan"
                     if sel_kosong(row["tekstur"]):
                         df3.at[idx, "tekstur"] = "Lempung Pasiran (Saprolit)"
-                    df3.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:75]})."
+                    df3.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:350]})."
             else:
                 if sel_kosong(row["kedalaman_cm"]):
                     df3.at[idx, "kedalaman_cm"] = 150
