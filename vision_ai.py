@@ -110,6 +110,23 @@ def ekspor_paket_tabs_ke_excel(data_tabs):
     buf.seek(0)
     return buf.getvalue()
 
+def ekspor_paket_tabs_ke_zip(tabs_dict, foto_map=None):
+    """Membungkus Excel 3-Tab hasil AI beserta seluruh foto di foto_map ke dalam 1 arsip .zip."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Data_Lapangan_Hasil_AI.xlsx", ekspor_paket_tabs_ke_excel(tabs_dict))
+        if isinstance(foto_map, dict):
+            for nama_file, item_foto in foto_map.items():
+                if not isinstance(item_foto, dict):
+                    continue
+                img_bytes = item_foto.get("bytes")
+                if isinstance(img_bytes, io.BytesIO):
+                    img_bytes = img_bytes.getvalue()
+                if img_bytes:
+                    z.writestr(os.path.basename(nama_file), img_bytes)
+    buf.seek(0)
+    return buf.getvalue()
+
 def kompres_gambar_ke_bytes(pil_img, max_size=None, quality=None):
     """Mengompresi gambar sesuai mode hemat token (768px/75%) atau standar (960px/85%)."""
     mode_hemat = True
@@ -194,11 +211,11 @@ def _buat_kunci_cache_vision(contents, schema_name=""):
 def panggil_gemini_vision_aman(client, contents, config, max_retries=3, bypass_cache=False):
     """
     Pemanggilan Gemini Vision Mode Hemat Token & Anti-503/404:
-    - Cache lokal berbasis MD5 (0 token jika foto + prompt sudah pernah diproses, bisa di-bypass saat retry)
-    - Kompresi otomatis gambar sesuai toggle Mode Hemat
-    - Deteksi dinamis model Flash aktif dari API key + fallback model generasi terbaru (tanpa 2.0 yang deprecated)
-    - Mematikan thinking_budget (0 token penalaran tersembunyi) & membatasi max_output_tokens
-    - Retry otomatis (exponential backoff) saat error 503 / 429 / high demand
+- Cache lokal berbasis MD5 (0 token jika foto + prompt sudah pernah diproses, bisa di-bypass saat retry)
+- Kompresi otomatis gambar sesuai toggle Mode Hemat
+- Deteksi dinamis model Flash aktif dari API key + fallback model generasi terbaru (tanpa 2.0 yang deprecated)
+- Mematikan thinking_budget (0 token penalaran tersembunyi) & membatasi max_output_tokens
+- Retry otomatis (exponential backoff) saat error 503 / 429 / high demand
     """
     daftar_keys = ambil_daftar_api_key_gemini()
     if not daftar_keys:
@@ -324,9 +341,9 @@ def jalankan_autofill_dan_vision_ai(
 ):
     """
     Menjalankan Auto-Fill Vision AI + Garmin 76S.
-    - Jika target_tab & target_idx diisi: hanya memproses ulang 1 baris spesifik tersebut (untuk tombol Try Ulang per baris).
-    - Jika paksa_ulang=True: memproses ulang seluruh baris meskipun sebelumnya sudah terisi.
-    - Jika default (paksa_ulang=False): hanya memproses baris yang masih kosong atau sebelumnya gagal/dilewati.
+- Jika target_tab & target_idx diisi: hanya memproses ulang 1 baris spesifik tersebut (untuk tombol Try Ulang per baris).
+- Jika paksa_ulang=True: memproses ulang seluruh baris meskipun sebelumnya sudah terisi.
+- Jika default (paksa_ulang=False): hanya memproses baris yang masih kosong atau sebelumnya gagal/dilewati.
     """
     daftar_keys = ambil_daftar_api_key_gemini()
     client = genai.Client(api_key=daftar_keys[0]) if (HAS_GENAI and daftar_keys) else None
