@@ -152,12 +152,31 @@ def sel_kosong(val):
     s = str(val).strip().lower()
     return s in ("", "nan", "none", "null", "-")
 
+def kolom_perlu_ai(val):
+    """Mengecek apakah kolom masih kosong ATAU berisi pesan gagal/dilewati dari percobaan sebelumnya."""
+    if sel_kosong(val):
+        return True
+    s = str(val).strip().lower()
+    tanda_gagal = [
+        "dilewati",
+        "gagal",
+        "503",
+        "429",
+        "404",
+        "unavailable",
+        "belum dipasang",
+        "sibuk",
+        "error",
+        "timeout",
+    ]
+    return any(t in s for t in tanda_gagal)
+
 def _narasi_sudah_valid(teks):
     """Mengecek apakah kolom interpretasi_ai sudah terisi hasil valid agar tidak membuang kuota API."""
     if sel_kosong(teks):
         return False
     s = str(teks).lower()
-    tanda_gagal = ["dilewati", "503", "429", "404", "unavailable", "belum dipasang", "tidak dilampirkan", "sibuk"]
+    tanda_gagal = ["dilewati", "gagal", "503", "429", "404", "unavailable", "belum dipasang", "tidak dilampirkan", "sibuk", "error", "timeout"]
     return not any(t in s for t in tanda_gagal)
 
 def _buat_kunci_cache_vision(contents, schema_name=""):
@@ -172,10 +191,10 @@ def _buat_kunci_cache_vision(contents, schema_name=""):
             hasher.update(buf.getvalue())
     return hasher.hexdigest()
 
-def panggil_gemini_vision_aman(client, contents, config, max_retries=3):
+def panggil_gemini_vision_aman(client, contents, config, max_retries=3, bypass_cache=False):
     """
     Pemanggilan Gemini Vision Mode Hemat Token & Anti-503/404:
-    - Cache lokal berbasis MD5 (0 token jika foto + prompt sudah pernah diproses)
+    - Cache lokal berbasis MD5 (0 token jika foto + prompt sudah pernah diproses, bisa di-bypass saat retry)
     - Kompresi otomatis gambar sesuai toggle Mode Hemat
     - Deteksi dinamis model Flash aktif dari API key + fallback model generasi terbaru (tanpa 2.0 yang deprecated)
     - Mematikan thinking_budget (0 token penalaran tersembunyi) & membatasi max_output_tokens
@@ -193,7 +212,6 @@ def panggil_gemini_vision_aman(client, contents, config, max_retries=3):
     except Exception:
         pass
 
-    # Siapkan & kompres ulang gambar di dalam contents sesuai mode hemat/standar
     max_sisi = 768 if mode_hemat else 1024
     kualitas_jpg = 75 if mode_hemat else 85
     contents_hemat = []
@@ -216,13 +234,13 @@ def panggil_gemini_vision_aman(client, contents, config, max_retries=3):
         def __init__(self, text):
             self.text = text
 
-    try:
-        if cache_key in st.session_state.get("cache_respon_ai", {}):
-            return _CachedResponse(st.session_state["cache_respon_ai"][cache_key])
-    except Exception:
-        pass
+    if not bypass_cache:
+        try:
+            if cache_key in st.session_state.get("cache_respon_ai", {}):
+                return _CachedResponse(st.session_state["cache_respon_ai"][cache_key])
+        except Exception:
+            pass
 
-    # Konfigurasi hemat token: matikan thinking token & batasi output token
     max_out = 350 if mode_hemat else 650
     try:
         config_hemat = types.GenerateContentConfig(
@@ -235,7 +253,6 @@ def panggil_gemini_vision_aman(client, contents, config, max_retries=3):
     except Exception:
         config_hemat = config
 
-    # Daftar model aktif terbaru (menghindari gemini-2.0-flash yang sudah pensiun/404)
     if mode_hemat:
         model_standar = [
             "gemini-2.5-flash-lite",
@@ -255,7 +272,6 @@ def panggil_gemini_vision_aman(client, contents, config, max_retries=3):
     for idx_key, api_key in enumerate(daftar_keys):
         klien_aktif = client if (idx_key == 0 and client is not None) else genai.Client(api_key=api_key)
 
-        # Deteksi otomatis semua model Flash aktif yang tersedia di akun API key ini
         model_dinamis = []
         try:
             for m in klien_aktif.models.list():
@@ -286,35 +302,49 @@ def panggil_gemini_vision_aman(client, contents, config, max_retries=3):
                 except Exception as e:
                     error_terakhir = e
                     err_str = str(e)
-                    # Jika server padat (503) atau rate limit sementara (429), tunggu sebentar lalu retry
                     if any(kode in err_str for kode in ["503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "high demand"]):
                         if attempt < max_retries - 1:
                             time.sleep((1.5 * (2 ** attempt)) + random.uniform(0.3, 1.0))
                             continue
-                        # Jika masih 503/429 setelah retry, pindah ke model/API key berikutnya
                         break
-                    # Jika model tidak tersedia (404) atau parameter tidak didukung (400), langsung lanjut ke model berikutnya
                     if any(kode in err_str for kode in ["404", "NOT_FOUND", "400", "INVALID_ARGUMENT"]):
                         break
                     raise e
 
     raise RuntimeError(f"Semua model Gemini aktif sedang sibuk/limit. Detail: {error_terakhir}")
 
-def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
+
+def jalankan_autofill_dan_vision_ai(
+    data_tabs,
+    foto_map,
+    target_tab=None,
+    target_idx=None,
+    paksa_ulang=False,
+    kembalikan_statistik=False
+):
+    """
+    Menjalankan Auto-Fill Vision AI + Garmin 76S.
+    - Jika target_tab & target_idx diisi: hanya memproses ulang 1 baris spesifik tersebut (untuk tombol Try Ulang per baris).
+    - Jika paksa_ulang=True: memproses ulang seluruh baris meskipun sebelumnya sudah terisi.
+    - Jika default (paksa_ulang=False): hanya memproses baris yang masih kosong atau sebelumnya gagal/dilewati.
+    """
     daftar_keys = ambil_daftar_api_key_gemini()
     client = genai.Client(api_key=daftar_keys[0]) if (HAS_GENAI and daftar_keys) else None
 
     bobot_map = {"Angular": 1.0, "Sub-Angular": 0.9, "Sub-Rounded": 0.6, "Rounded": 0.3}
     target_tabs = ["1_Data_Float", "2_Singkapan_Tebing", "3_Profil_Tanah"]
-    total_rows = sum(len(data_tabs[t]) for t in target_tabs if t in data_tabs)
+    total_rows = sum(len(data_tabs[t]) for t in target_tabs if t in data_tabs and not data_tabs[t].empty)
     if total_rows == 0:
-        return data_tabs
+        return (data_tabs, 0, 0) if kembalikan_statistik else data_tabs
 
     progress = st.progress(0, text="Memproses Auto-Fill AI & pembacaan layar Garmin 76S...")
     done = 0
+    jml_sukses = 0
+    jml_gagal = 0
+    bypass_cache = paksa_ulang or (target_idx is not None)
 
     # --- TAB 1: DATA FLOAT & LUP 10X ---
-    if "1_Data_Float" in data_tabs:
+    if "1_Data_Float" in data_tabs and not data_tabs["1_Data_Float"].empty and (target_tab in (None, "1_Data_Float")):
         df1 = data_tabs["1_Data_Float"].copy()
         df1.columns = [str(c).strip().lower() for c in df1.columns]
         for col_req in ["id", "klaster", "lat", "lon", "litologi", "kebulatan", "bobot", "foto_makro", "foto_lup", "interpretasi_ai"]:
@@ -325,8 +355,12 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
             if sel_kosong(row["id"]):
                 df1.at[idx, "id"] = f"FLT-{idx+1}"
 
-            # Lewati jika baris ini sudah pernah terisi valid (0 token)
-            if _narasi_sudah_valid(row.get("interpretasi_ai")) and not sel_kosong(row.get("litologi")):
+            if target_idx is not None and idx != target_idx:
+                done += 1
+                continue
+
+            is_baris_target = paksa_ulang or (target_idx is not None and idx == target_idx)
+            if not is_baris_target and _narasi_sudah_valid(row.get("interpretasi_ai")) and not sel_kosong(row.get("litologi")):
                 done += 1
                 continue
 
@@ -340,7 +374,8 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
 
             if imgs and client is not None:
                 try:
-                    catatan_user = f"Catatan awal user: {row['litologi']}" if not sel_kosong(row["litologi"]) else "User tidak mengetahui jenis batuan maupun kebulatannya."
+                    lit_ada = not sel_kosong(row["litologi"]) and str(row["litologi"]).strip() != "Sampel Float Lapangan"
+                    catatan_user = f"Catatan awal user: {row['litologi']}" if lit_ada else "User tidak mengetahui jenis batuan maupun kebulatannya."
                     prompt = (
                         f"Ahli geologi eksplorasi emas. Analisis foto makro sampel float dan foto lup 10x untuk titik {df1.at[idx, 'id']}. "
                         f"{catatan_user} Identifikasi nama litologi standar, tingkat kebulatan fragmen (Angular, Sub-Angular, Sub-Rounded, Rounded), "
@@ -353,17 +388,19 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                             response_mime_type="application/json",
                             response_schema=FloatAutoFillSchema,
                             temperature=0.1
-                        )
+                        ),
+                        bypass_cache=bypass_cache
                     )
                     parsed = FloatAutoFillSchema.model_validate_json(res.text)
                     keb_std = standarisasi_kebulatan(parsed.kebulatan, parsed.litologi)
-                    if sel_kosong(row["litologi"]):
+                    if is_baris_target or sel_kosong(row["litologi"]) or str(row["litologi"]).strip() == "Sampel Float Lapangan":
                         df1.at[idx, "litologi"] = f"{parsed.litologi} (AI)"
-                    if sel_kosong(row["kebulatan"]):
+                    if is_baris_target or sel_kosong(row["kebulatan"]):
                         df1.at[idx, "kebulatan"] = keb_std
-                    if sel_kosong(row["bobot"]):
+                    if is_baris_target or sel_kosong(row["bobot"]):
                         df1.at[idx, "bobot"] = bobot_map.get(keb_std, parsed.bobot)
                     df1.at[idx, "interpretasi_ai"] = parsed.narasi_geologi
+                    jml_sukses += 1
                 except Exception as e:
                     if sel_kosong(row["litologi"]):
                         df1.at[idx, "litologi"] = "Sampel Float Lapangan"
@@ -372,6 +409,7 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                     if sel_kosong(row["bobot"]):
                         df1.at[idx, "bobot"] = 0.85
                     df1.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:250]})."
+                    jml_gagal += 1
             else:
                 if sel_kosong(row["litologi"]):
                     df1.at[idx, "litologi"] = "Sampel Float Lapangan"
@@ -379,15 +417,17 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                     df1.at[idx, "kebulatan"] = standarisasi_kebulatan(None, str(df1.at[idx, "litologi"]))
                 if sel_kosong(row["bobot"]):
                     df1.at[idx, "bobot"] = bobot_map.get(df1.at[idx, "kebulatan"], 0.85)
-                df1.at[idx, "interpretasi_ai"] = (
-                    "Foto terlampir (GEMINI_API_KEY belum dipasang di secrets)." if imgs
-                    else "Dokumentasi foto tidak dilampirkan; menggunakan data pengamatan tabel."
-                )
+                if imgs:
+                    df1.at[idx, "interpretasi_ai"] = "Foto terlampir (GEMINI_API_KEY belum dipasang di secrets)."
+                    jml_gagal += 1
+                else:
+                    df1.at[idx, "interpretasi_ai"] = "Dokumentasi foto tidak dilampirkan; menggunakan data pengamatan tabel."
+                    jml_sukses += 1
             done += 1
         data_tabs["1_Data_Float"] = df1
 
     # --- TAB 2: SINGKAPAN TEBING + FOTO GARMIN 76S ---
-    if "2_Singkapan_Tebing" in data_tabs:
+    if "2_Singkapan_Tebing" in data_tabs and not data_tabs["2_Singkapan_Tebing"].empty and (target_tab in (None, "2_Singkapan_Tebing")):
         df2 = data_tabs["2_Singkapan_Tebing"].copy()
         df2.columns = [str(c).strip().lower() for c in df2.columns]
         for col_req in ["id", "lat", "lon", "strike_dip", "litologi", "tipe_alterasi", "foto_tebing", "foto_detail_urat", "foto_garmin", "interpretasi_ai"]:
@@ -398,8 +438,12 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
             if sel_kosong(row["id"]):
                 df2.at[idx, "id"] = f"TBG-{idx+1}"
 
-            # Lewati jika baris ini sudah pernah terisi valid (0 token)
-            if _narasi_sudah_valid(row.get("interpretasi_ai")) and not sel_kosong(row.get("lat")) and not sel_kosong(row.get("lon")):
+            if target_idx is not None and idx != target_idx:
+                done += 1
+                continue
+
+            is_baris_target = paksa_ulang or (target_idx is not None and idx == target_idx)
+            if not is_baris_target and _narasi_sudah_valid(row.get("interpretasi_ai")) and not sel_kosong(row.get("lat")) and not sel_kosong(row.get("lon")):
                 done += 1
                 continue
 
@@ -407,13 +451,13 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
 
             azimuth_garmin = None
             teks_sumber_gps = ""
+            garmin_gagal = False
 
             fn_gps = str(row.get("foto_garmin", "")).strip().lower()
-            # Panggil pembacaan Garmin hanya jika foto_garmin ada DAN (lat/lon/strike_dip masih kosong)
             perlu_baca_garmin = (
                 fn_gps in foto_map
                 and client is not None
-                and (sel_kosong(row["lat"]) or sel_kosong(row["lon"]) or sel_kosong(row["strike_dip"]))
+                and (is_baris_target or sel_kosong(row["lat"]) or sel_kosong(row["lon"]) or sel_kosong(row["strike_dip"]))
             )
             if perlu_baca_garmin:
                 try:
@@ -427,18 +471,19 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                             response_mime_type="application/json",
                             response_schema=GarminScreenReadSchema,
                             temperature=0.0
-                        )
+                        ),
+                        bypass_cache=bypass_cache
                     )
                     gps_data = GarminScreenReadSchema.model_validate_json(res_gps.text)
-                    if sel_kosong(row["lat"]) and gps_data.lat_desimal is not None:
+                    if (is_baris_target or sel_kosong(row["lat"])) and gps_data.lat_desimal is not None:
                         df2.at[idx, "lat"] = round(gps_data.lat_desimal, 6)
-                    if sel_kosong(row["lon"]) and gps_data.lon_desimal is not None:
+                    if (is_baris_target or sel_kosong(row["lon"])) and gps_data.lon_desimal is not None:
                         df2.at[idx, "lon"] = round(gps_data.lon_desimal, 6)
                     if gps_data.azimuth_heading is not None:
                         azimuth_garmin = gps_data.azimuth_heading
                         teks_sumber_gps = f" (Azimuth Garmin 76S: {azimuth_garmin}°)"
                 except Exception:
-                    pass
+                    garmin_gagal = True
 
             imgs_tbg = []
             for c_img in ["foto_tebing", "foto_detail_urat"]:
@@ -460,19 +505,25 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                             response_mime_type="application/json",
                             response_schema=TebingAutoFillSchema,
                             temperature=0.1
-                        )
+                        ),
+                        bypass_cache=bypass_cache
                     )
                     tbg_data = TebingAutoFillSchema.model_validate_json(res_tbg.text)
-                    if sel_kosong(row["litologi"]):
+                    if is_baris_target or sel_kosong(row["litologi"]) or str(row["litologi"]).strip() == "Batuan Singkapan Tebing":
                         df2.at[idx, "litologi"] = f"{tbg_data.litologi} (AI)"
-                    if sel_kosong(row["tipe_alterasi"]):
+                    if is_baris_target or sel_kosong(row["tipe_alterasi"]) or str(row["tipe_alterasi"]).strip() == "Alterasi Hidrotermal":
                         df2.at[idx, "tipe_alterasi"] = f"{tbg_data.tipe_alterasi} (AI)"
-                    if sel_kosong(row["strike_dip"]):
+                    if is_baris_target or sel_kosong(row["strike_dip"]):
                         if azimuth_garmin is not None:
                             df2.at[idx, "strike_dip"] = f"N {azimuth_garmin}° E / {tbg_data.estimasi_dip}° (Garmin+AI)"
                         else:
                             df2.at[idx, "strike_dip"] = f"N 145° E / {tbg_data.estimasi_dip}° (Est. AI)"
                     df2.at[idx, "interpretasi_ai"] = tbg_data.narasi_geologi + teks_sumber_gps
+                    if garmin_gagal and (sel_kosong(df2.at[idx, "lat"]) or sel_kosong(df2.at[idx, "lon"])):
+                        df2.at[idx, "interpretasi_ai"] += " (Koordinat Garmin belum terbaca — klik Coba Ulang AI)."
+                        jml_gagal += 1
+                    else:
+                        jml_sukses += 1
                 except Exception as e:
                     if sel_kosong(row["litologi"]):
                         df2.at[idx, "litologi"] = "Batuan Singkapan Tebing"
@@ -481,6 +532,7 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                     if sel_kosong(row["strike_dip"]):
                         df2.at[idx, "strike_dip"] = f"N {azimuth_garmin}° E / 60°" if azimuth_garmin else "-"
                     df2.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:250]})."
+                    jml_gagal += 1
             else:
                 if sel_kosong(row["litologi"]):
                     df2.at[idx, "litologi"] = "Batuan Singkapan Tebing"
@@ -488,15 +540,20 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                     df2.at[idx, "tipe_alterasi"] = "Alterasi Hidrotermal"
                 if sel_kosong(row["strike_dip"]):
                     df2.at[idx, "strike_dip"] = f"N {azimuth_garmin}° E / -" if azimuth_garmin else "-"
-                df2.at[idx, "interpretasi_ai"] = (
-                    "Foto terlampir (GEMINI_API_KEY belum dipasang di secrets)." if (imgs_tbg or fn_gps in foto_map)
-                    else "Dokumentasi foto tebing tidak dilampirkan."
-                )
+                if fn_gps in foto_map and client is not None and not garmin_gagal:
+                    df2.at[idx, "interpretasi_ai"] = f"Koordinat Garmin 76S berhasil dibaca{teks_sumber_gps}."
+                    jml_sukses += 1
+                elif imgs_tbg or fn_gps in foto_map:
+                    df2.at[idx, "interpretasi_ai"] = "Foto terlampir (Auto-Fill AI dilewati / API Key belum dipasang)."
+                    jml_gagal += 1
+                else:
+                    df2.at[idx, "interpretasi_ai"] = "Dokumentasi foto tebing tidak dilampirkan."
+                    jml_sukses += 1
             done += 1
         data_tabs["2_Singkapan_Tebing"] = df2
 
     # --- TAB 3: PROFIL TANAH (AUTO MUNSELL, TEKSTUR & KEDALAMAN) ---
-    if "3_Profil_Tanah" in data_tabs:
+    if "3_Profil_Tanah" in data_tabs and not data_tabs["3_Profil_Tanah"].empty and (target_tab in (None, "3_Profil_Tanah")):
         df3 = data_tabs["3_Profil_Tanah"].copy()
         df3.columns = [str(c).strip().lower() for c in df3.columns]
         for col_req in ["id", "lat", "lon", "kedalaman_cm", "warna_tanah", "tekstur", "foto_profil_tanah", "interpretasi_ai"]:
@@ -507,8 +564,12 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
             if sel_kosong(row["id"]):
                 df3.at[idx, "id"] = f"TNH-{idx+1}"
 
-            # Lewati jika baris ini sudah pernah terisi valid (0 token)
-            if _narasi_sudah_valid(row.get("interpretasi_ai")) and not sel_kosong(row.get("warna_tanah")):
+            if target_idx is not None and idx != target_idx:
+                done += 1
+                continue
+
+            is_baris_target = paksa_ulang or (target_idx is not None and idx == target_idx)
+            if not is_baris_target and _narasi_sudah_valid(row.get("interpretasi_ai")) and not sel_kosong(row.get("warna_tanah")):
                 done += 1
                 continue
 
@@ -517,7 +578,8 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
             fn_tnh = str(row.get("foto_profil_tanah", "")).strip().lower()
             if fn_tnh in foto_map and client is not None:
                 try:
-                    petunjuk_warna = f"Pengamatan warna mata user: {row['warna_tanah']}." if not sel_kosong(row["warna_tanah"]) else "User tidak mengetahui kode warna tanah."
+                    warna_ada = not sel_kosong(row["warna_tanah"]) and str(row["warna_tanah"]).strip() != "Cokelat Kemerahan"
+                    petunjuk_warna = f"Pengamatan warna mata user: {row['warna_tanah']}." if warna_ada else "User tidak mengetahui kode warna tanah."
                     prompt_tnh = (
                         f"Ahli pedologi dan geoteknik tambang. Analisis foto profil singkapan tanah pada titik {df3.at[idx, 'id']}. "
                         f"{petunjuk_warna} Tentukan estimasi kedalaman profil dalam cm, konversi warna dominan ke padanan Kode Munsell Soil Color terdekat, "
@@ -530,16 +592,18 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                             response_mime_type="application/json",
                             response_schema=TanahAutoFillSchema,
                             temperature=0.1
-                        )
+                        ),
+                        bypass_cache=bypass_cache
                     )
                     tnh_data = TanahAutoFillSchema.model_validate_json(res_tnh.text)
-                    if sel_kosong(row["kedalaman_cm"]):
+                    if is_baris_target or sel_kosong(row["kedalaman_cm"]):
                         df3.at[idx, "kedalaman_cm"] = tnh_data.kedalaman_cm
-                    if sel_kosong(row["warna_tanah"]):
+                    if is_baris_target or sel_kosong(row["warna_tanah"]) or str(row["warna_tanah"]).strip() == "Cokelat Kemerahan":
                         df3.at[idx, "warna_tanah"] = f"{tnh_data.warna_tanah} (AI)"
-                    if sel_kosong(row["tekstur"]):
+                    if is_baris_target or sel_kosong(row["tekstur"]) or str(row["tekstur"]).strip() == "Lempung Pasiran (Saprolit)":
                         df3.at[idx, "tekstur"] = f"{tnh_data.tekstur} (AI)"
                     df3.at[idx, "interpretasi_ai"] = tnh_data.narasi_geologi
+                    jml_sukses += 1
                 except Exception as e:
                     if sel_kosong(row["kedalaman_cm"]):
                         df3.at[idx, "kedalaman_cm"] = 150
@@ -548,6 +612,7 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                     if sel_kosong(row["tekstur"]):
                         df3.at[idx, "tekstur"] = "Lempung Pasiran (Saprolit)"
                     df3.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:250]})."
+                    jml_gagal += 1
             else:
                 if sel_kosong(row["kedalaman_cm"]):
                     df3.at[idx, "kedalaman_cm"] = 150
@@ -555,15 +620,35 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                     df3.at[idx, "warna_tanah"] = "Cokelat Kemerahan"
                 if sel_kosong(row["tekstur"]):
                     df3.at[idx, "tekstur"] = "Lempung Pasiran (Saprolit)"
-                df3.at[idx, "interpretasi_ai"] = (
-                    "Foto terlampir (GEMINI_API_KEY belum dipasang di secrets)." if fn_tnh in foto_map
-                    else "Dokumentasi foto profil tanah tidak dilampirkan."
-                )
+                if fn_tnh in foto_map:
+                    df3.at[idx, "interpretasi_ai"] = "Foto terlampir (GEMINI_API_KEY belum dipasang di secrets)."
+                    jml_gagal += 1
+                else:
+                    df3.at[idx, "interpretasi_ai"] = "Dokumentasi foto profil tanah tidak dilampirkan."
+                    jml_sukses += 1
             done += 1
         data_tabs["3_Profil_Tanah"] = df3
 
     progress.empty()
+    if kembalikan_statistik:
+        return data_tabs, jml_sukses, jml_gagal
     return data_tabs
+
+
+def proses_ulang_ai_paket_tabs(tabs_dict, foto_map, target_tab=None, target_idx=None, paksa_semua=False):
+    """
+    Wrapper publik untuk tombol 'Generate Ulang AI' & 'Coba Ulang AI' di app.py.
+    Memproses ulang data & foto yang sudah tersimpan di st.session_state tanpa perlu input ulang.
+    """
+    return jalankan_autofill_dan_vision_ai(
+        data_tabs=tabs_dict,
+        foto_map=foto_map,
+        target_tab=target_tab,
+        target_idx=target_idx,
+        paksa_ulang=paksa_semua,
+        kembalikan_statistik=True,
+    )
+
 
 def ekstrak_paket_lapangan_zip(file_zip_bytes):
     data_tabs = {}
@@ -650,92 +735,25 @@ def ekstrak_excel_dengan_gambar(file_bytes):
     return df
 
 # ==============================================================================
-# INPUT FORM LANGSUNG DI WEB (SATU PER SATU TANPA EXCEL / ZIP)
+# INPUT FORM LANGSUNG DI WEB (SIMPAN DULU KE SESSION STATE SEBELUM PROSES AI)
 # ==============================================================================
-def proses_satu_entri_form_web(
-    jenis_tab,
-    kode_id,
-    klaster="Klaster 1",
-    lat=None,
-    lon=None,
-    catatan_user="",
-    file_foto_1=None,
-    file_foto_2=None,
-    file_foto_garmin=None
-):
-    """
-    Memproses 1 baris input langsung dari Form Web Streamlit:
-    - Mengompresi foto yang diunggah & menyimpannya ke foto_map
-    - Menjalankan Auto-Fill Vision AI + pembacaan layar Garmin 76S (jika ada)
-    - Mengembalikan (df_baru_1_baris, dict_foto_map_baru)
-    """
-    foto_map_baru = {}
-
-    def simpan_upload_ke_map(uploaded_file, suffix_nama):
-        if uploaded_file is None:
-            return ""
-        nama_file = f"{kode_id}_{suffix_nama}.jpg".lower()
-        raw_img = Image.open(uploaded_file)
-        img_resized, img_buf = kompres_gambar_ke_bytes(raw_img)
-        foto_map_baru[nama_file] = {"pil": img_resized, "bytes": img_buf}
-        return nama_file
-
-    if jenis_tab == "1_Data_Float":
-        fn_makro = simpan_upload_ke_map(file_foto_1, "makro")
-        fn_lup = simpan_upload_ke_map(file_foto_2, "lup")
-        df_satu = pd.DataFrame([{
-            "id": kode_id,
-            "klaster": klaster if str(klaster).strip() else "Klaster 1",
-            "lat": lat,
-            "lon": lon,
-            "litologi": catatan_user if str(catatan_user).strip() else None,
-            "kebulatan": None,
-            "bobot": None,
-            "foto_makro": fn_makro,
-            "foto_lup": fn_lup
-        }])
-        hasil_tabs = jalankan_autofill_dan_vision_ai({"1_Data_Float": df_satu}, foto_map_baru)
-        return hasil_tabs["1_Data_Float"], foto_map_baru
-
-    elif jenis_tab == "2_Singkapan_Tebing":
-        fn_tebing = simpan_upload_ke_map(file_foto_1, "tebing")
-        fn_urat = simpan_upload_ke_map(file_foto_2, "urat")
-        fn_garmin = simpan_upload_ke_map(file_foto_garmin, "garmin")
-        df_satu = pd.DataFrame([{
-            "id": kode_id,
-            "lat": lat,
-            "lon": lon,
-            "strike_dip": None,
-            "litologi": catatan_user if str(catatan_user).strip() else None,
-            "tipe_alterasi": None,
-            "foto_tebing": fn_tebing,
-            "foto_detail_urat": fn_urat,
-            "foto_garmin": fn_garmin
-        }])
-        hasil_tabs = jalankan_autofill_dan_vision_ai({"2_Singkapan_Tebing": df_satu}, foto_map_baru)
-        return hasil_tabs["2_Singkapan_Tebing"], foto_map_baru
-
-    elif jenis_tab == "3_Profil_Tanah":
-        fn_tanah = simpan_upload_ke_map(file_foto_1, "profil")
-        df_satu = pd.DataFrame([{
-            "id": kode_id,
-            "lat": lat,
-            "lon": lon,
-            "kedalaman_cm": None,
-            "warna_tanah": catatan_user if str(catatan_user).strip() else None,
-            "tekstur": None,
-            "foto_profil_tanah": fn_tanah
-        }])
-        hasil_tabs = jalankan_autofill_dan_vision_ai({"3_Profil_Tanah": df_satu}, foto_map_baru)
-        return hasil_tabs["3_Profil_Tanah"], foto_map_baru
-
-    return pd.DataFrame(), {}
+def _simpan_upload_ke_session_map(uploaded_file, kode_id, suffix_nama):
+    if uploaded_file is None:
+        return ""
+    if "paket_foto_map" not in st.session_state or not isinstance(st.session_state["paket_foto_map"], dict):
+        st.session_state["paket_foto_map"] = {}
+    nama_file = f"{kode_id}_{suffix_nama}.jpg".lower()
+    raw_img = Image.open(uploaded_file)
+    img_resized, img_buf = kompres_gambar_ke_bytes(raw_img)
+    st.session_state["paket_foto_map"][nama_file] = {"pil": img_resized, "bytes": img_buf}
+    return nama_file
 
 
 def render_form_input_lapangan_web():
     """
     Merender komponen Form Input Satuan di Web (Float, Singkapan Tebing + Garmin 76S, Profil Tanah).
-    Data yang ditambahkan langsung tersimpan ke st.session_state['paket_data_tabs'] & ['paket_foto_map'].
+    Koordinat dan foto langsung disimpan ke st.session_state sebelum AI dipanggil, sehingga
+    jika AI gagal/503/429 pengguna tidak perlu menginput ulang koordinat maupun mengunggah ulang foto.
     """
     if "paket_data_tabs" not in st.session_state or not isinstance(st.session_state["paket_data_tabs"], dict):
         st.session_state["paket_data_tabs"] = {
@@ -749,7 +767,7 @@ def render_form_input_lapangan_web():
     tabs_aktif = st.session_state["paket_data_tabs"]
 
     st.subheader("📝 Input Data Lapangan Satu per Satu (Form Web + Vision AI)")
-    st.caption("Unggah foto lapangan langsung dari HP/Laptop tanpa perlu membuat file Excel atau .zip. AI akan mengisi litologi, kebulatan, Munsell, serta koordinat Garmin 76S secara otomatis.")
+    st.caption("Koordinat & foto langsung tersimpan ke memori sesi begitu tombol diklik. Jika AI gagal/sibuk, klik tombol Generate Ulang AI di panel bawah tanpa perlu mengisi form atau upload foto ulang.")
 
     tab_f1, tab_f2, tab_f3 = st.tabs([
         "➕ Tambah Float & Lup 10x",
@@ -772,26 +790,47 @@ def render_form_input_lapangan_web():
             foto_makro = cf1.file_uploader("📸 Foto Makro Sampel Float", type=["jpg", "jpeg", "png"], key="up_flt_makro")
             foto_lup = cf2.file_uploader("🔬 Foto Lup 10x (Opsional)", type=["jpg", "jpeg", "png"], key="up_flt_lup")
 
-            submit_flt = st.form_submit_button("🤖 Analisis AI & Tambahkan Titik Float", type="primary", use_container_width=True)
+            submit_flt = st.form_submit_button("🤖 Simpan, Analisis AI & Tambahkan Titik Float", type="primary", use_container_width=True)
 
         if submit_flt:
             if not id_flt.strip():
                 st.warning("ID Titik Float wajib diisi.")
             else:
-                df_baris, fmap_baru = proses_satu_entri_form_web(
-                    jenis_tab="1_Data_Float",
-                    kode_id=id_flt.strip(),
-                    klaster=klaster_flt.strip(),
-                    lat=float(lat_flt),
-                    lon=float(lon_flt),
-                    catatan_user=catatan_flt,
-                    file_foto_1=foto_makro,
-                    file_foto_2=foto_lup
-                )
+                kode = id_flt.strip()
+                fn_makro = _simpan_upload_ke_session_map(foto_makro, kode, "makro")
+                fn_lup = _simpan_upload_ke_session_map(foto_lup, kode, "lup")
+
                 df_lama = tabs_aktif.get("1_Data_Float", pd.DataFrame())
-                st.session_state["paket_data_tabs"]["1_Data_Float"] = pd.concat([df_lama, df_baris], ignore_index=True)
-                st.session_state["paket_foto_map"].update(fmap_baru)
-                st.success(f"✅ Titik **{id_flt.strip()}** berhasil dianalisis AI dan ditambahkan ke tabel!")
+                idx_baru = len(df_lama)
+                df_baris = pd.DataFrame([{
+                    "id": kode,
+                    "klaster": klaster_flt.strip() if klaster_flt.strip() else "Klaster 1",
+                    "lat": float(lat_flt),
+                    "lon": float(lon_flt),
+                    "litologi": catatan_flt.strip() if catatan_flt.strip() else None,
+                    "kebulatan": None,
+                    "bobot": None,
+                    "foto_makro": fn_makro,
+                    "foto_lup": fn_lup,
+                    "interpretasi_ai": None
+                }])
+                # Simpan dulu ke session_state sebelum memanggil AI
+                tabs_gabung = dict(st.session_state["paket_data_tabs"])
+                tabs_gabung["1_Data_Float"] = pd.concat([df_lama, df_baris], ignore_index=True)
+                st.session_state["paket_data_tabs"] = tabs_gabung
+
+                tabs_hasil, _, jml_gagal = jalankan_autofill_dan_vision_ai(
+                    tabs_gabung,
+                    st.session_state["paket_foto_map"],
+                    target_tab="1_Data_Float",
+                    target_idx=idx_baru,
+                    kembalikan_statistik=True
+                )
+                st.session_state["paket_data_tabs"] = tabs_hasil
+                if jml_gagal > 0:
+                    st.warning(f"⚠️ Titik **{kode}** & foto sudah tersimpan, tetapi AI dilewati/gagal. Klik **Generate Ulang AI** di panel bawah.")
+                else:
+                    st.success(f"✅ Titik **{kode}** berhasil dianalisis AI dan ditambahkan ke tabel!")
                 st.rerun()
 
     # --- FORM TAB 2: SINGKAPAN TEBING & GARMIN 76S ---
@@ -809,28 +848,50 @@ def render_form_input_lapangan_web():
             foto_urat = ct2.file_uploader("🔍 Foto Detail Urat (Opsional)", type=["jpg", "jpeg", "png"], key="up_tbg_urat")
             foto_garmin = ct3.file_uploader("📟 Foto Layar GPS Garmin 76S", type=["jpg", "jpeg", "png"], key="up_tbg_garmin")
 
-            submit_tbg = st.form_submit_button("🤖 Baca Garmin + Analisis AI & Tambahkan Tebing", type="primary", use_container_width=True)
+            submit_tbg = st.form_submit_button("🤖 Simpan, Baca Garmin + Analisis AI & Tambahkan Tebing", type="primary", use_container_width=True)
 
         if submit_tbg:
             if not id_tbg.strip():
                 st.warning("ID Singkapan Tebing wajib diisi.")
             else:
+                kode = id_tbg.strip()
+                fn_tebing = _simpan_upload_ke_session_map(foto_tebing, kode, "tebing")
+                fn_urat = _simpan_upload_ke_session_map(foto_urat, kode, "urat")
+                fn_garmin = _simpan_upload_ke_session_map(foto_garmin, kode, "garmin")
+
                 val_lat = float(lat_tbg) if lat_tbg.strip() else None
                 val_lon = float(lon_tbg) if lon_tbg.strip() else None
-                df_baris, fmap_baru = proses_satu_entri_form_web(
-                    jenis_tab="2_Singkapan_Tebing",
-                    kode_id=id_tbg.strip(),
-                    lat=val_lat,
-                    lon=val_lon,
-                    catatan_user=catatan_tbg,
-                    file_foto_1=foto_tebing,
-                    file_foto_2=foto_urat,
-                    file_foto_garmin=foto_garmin
-                )
                 df_lama = tabs_aktif.get("2_Singkapan_Tebing", pd.DataFrame())
-                st.session_state["paket_data_tabs"]["2_Singkapan_Tebing"] = pd.concat([df_lama, df_baris], ignore_index=True)
-                st.session_state["paket_foto_map"].update(fmap_baru)
-                st.success(f"✅ Singkapan **{id_tbg.strip()}** berhasil diproses AI & Garmin 76S!")
+                idx_baru = len(df_lama)
+                df_baris = pd.DataFrame([{
+                    "id": kode,
+                    "lat": val_lat,
+                    "lon": val_lon,
+                    "strike_dip": None,
+                    "litologi": catatan_tbg.strip() if catatan_tbg.strip() else None,
+                    "tipe_alterasi": None,
+                    "foto_tebing": fn_tebing,
+                    "foto_detail_urat": fn_urat,
+                    "foto_garmin": fn_garmin,
+                    "interpretasi_ai": None
+                }])
+                # Simpan dulu ke session_state sebelum memanggil AI
+                tabs_gabung = dict(st.session_state["paket_data_tabs"])
+                tabs_gabung["2_Singkapan_Tebing"] = pd.concat([df_lama, df_baris], ignore_index=True)
+                st.session_state["paket_data_tabs"] = tabs_gabung
+
+                tabs_hasil, _, jml_gagal = jalankan_autofill_dan_vision_ai(
+                    tabs_gabung,
+                    st.session_state["paket_foto_map"],
+                    target_tab="2_Singkapan_Tebing",
+                    target_idx=idx_baru,
+                    kembalikan_statistik=True
+                )
+                st.session_state["paket_data_tabs"] = tabs_hasil
+                if jml_gagal > 0:
+                    st.warning(f"⚠️ Singkapan **{kode}** & foto sudah tersimpan, tetapi AI/Garmin dilewati/gagal. Klik **Generate Ulang AI** di panel bawah.")
+                else:
+                    st.success(f"✅ Singkapan **{kode}** berhasil diproses AI & Garmin 76S!")
                 st.rerun()
 
     # --- FORM TAB 3: PROFIL TANAH ---
@@ -845,22 +906,42 @@ def render_form_input_lapangan_web():
             catatan_tnh = st.text_input("Pengamatan Warna Tanah (Opsional — kosongkan agar AI hitung kode Munsell)", placeholder="Contoh: Merah kecokelatan")
             foto_tanah = st.file_uploader("📸 Foto Profil Tanah / Singkapan Lapukan", type=["jpg", "jpeg", "png"], key="up_tnh_main")
 
-            submit_tnh = st.form_submit_button("🤖 Hitung Munsell + Analisis AI & Tambahkan Tanah", type="primary", use_container_width=True)
+            submit_tnh = st.form_submit_button("🤖 Simpan, Hitung Munsell + Analisis AI & Tambahkan Tanah", type="primary", use_container_width=True)
 
         if submit_tnh:
             if not id_tnh.strip():
                 st.warning("ID Profil Tanah wajib diisi.")
             else:
-                df_baris, fmap_baru = proses_satu_entri_form_web(
-                    jenis_tab="3_Profil_Tanah",
-                    kode_id=id_tnh.strip(),
-                    lat=float(lat_tnh),
-                    lon=float(lon_tnh),
-                    catatan_user=catatan_tnh,
-                    file_foto_1=foto_tanah
-                )
+                kode = id_tnh.strip()
+                fn_tanah = _simpan_upload_ke_session_map(foto_tanah, kode, "profil")
+
                 df_lama = tabs_aktif.get("3_Profil_Tanah", pd.DataFrame())
-                st.session_state["paket_data_tabs"]["3_Profil_Tanah"] = pd.concat([df_lama, df_baris], ignore_index=True)
-                st.session_state["paket_foto_map"].update(fmap_baru)
-                st.success(f"✅ Profil Tanah **{id_tnh.strip()}** berhasil dianalisis AI!")
+                idx_baru = len(df_lama)
+                df_baris = pd.DataFrame([{
+                    "id": kode,
+                    "lat": float(lat_tnh),
+                    "lon": float(lon_tnh),
+                    "kedalaman_cm": None,
+                    "warna_tanah": catatan_tnh.strip() if catatan_tnh.strip() else None,
+                    "tekstur": None,
+                    "foto_profil_tanah": fn_tanah,
+                    "interpretasi_ai": None
+                }])
+                # Simpan dulu ke session_state sebelum memanggil AI
+                tabs_gabung = dict(st.session_state["paket_data_tabs"])
+                tabs_gabung["3_Profil_Tanah"] = pd.concat([df_lama, df_baris], ignore_index=True)
+                st.session_state["paket_data_tabs"] = tabs_gabung
+
+                tabs_hasil, _, jml_gagal = jalankan_autofill_dan_vision_ai(
+                    tabs_gabung,
+                    st.session_state["paket_foto_map"],
+                    target_tab="3_Profil_Tanah",
+                    target_idx=idx_baru,
+                    kembalikan_statistik=True
+                )
+                st.session_state["paket_data_tabs"] = tabs_hasil
+                if jml_gagal > 0:
+                    st.warning(f"⚠️ Profil Tanah **{kode}** & foto sudah tersimpan, tetapi AI dilewati/gagal. Klik **Generate Ulang AI** di panel bawah.")
+                else:
+                    st.success(f"✅ Profil Tanah **{kode}** berhasil dianalisis AI!")
                 st.rerun()
