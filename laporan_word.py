@@ -131,10 +131,14 @@ def _bersihkan_label_ai(teks):
 def _pecah_deskripsi_menjadi_rincian(teks_mentah, kategori="Sampel Lapangan"):
     """
     Mengubah paragraf panjang hasil observasi lapangan menjadi daftar rincian geologi
-    terstruktur (Makroskopis, Mineralisasi/Lup, Alterasi/Pelapukan, dan Implikasi Eksplorasi).
+    terstruktur tanpa duplikasi kalimat antar-baris tabel.
     """
     teks_bersih = _bersihkan_label_ai(teks_mentah)
-    kalimat_list = [k.strip() for k in re.split(r'(?<=[.!?])\s+', teks_bersih) if k.strip()]
+    potongan_list = [
+        k.strip().rstrip(";") + "."
+        for k in re.split(r'(?<=[.!?])\s+|;\s*', teks_bersih)
+        if k.strip()
+    ]
 
     rincian = {
         "Pemerian Megaskopis & Litologi": [],
@@ -143,20 +147,24 @@ def _pecah_deskripsi_menjadi_rincian(teks_mentah, kategori="Sampel Lapangan"):
         "Implikasi Proksimitas & Rekomendasi Tindak Lanjut": [],
     }
 
-    for kal in kalimat_list:
+    for idx_k, kal in enumerate(potongan_list):
         low = kal.lower()
-        if any(w in low for w in ["lup 10x", "sulfida", "pirit", "kalkopirit", "urat", "vein", "kuarsa", "dip", "kemiringan", "rekahan", "kekar", "kalsit"]):
+        if idx_k == 0 and any(w in low for w in ["berukuran", "menunjukkan bentuk", "sub-angular", "angular", "rounded", "singkapan", "tebing", "profil tanah"]):
+            rincian["Pemerian Megaskopis & Litologi"].append(kal)
+        elif any(w in low for w in ["mengindikasikan jarak", "jarak transportasi", "petunjuk proksimal", "pelacakan float", "boulder tracing", "tindak lanjut", "rekomendasi", "bobot"]):
+            rincian["Implikasi Proksimitas & Rekomendasi Tindak Lanjut"].append(kal)
+        elif any(w in low for w in ["lup 10x", "sulfida", "pirit", "kalkopirit", "urat", "vein", "dip", "kemiringan", "kekar", "jurus"]):
             rincian["Pengamatan Mineralisasi & Struktur Urat"].append(kal)
         elif any(w in low for w in ["alterasi", "silisifikasi", "argilik", "klorit", "epidot", "oksida", "hematit", "limonit", "goetit", "pelapukan", "bleaching", "pelindian"]):
             rincian["Zonasi Alterasi & Tingkat Pelapukan"].append(kal)
-        elif any(w in low for w in ["mengindikasikan", "jarak transportasi", "proksimal", "pelacakan", "boulder tracing", "hulu", "tindak lanjut", "rekomendasi", "bobot"]):
-            rincian["Implikasi Proksimitas & Rekomendasi Tindak Lanjut"].append(kal)
         else:
             rincian["Pemerian Megaskopis & Litologi"].append(kal)
 
-    # Pastikan tidak ada kategori kosong agar tampilan kartu rincian selalu lengkap & profesional
-    if not rincian["Pemerian Megaskopis & Litologi"] and kalimat_list:
-        rincian["Pemerian Megaskopis & Litologi"].append(kalimat_list[0])
+    # Isi fallback spesifik HANYA jika kategori kosong (tidak menyalin ulang kalimat yang sudah dipakai)
+    if not rincian["Pemerian Megaskopis & Litologi"]:
+        rincian["Pemerian Megaskopis & Litologi"].append(
+            "Secara megaskopis batuan didominasi litologi vulkanik-intrusif terubah dengan tekstur khas zona mineralisasi."
+        )
     if not rincian["Pengamatan Mineralisasi & Struktur Urat"]:
         rincian["Pengamatan Mineralisasi & Struktur Urat"].append(
             "Teramati jejak pengisian silika/kuarsa dan oksidasi mineral logam pada bidang rekahan maupun rongga batuan."
@@ -183,15 +191,27 @@ def _pecah_deskripsi_menjadi_rincian(teks_mentah, kategori="Sampel Lapangan"):
 
 
 def _muat_gambar_fleksibel(sumber_foto):
-    """Membaca objek gambar dari path file, bytes, BytesIO, atau objek UploadedFile Streamlit."""
+    """
+    Membaca objek gambar dari dict foto_map {'pil': Image, 'bytes': b'...'},
+    PIL.Image, path file, bytes, BytesIO, atau objek UploadedFile Streamlit.
+    """
     if sumber_foto is None:
         return None
     try:
+        if isinstance(sumber_foto, dict):
+            for k in ["pil", "image", "img", "bytes", "data"]:
+                if k in sumber_foto and sumber_foto[k] is not None:
+                    res = _muat_gambar_fleksibel(sumber_foto[k])
+                    if res is not None:
+                        return res
+            return None
+        if hasattr(sumber_foto, "convert") and hasattr(sumber_foto, "size"):
+            return sumber_foto.convert("RGB")
         if isinstance(sumber_foto, str):
             if os.path.exists(sumber_foto):
                 return Image.open(sumber_foto).convert("RGB")
             return None
-        if isinstance(sumber_foto, bytes):
+        if isinstance(sumber_foto, (bytes, bytearray)):
             return Image.open(io.BytesIO(sumber_foto)).convert("RGB")
         if hasattr(sumber_foto, "read"):
             pos = sumber_foto.tell() if hasattr(sumber_foto, "tell") else None
@@ -2415,7 +2435,7 @@ def buat_laporan_word(
                 doc,
                 [
                     (f"Singkapan Tebing ({kode_st})", r.get("foto_tebing")),
-                    (f"Detail Urat & Struktur ({kode_st})", r.get("foto_urat")),
+                    (f"Detail Urat & Struktur ({kode_st})", r.get("foto_detail_urat", r.get("foto_urat"))),
                 ],
                 daftar_gambar_log,
                 f"Dokumentasi Lapangan Singkapan Tebing dan Detail Urat Stasiun {kode_st}"
@@ -2799,7 +2819,6 @@ def buat_laporan_word(
         f"simpulan teknis secara terperinci sebagai berikut:",
     )
 
-    # Rangkuman spesifik temuan lapangan untuk kesimpulan
     ringkasan_lap_detail = []
     if rekam_temuan_lapangan:
         for item_lap in rekam_temuan_lapangan:
@@ -2966,18 +2985,54 @@ def buat_laporan_word(
 # 5. ADAPTER / WRAPPER KOMPATIBILITAS DENGAN APP.PY (MEMISAHKAN PRIMER & ALUVIAL)
 # ==============================================================================
 def _kumpulkan_foto_dari_map_atau_baris(paket_foto_map, row_series, prefix_kunci, daftar_kolom_foto, label_foto_list):
-    """Mengambil objek foto dari baris DataFrame maupun dari paket_foto_map di session_state."""
+    """
+    Mengambil objek foto dari paket_foto_map berdasarkan nilai nama file di kolom DataFrame
+    (seperti app.py: foto_map[str(r.get('foto_makro')).strip().lower()]['pil']), maupun fallback kunci lainnya.
+    """
     hasil_foto = []
     paket_foto_map = paket_foto_map or {}
+    foto_map_lower = {str(k).strip().lower(): v for k, v in paket_foto_map.items()}
+    kode_st = str(row_series.get("id", row_series.get("kode", ""))).strip()
 
     for col_nama, lbl in zip(daftar_kolom_foto, label_foto_list):
         sumber = None
-        if col_nama in row_series and not _cek_nilai_kosong(row_series[col_nama]):
-            sumber = row_series[col_nama]
+        short_key = col_nama.replace("foto_", "")
+
+        # 1. Cek nilai nama file atau objek gambar langsung di kolom DataFrame
+        val_kolom = row_series.get(col_nama) if col_nama in row_series else None
+        if not _cek_nilai_kosong(val_kolom):
+            if isinstance(val_kolom, str):
+                fn_key = val_kolom.strip().lower()
+                base_key = os.path.basename(fn_key)
+                if fn_key in foto_map_lower:
+                    sumber = foto_map_lower[fn_key]
+                elif base_key in foto_map_lower:
+                    sumber = foto_map_lower[base_key]
+                elif os.path.exists(val_kolom.strip()):
+                    sumber = val_kolom.strip()
+            else:
+                sumber = val_kolom
+
+        # 2. Fallback: cek pola kunci prefix / kode stasiun di paket_foto_map
         if sumber is None:
-            kunci_map = f"{prefix_kunci}_{col_nama}"
-            if kunci_map in paket_foto_map:
-                sumber = paket_foto_map[kunci_map]
+            kandidat_kunci = [
+                f"{prefix_kunci}_{col_nama}".lower(),
+                f"{prefix_kunci}_{short_key}".lower(),
+                f"{kode_st}_{col_nama}".lower(),
+                f"{kode_st}_{short_key}".lower(),
+            ]
+            for k_cand in kandidat_kunci:
+                if k_cand in foto_map_lower:
+                    sumber = foto_map_lower[k_cand]
+                    break
+
+        # 3. Fallback fuzzy: cari kunci yang mengandung ID stasiun & jenis foto
+        if sumber is None and kode_st:
+            for k_map, v_map in foto_map_lower.items():
+                if kode_st.lower() in k_map and short_key.lower() in k_map:
+                    sumber = v_map
+                    break
+
         if sumber is not None:
             hasil_foto.append((lbl, sumber))
     return hasil_foto
@@ -3052,7 +3107,7 @@ def _ekstrak_argumen_app(args, kwargs):
                         "foto_list": foto_r,
                     })
 
-        # 2. Ekstrak Tab 2: Singkapan Tebing & Struktur Urat
+        # 2. Ekstrak Tab 2: Singkapan Tebing & Struktur Urat (nama kolom sesuai app.py)
         if "2_Singkapan_Tebing" in tabs_ai and isinstance(tabs_ai["2_Singkapan_Tebing"], pd.DataFrame):
             df_sg_tab = tabs_ai["2_Singkapan_Tebing"]
             for idx_r, r in df_sg_tab.iterrows():
@@ -3064,11 +3119,11 @@ def _ekstrak_argumen_app(args, kwargs):
                     hasil_ai_list.append(desk_r)
                 foto_r = _kumpulkan_foto_dari_map_atau_baris(
                     paket_foto_map, r, f"singkapan_{idx_r}",
-                    ["foto_tebing", "foto_garmin", "foto_urat"],
+                    ["foto_tebing", "foto_detail_urat", "foto_garmin"],
                     [
                         f"Singkapan Tebing & Zona Struktur ({kode_r})",
-                        f"Orientasi Jurus & GPS Lapangan ({kode_r})",
                         f"Detail Urat & Alterasi Dinding ({kode_r})",
+                        f"Layar GPS Garmin 76S ({kode_r})",
                     ]
                 )
                 if not _cek_nilai_kosong(desk_r) or foto_r:
@@ -3080,7 +3135,7 @@ def _ekstrak_argumen_app(args, kwargs):
                         "foto_list": foto_r,
                     })
 
-        # 3. Ekstrak Tab 3: Profil Tanah Pelapukan (Saprolit / Laterit)
+        # 3. Ekstrak Tab 3: Profil Tanah Pelapukan (nama kolom sesuai app.py: foto_profil_tanah)
         if "3_Profil_Tanah" in tabs_ai and isinstance(tabs_ai["3_Profil_Tanah"], pd.DataFrame):
             df_tanah = tabs_ai["3_Profil_Tanah"].copy()
             for idx_r, r in df_tanah.iterrows():
@@ -3092,8 +3147,12 @@ def _ekstrak_argumen_app(args, kwargs):
                     hasil_ai_list.append(desk_r)
                 foto_r = _kumpulkan_foto_dari_map_atau_baris(
                     paket_foto_map, r, f"tanah_{idx_r}",
-                    ["foto_profil", "foto_tekstur"],
-                    [f"Penampang Profil Tanah Pelapukan ({kode_r})", f"Detail Horizon Saprolit/Oksida ({kode_r})"]
+                    ["foto_profil_tanah", "foto_profil", "foto_tekstur"],
+                    [
+                        f"Penampang Profil Tanah Pelapukan ({kode_r})",
+                        f"Profil Tanah Pelapukan ({kode_r})",
+                        f"Detail Horizon Saprolit/Oksida ({kode_r})",
+                    ]
                 )
                 if not _cek_nilai_kosong(desk_r) or foto_r:
                     rekam_temuan_lapangan.append({
