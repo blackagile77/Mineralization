@@ -42,7 +42,7 @@ from gee_engine import (
 st.set_page_config(page_title="3D Prospeksi Emas, Sejarah Struktur & Geologi Satelit", layout="wide")
 
 # ==============================================================================
-# HELPER MODE HEMAT TOKEN, CACHING & ANTI-ERROR 503 UNTUK VISION AI
+# HELPER MODE HEMAT TOKEN, CACHING & ANTI-ERROR 503/404 UNTUK VISION AI
 # ==============================================================================
 def siapkan_gambar_hemat_token(pil_img, max_sisi=768, kualitas_jpeg=75):
     """Mengecilkan resolusi gambar & mengompresi JPEG agar hemat 70-85% token & cegah 503."""
@@ -69,10 +69,10 @@ def _buat_kunci_cache_ai(prompt_teks, daftar_gambar):
 
 def panggil_gemini_hemat(prompt_teks, daftar_gambar=None, client=None, max_retries=3):
     """
-    Pemanggilan Gemini Mode Hemat & Anti-503:
+    Pemanggilan Gemini Mode Hemat & Anti-503/404:
     - Cache lokal berbasis MD5 (0 token jika sudah pernah diproses)
     - Kompresi otomatis gambar sesuai preset hemat/standar
-    - Prioritas model paling ringan (gemini-2.5-flash-lite) + fallback otomatis
+    - Deteksi dinamis model Flash aktif dari API key + fallback model generasi terbaru (tanpa 2.0)
     - Pembatasan output & thinking_budget=0
     - Retry otomatis (exponential backoff) saat error 503 / 429
     """
@@ -103,19 +103,34 @@ def panggil_gemini_hemat(prompt_teks, daftar_gambar=None, client=None, max_retri
             "3: alterasi & pelapukan, 4: implikasi jarak sumber & rekomendasi). "
             "Tanpa pembuka, tanpa poin-poin, maksimal 90 kata."
         )
-        daftar_model = [
+        model_standar = [
             "gemini-2.5-flash-lite",
             "gemini-2.5-flash",
-            "gemini-2.0-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-3.8-flash",
         ]
     else:
         prompt_final = prompt_teks.strip()
-        daftar_model = [
+        model_standar = [
             "gemini-2.5-flash",
+            "gemini-3-flash-preview",
+            "gemini-3.8-flash",
             "gemini-2.5-flash-lite",
-            "gemini-2.0-flash",
         ]
 
+    # Deteksi otomatis model Flash aktif yang tersedia di akun API key (menghindari 2.0/1.5 yang deprecated)
+    model_dinamis = []
+    try:
+        for m in client.models.list():
+            nama = getattr(m, "name", "").replace("models/", "")
+            aksi = getattr(m, "supported_actions", []) or []
+            if "gemini" in nama.lower() and "flash" in nama.lower() and ("generateContent" in aksi or not aksi):
+                if not any(x in nama.lower() for x in ["2.0", "1.5", "embedding", "imagen", "veo", "tts", "audio", "live"]):
+                    model_dinamis.append(nama)
+    except Exception:
+        pass
+
+    daftar_model = list(dict.fromkeys(model_standar + model_dinamis))
     contents = [prompt_final] + gambar_siap
 
     konfigurasi_ai = types.GenerateContentConfig(
@@ -141,12 +156,15 @@ def panggil_gemini_hemat(prompt_teks, daftar_gambar=None, client=None, max_retri
                 error_terakhir = e
                 err_str = str(e)
                 if any(k in err_str for k in ["503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "high demand"]):
-                    time.sleep((2 ** attempt) + random.uniform(0.5, 1.3))
-                    continue
-                else:
+                    if attempt < max_retries - 1:
+                        time.sleep((2 ** attempt) + random.uniform(0.5, 1.3))
+                        continue
                     break
+                if any(k in err_str for k in ["404", "NOT_FOUND", "400", "INVALID_ARGUMENT"]):
+                    break
+                raise e
 
-    raise RuntimeError(f"Server Gemini sibuk sementara: {error_terakhir}")
+    raise RuntimeError(f"Semua model Gemini aktif sedang sibuk sementara: {error_terakhir}")
 
 
 # Suntikkan helper hemat token ke modul vision_ai agar bisa dipanggil langsung dari dalam vision_ai.py
