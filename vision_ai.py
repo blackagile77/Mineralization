@@ -157,7 +157,7 @@ def _narasi_sudah_valid(teks):
     if sel_kosong(teks):
         return False
     s = str(teks).lower()
-    tanda_gagal = ["dilewati", "503", "429", "unavailable", "belum dipasang", "tidak dilampirkan", "sibuk"]
+    tanda_gagal = ["dilewati", "503", "429", "404", "unavailable", "belum dipasang", "tidak dilampirkan", "sibuk"]
     return not any(t in s for t in tanda_gagal)
 
 def _buat_kunci_cache_vision(contents, schema_name=""):
@@ -174,11 +174,11 @@ def _buat_kunci_cache_vision(contents, schema_name=""):
 
 def panggil_gemini_vision_aman(client, contents, config, max_retries=3):
     """
-    Pemanggilan Gemini Vision Mode Hemat Token & Anti-503:
+    Pemanggilan Gemini Vision Mode Hemat Token & Anti-503/404:
     - Cache lokal berbasis MD5 (0 token jika foto + prompt sudah pernah diproses)
     - Kompresi otomatis gambar sesuai toggle Mode Hemat
+    - Deteksi dinamis model Flash aktif dari API key + fallback model generasi terbaru (tanpa 2.0 yang deprecated)
     - Mematikan thinking_budget (0 token penalaran tersembunyi) & membatasi max_output_tokens
-    - Prioritas model paling hemat kuota (gemini-2.5-flash-lite) + rotasi API key
     - Retry otomatis (exponential backoff) saat error 503 / 429 / high demand
     """
     daftar_keys = ambil_daftar_api_key_gemini()
@@ -235,25 +235,41 @@ def panggil_gemini_vision_aman(client, contents, config, max_retries=3):
     except Exception:
         config_hemat = config
 
+    # Daftar model aktif terbaru (menghindari gemini-2.0-flash yang sudah pensiun/404)
     if mode_hemat:
-        model_free_tier = [
+        model_standar = [
             "gemini-2.5-flash-lite",
             "gemini-2.5-flash",
-            "gemini-2.0-flash-lite",
-            "gemini-2.0-flash",
+            "gemini-3-flash-preview",
+            "gemini-3.8-flash",
         ]
     else:
-        model_free_tier = [
+        model_standar = [
             "gemini-2.5-flash",
+            "gemini-3-flash-preview",
+            "gemini-3.8-flash",
             "gemini-2.5-flash-lite",
-            "gemini-2.0-flash",
         ]
 
     error_terakhir = None
     for idx_key, api_key in enumerate(daftar_keys):
         klien_aktif = client if (idx_key == 0 and client is not None) else genai.Client(api_key=api_key)
 
-        for nama_model in model_free_tier:
+        # Deteksi otomatis semua model Flash aktif yang tersedia di akun API key ini
+        model_dinamis = []
+        try:
+            for m in klien_aktif.models.list():
+                nama = getattr(m, "name", "").replace("models/", "")
+                aksi = getattr(m, "supported_actions", []) or []
+                if "gemini" in nama.lower() and "flash" in nama.lower() and ("generateContent" in aksi or not aksi):
+                    if not any(x in nama.lower() for x in ["2.0", "1.5", "embedding", "imagen", "veo", "tts", "audio", "live"]):
+                        model_dinamis.append(nama)
+        except Exception:
+            pass
+
+        kandidat_model = list(dict.fromkeys(model_standar + model_dinamis))
+
+        for nama_model in kandidat_model:
             for attempt in range(max_retries):
                 try:
                     resp = klien_aktif.models.generate_content(
@@ -277,11 +293,12 @@ def panggil_gemini_vision_aman(client, contents, config, max_retries=3):
                             continue
                         # Jika masih 503/429 setelah retry, pindah ke model/API key berikutnya
                         break
-                    if any(kode in err_str for kode in ["404", "NOT_FOUND"]):
+                    # Jika model tidak tersedia (404) atau parameter tidak didukung (400), langsung lanjut ke model berikutnya
+                    if any(kode in err_str for kode in ["404", "NOT_FOUND", "400", "INVALID_ARGUMENT"]):
                         break
                     raise e
 
-    raise RuntimeError(f"Server Gemini sibuk sementara (503/429). Detail: {error_terakhir}")
+    raise RuntimeError(f"Semua model Gemini aktif sedang sibuk/limit. Detail: {error_terakhir}")
 
 def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
     daftar_keys = ambil_daftar_api_key_gemini()
