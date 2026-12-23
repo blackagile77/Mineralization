@@ -7,9 +7,13 @@ import pandas as pd
 import geopandas as gpd
 import rasterio
 import plotly.graph_objects as go
-import os, zipfile, tempfile, urllib.request, importlib
+import os, io, time, random, hashlib, zipfile, tempfile, urllib.request, importlib
+from PIL import Image
+from google import genai
+from google.genai import types
 
 import laporan_word
+import vision_ai
 from vision_ai import (
     buat_template_paket_lapangan_zip,
     ekspor_paket_tabs_ke_excel,
@@ -36,6 +40,119 @@ from gee_engine import (
 
 # 1. Konfigurasi Halaman (Wajib pertama kali dipanggil)
 st.set_page_config(page_title="3D Prospeksi Emas, Sejarah Struktur & Geologi Satelit", layout="wide")
+
+# ==============================================================================
+# HELPER MODE HEMAT TOKEN, CACHING & ANTI-ERROR 503 UNTUK VISION AI
+# ==============================================================================
+def siapkan_gambar_hemat_token(pil_img, max_sisi=768, kualitas_jpeg=75):
+    """Mengecilkan resolusi gambar & mengompresi JPEG agar hemat 70-85% token & cegah 503."""
+    if pil_img is None:
+        return None
+    img_copy = pil_img.convert("RGB").copy()
+    img_copy.thumbnail((max_sisi, max_sisi), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img_copy.save(buf, format="JPEG", quality=kualitas_jpeg, optimize=True)
+    buf.seek(0)
+    return Image.open(buf)
+
+
+def _buat_kunci_cache_ai(prompt_teks, daftar_gambar):
+    """Membuat sidik jari MD5 dari prompt + foto agar foto yang sama tidak diproses ulang."""
+    hasher = hashlib.md5(prompt_teks.encode("utf-8"))
+    for img in daftar_gambar:
+        if img is not None:
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=60)
+            hasher.update(buf.getvalue())
+    return hasher.hexdigest()
+
+
+def panggil_gemini_hemat(prompt_teks, daftar_gambar=None, client=None, max_retries=3):
+    """
+    Pemanggilan Gemini Mode Hemat & Anti-503:
+    - Cache lokal berbasis MD5 (0 token jika sudah pernah diproses)
+    - Kompresi otomatis gambar sesuai preset hemat/standar
+    - Prioritas model paling ringan (gemini-2.5-flash-lite) + fallback otomatis
+    - Pembatasan output & thinking_budget=0
+    - Retry otomatis (exponential backoff) saat error 503 / 429
+    """
+    if "cache_respon_ai" not in st.session_state:
+        st.session_state["cache_respon_ai"] = {}
+
+    if client is None:
+        api_key = st.secrets.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
+        client = genai.Client(api_key=api_key)
+
+    mode_hemat_aktif = st.session_state.get("ai_mode_hemat", True)
+    max_sisi = 768 if mode_hemat_aktif else 1024
+    kualitas_jpg = 75 if mode_hemat_aktif else 85
+    max_out_tokens = 320 if mode_hemat_aktif else 650
+
+    daftar_gambar = [g for g in (daftar_gambar or []) if g is not None]
+    gambar_siap = [siapkan_gambar_hemat_token(g, max_sisi=max_sisi, kualitas_jpeg=kualitas_jpg) for g in daftar_gambar]
+
+    cache_key = _buat_kunci_cache_ai(f"{mode_hemat_aktif}:{prompt_teks}", gambar_siap)
+    if cache_key in st.session_state["cache_respon_ai"]:
+        return st.session_state["cache_respon_ai"][cache_key]
+
+    if mode_hemat_aktif:
+        prompt_final = (
+            f"{prompt_teks.strip()}\n\n"
+            "ATURAN OUTPUT HEMAT TOKEN: Jawab langsung dalam 3-4 kalimat padat bahasa Indonesia baku "
+            "(1: litologi & tekstur megaskopis, 2: mineral bijih/sulfida/urat, "
+            "3: alterasi & pelapukan, 4: implikasi jarak sumber & rekomendasi). "
+            "Tanpa pembuka, tanpa poin-poin, maksimal 90 kata."
+        )
+        daftar_model = [
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-2.0-flash-lite",
+        ]
+    else:
+        prompt_final = prompt_teks.strip()
+        daftar_model = [
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+        ]
+
+    contents = [prompt_final] + gambar_siap
+
+    konfigurasi_ai = types.GenerateContentConfig(
+        temperature=0.2,
+        max_output_tokens=max_out_tokens,
+        thinking_config=types.ThinkingConfig(thinking_budget=0),
+    )
+
+    error_terakhir = None
+    for model_name in daftar_model:
+        for attempt in range(max_retries):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=konfigurasi_ai,
+                )
+                if response and getattr(response, "text", None):
+                    hasil_bersih = response.text.strip()
+                    st.session_state["cache_respon_ai"][cache_key] = hasil_bersih
+                    return hasil_bersih
+            except Exception as e:
+                error_terakhir = e
+                err_str = str(e)
+                if any(k in err_str for k in ["503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "high demand"]):
+                    time.sleep((2 ** attempt) + random.uniform(0.5, 1.3))
+                    continue
+                else:
+                    break
+
+    raise RuntimeError(f"Server Gemini sibuk sementara: {error_terakhir}")
+
+
+# Suntikkan helper hemat token ke modul vision_ai agar bisa dipanggil langsung dari dalam vision_ai.py
+vision_ai.panggil_gemini_hemat = panggil_gemini_hemat
+vision_ai.siapkan_gambar_hemat_token = siapkan_gambar_hemat_token
+
 
 # ==============================================================================
 # SISTEM AUTENTIKASI / GERBANG PASSWORD MASUK WEB
@@ -229,6 +346,18 @@ with st.sidebar:
         )
     elif mode_float == OPSI_MODE_FORM_WEB:
         st.info("Isi titik Float, Tebing (+ foto layar Garmin 76S), atau Profil Tanah satu per satu pada form di layar utama sebelah kanan.")
+
+    st.divider()
+    st.subheader("⚡ Pengaturan Hemat Token & Kuota AI")
+    st.toggle(
+        "Aktifkan Mode Hemat AI & Anti-503",
+        value=True,
+        key="ai_mode_hemat",
+        help="Mengompresi foto ke 768px, memakai model Flash-Lite, membatasi output padat (320 token), menyimpan cache lokal, serta retry otomatis saat server Gemini padat (503)."
+    )
+    jml_cache_ai = len(st.session_state.get("cache_respon_ai", {}))
+    if jml_cache_ai > 0:
+        st.caption(f"💾 Cache AI aktif: **{jml_cache_ai}** hasil tersimpan (0 token jika diproses ulang).")
 
     st.divider()
     uploaded_sungai = st.file_uploader(
