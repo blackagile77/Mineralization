@@ -18,6 +18,8 @@ from vision_ai import (
     buat_template_paket_lapangan_zip,
     ekspor_paket_tabs_ke_excel,
     ekstrak_paket_lapangan_zip,
+    kolom_perlu_ai,
+    proses_ulang_ai_paket_tabs,
     render_form_input_lapangan_web,
     sel_kosong,
     standarisasi_kebulatan
@@ -240,8 +242,46 @@ def tampilkan_panel_hasil_excel_dan_ai():
     if not ada_isi:
         return
 
+    # Hitung apakah ada baris yang hasil AI-nya gagal / dilewati / masih kosong
+    jml_perlu_retry = 0
+    for k_tab in ["1_Data_Float", "2_Singkapan_Tebing", "3_Profil_Tanah"]:
+        df_cek = tabs_ai.get(k_tab, pd.DataFrame())
+        if not df_cek.empty and "interpretasi_ai" in df_cek.columns:
+            jml_perlu_retry += sum(kolom_perlu_ai(v) for v in df_cek["interpretasi_ai"])
+
     st.subheader("🤖 Hasil Data Lapangan & Interpretasi Vision AI + Garmin 76S")
-    st.caption("Seluruh kolom kosong telah diisi otomatis oleh AI (baik dari Paket .zip maupun Form Web), dapat disunting langsung di layar, dan otomatis terplot ke Peta 2D/3D serta Laporan Word.")
+    st.caption("Seluruh koordinat & foto tersimpan aman di sesi ini. Jika ada analisis AI yang gagal atau ingin diperbarui, gunakan tombol Generate Ulang di bawah tanpa perlu menginput koordinat atau mengunggah foto lagi.")
+
+    if jml_perlu_retry > 0:
+        st.warning(f"⚠️ Terdapat **{jml_perlu_retry}** baris data yang hasil Vision AI-nya gagal/dilewati. Klik tombol **Generate Ulang AI (Gagal / Kosong)** untuk mencoba ulang menggunakan foto & koordinat yang sudah tersimpan.")
+
+    col_ai_btn1, col_ai_btn2, col_ai_btn3 = st.columns([1.4, 1.4, 1.2])
+    with col_ai_btn1:
+        if st.button("🔄 Generate Ulang AI (Gagal / Kosong)", type="primary", use_container_width=True, key="btn_retry_gagal"):
+            tabs_baru, ok, gagal = proses_ulang_ai_paket_tabs(tabs_ai, foto_map, paksa_semua=False)
+            st.session_state["paket_data_tabs"] = tabs_baru
+            st.session_state.pop("docx_bytes_siap", None)
+            if gagal > 0:
+                st.error(f"Selesai: {ok} berhasil, masih ada {gagal} gagal. Silakan coba ulang beberapa detik lagi.")
+            else:
+                st.success("✅ Semua data berhasil dianalisis ulang oleh Vision AI!")
+            st.rerun()
+
+    with col_ai_btn2:
+        if st.button("♻️ Generate Ulang Semua Analisis AI", use_container_width=True, key="btn_retry_semua"):
+            tabs_baru, ok, gagal = proses_ulang_ai_paket_tabs(tabs_ai, foto_map, paksa_semua=True)
+            st.session_state["paket_data_tabs"] = tabs_baru
+            st.session_state.pop("docx_bytes_siap", None)
+            if gagal > 0:
+                st.warning(f"Selesai: {ok} berhasil, {gagal} gagal.")
+            else:
+                st.success(f"✅ Seluruh {ok} baris data berhasil di-generate ulang!")
+            st.rerun()
+
+    with col_ai_btn3:
+        if st.button("🧹 Bersihkan Cache AI", use_container_width=True, key="btn_clear_cache_ai"):
+            st.session_state["cache_respon_ai"] = {}
+            st.toast("Cache AI dibersihkan. Klik Generate Ulang untuk meminta respons baru dari Gemini.")
 
     t1, t2, t3 = st.tabs([
         "1️⃣ Data Float & Lup 10x",
@@ -252,11 +292,13 @@ def tampilkan_panel_hasil_excel_dan_ai():
     with t1:
         if "1_Data_Float" in tabs_ai and not tabs_ai["1_Data_Float"].empty:
             tabs_ai["1_Data_Float"] = st.data_editor(tabs_ai["1_Data_Float"], use_container_width=True, key="web_ed_t1")
-            for _, r in tabs_ai["1_Data_Float"].iterrows():
+            for idx_r, r in tabs_ai["1_Data_Float"].iterrows():
                 fn_m = str(r.get("foto_makro", "")).strip().lower()
                 fn_l = str(r.get("foto_lup", "")).strip().lower()
+                gagal_baris = kolom_perlu_ai(r.get("interpretasi_ai"))
                 if fn_m in foto_map or fn_l in foto_map or not sel_kosong(r.get("interpretasi_ai")):
-                    with st.expander(f"🔍 Detail Float & AI: {r.get('id', '-')} — {r.get('litologi', '-')} ({r.get('kebulatan', '-')})"):
+                    ikon_status = "⚠️" if gagal_baris else "🔍"
+                    with st.expander(f"{ikon_status} Detail Float & AI: {r.get('id', '-')} — {r.get('litologi', '-')} ({r.get('kebulatan', '-')})", expanded=gagal_baris):
                         c_img1, c_img2, c_txt = st.columns([1, 1, 2])
                         if fn_m in foto_map:
                             c_img1.image(foto_map[fn_m]["pil"], caption=f"Makro: {fn_m}", use_container_width=True)
@@ -266,18 +308,25 @@ def tampilkan_panel_hasil_excel_dan_ai():
                             f"**Koordinat:** `{r.get('lat', '-')}, {r.get('lon', '-')}` | **Bobot:** `{r.get('bobot', '-')}`\n\n"
                             f"**Interpretasi Geologi AI:**\n\n{r.get('interpretasi_ai', '-')}"
                         )
+                        if c_txt.button(f"🔄 Coba Ulang AI untuk {r.get('id', idx_r)}", key=f"retry_t1_{idx_r}"):
+                            tabs_baru, _, _ = proses_ulang_ai_paket_tabs(tabs_ai, foto_map, target_tab="1_Data_Float", target_idx=idx_r)
+                            st.session_state["paket_data_tabs"] = tabs_baru
+                            st.session_state.pop("docx_bytes_siap", None)
+                            st.rerun()
         else:
             st.info("Belum ada baris data pada Tab 1 (1_Data_Float).")
 
     with t2:
         if "2_Singkapan_Tebing" in tabs_ai and not tabs_ai["2_Singkapan_Tebing"].empty:
             tabs_ai["2_Singkapan_Tebing"] = st.data_editor(tabs_ai["2_Singkapan_Tebing"], use_container_width=True, key="web_ed_t2")
-            for _, r in tabs_ai["2_Singkapan_Tebing"].iterrows():
+            for idx_r, r in tabs_ai["2_Singkapan_Tebing"].iterrows():
                 fn_t = str(r.get("foto_tebing", "")).strip().lower()
                 fn_u = str(r.get("foto_detail_urat", "")).strip().lower()
                 fn_g = str(r.get("foto_garmin", "")).strip().lower()
+                gagal_baris = kolom_perlu_ai(r.get("interpretasi_ai"))
                 if any(k in foto_map for k in [fn_t, fn_u, fn_g]) or not sel_kosong(r.get("interpretasi_ai")):
-                    with st.expander(f"🧗 Detail Tebing & Garmin: {r.get('id', '-')} — {r.get('strike_dip', '-')} ({r.get('tipe_alterasi', '-')})"):
+                    ikon_status = "⚠️" if gagal_baris else "🧗"
+                    with st.expander(f"{ikon_status} Detail Tebing & Garmin: {r.get('id', '-')} — {r.get('strike_dip', '-')} ({r.get('tipe_alterasi', '-')})", expanded=gagal_baris):
                         c_t1, c_t2, c_t3, c_ttxt = st.columns([1, 1, 1, 2])
                         if fn_t in foto_map:
                             c_t1.image(foto_map[fn_t]["pil"], caption="Singkapan Tebing", use_container_width=True)
@@ -290,16 +339,23 @@ def tampilkan_panel_hasil_excel_dan_ai():
                             f"**Litologi:** {r.get('litologi', '-')} | **Strike/Dip:** `{r.get('strike_dip', '-')}`\n\n"
                             f"**Analisis Struktur AI:**\n\n{r.get('interpretasi_ai', '-')}"
                         )
+                        if c_ttxt.button(f"🔄 Coba Ulang AI untuk {r.get('id', idx_r)}", key=f"retry_t2_{idx_r}"):
+                            tabs_baru, _, _ = proses_ulang_ai_paket_tabs(tabs_ai, foto_map, target_tab="2_Singkapan_Tebing", target_idx=idx_r)
+                            st.session_state["paket_data_tabs"] = tabs_baru
+                            st.session_state.pop("docx_bytes_siap", None)
+                            st.rerun()
         else:
             st.info("Belum ada baris data pada Tab 2 (2_Singkapan_Tebing).")
 
     with t3:
         if "3_Profil_Tanah" in tabs_ai and not tabs_ai["3_Profil_Tanah"].empty:
             tabs_ai["3_Profil_Tanah"] = st.data_editor(tabs_ai["3_Profil_Tanah"], use_container_width=True, key="web_ed_t3")
-            for _, r in tabs_ai["3_Profil_Tanah"].iterrows():
+            for idx_r, r in tabs_ai["3_Profil_Tanah"].iterrows():
                 fn_p = str(r.get("foto_profil_tanah", "")).strip().lower()
+                gagal_baris = kolom_perlu_ai(r.get("interpretasi_ai"))
                 if fn_p in foto_map or not sel_kosong(r.get("interpretasi_ai")):
-                    with st.expander(f"🌱 Detail Profil Tanah: {r.get('id', '-')} — {r.get('warna_tanah', '-')} ({r.get('tekstur', '-')})"):
+                    ikon_status = "⚠️" if gagal_baris else "🌱"
+                    with st.expander(f"{ikon_status} Detail Profil Tanah: {r.get('id', '-')} — {r.get('warna_tanah', '-')} ({r.get('tekstur', '-')})", expanded=gagal_baris):
                         c_p1, c_ptxt = st.columns([1, 2.5])
                         if fn_p in foto_map:
                             c_p1.image(foto_map[fn_p]["pil"], caption=f"Profil Tanah: {fn_p}", use_container_width=True)
@@ -308,6 +364,11 @@ def tampilkan_panel_hasil_excel_dan_ai():
                             f"**Warna Munsell:** {r.get('warna_tanah', '-')} | **Tekstur:** {r.get('tekstur', '-')}\n\n"
                             f"**Analisis Pedologi AI:**\n\n{r.get('interpretasi_ai', '-')}"
                         )
+                        if c_ptxt.button(f"🔄 Coba Ulang AI untuk {r.get('id', idx_r)}", key=f"retry_t3_{idx_r}"):
+                            tabs_baru, _, _ = proses_ulang_ai_paket_tabs(tabs_ai, foto_map, target_tab="3_Profil_Tanah", target_idx=idx_r)
+                            st.session_state["paket_data_tabs"] = tabs_baru
+                            st.session_state.pop("docx_bytes_siap", None)
+                            st.rerun()
         else:
             st.info("Belum ada baris data pada Tab 3 (3_Profil_Tanah).")
 
@@ -422,17 +483,9 @@ if mode_float == OPSI_MODE_UPLOAD and uploaded_float is not None:
             st.session_state["paket_data_tabs"] = tabs_ai
             st.session_state["paket_foto_map"] = fotos_map
             st.session_state["last_lapangan_zip"] = uploaded_float.name
-    else:
-        st.session_state.pop("paket_data_tabs", None)
-        st.session_state.pop("paket_foto_map", None)
-        st.session_state.pop("last_lapangan_zip", None)
 elif mode_float == OPSI_MODE_FORM_WEB:
     # Tampilkan Form Input Satu per Satu langsung di layar utama
     render_form_input_lapangan_web()
-else:
-    st.session_state.pop("paket_data_tabs", None)
-    st.session_state.pop("paket_foto_map", None)
-    st.session_state.pop("last_lapangan_zip", None)
 
 # ==============================================================================
 # TAMPILKAN HASIL DATA & AUTO-FILL AI LANGSUNG DI WEB
