@@ -4,7 +4,7 @@ import pandas as pd
 from PIL import Image
 import openpyxl
 from pydantic import BaseModel, Field
-import os, zipfile, io, base64, time
+import os, zipfile, io, base64, time, random, hashlib
 
 try:
     from google import genai
@@ -20,7 +20,7 @@ class FloatAutoFillSchema(BaseModel):
     litologi: str = Field(description="Nama batuan atau mineralisasi spesifik, misal: Gossan Kuarsa Limonitik")
     kebulatan: str = Field(description="Pilih tepat satu: Angular, Sub-Angular, Sub-Rounded, atau Rounded")
     bobot: float = Field(description="Bobot kedekatan sumber: Angular=1.0, Sub-Angular=0.9, Sub-Rounded=0.6, Rounded=0.3")
-    narasi_geologi: str = Field(description="1 paragraf analisis teknis mengenai tekstur makro, mineral pada lup 10x, dan implikasi jarak sumber urat.")
+    narasi_geologi: str = Field(description="1 paragraf singkat (maks 85 kata) analisis teknis tekstur makro, mineral lup 10x, dan jarak sumber urat.")
 
 class GarminScreenReadSchema(BaseModel):
     lat_desimal: float | None = Field(description="Latitude dalam format desimal derajat (misal 0.539887) yang terbaca di layar Garmin, null jika tidak ada")
@@ -31,13 +31,13 @@ class TebingAutoFillSchema(BaseModel):
     litologi: str = Field(description="Jenis batuan induk singkapan, misal: Andesit Teralterasi")
     tipe_alterasi: str = Field(description="Tipe ubahan hidrotermal, misal: Silisifikasi - Argilik")
     estimasi_dip: int = Field(description="Sudut kemiringan (dip) bidang urat/perlapisan pada foto tebing (0-90 derajat)")
-    narasi_geologi: str = Field(description="1 paragraf analisis teknis mengenai pola struktur/urat pada tebing, zonasi alterasi, dan tingkat pelapukan.")
+    narasi_geologi: str = Field(description="1 paragraf singkat (maks 85 kata) analisis teknis pola struktur/urat tebing, zonasi alterasi, dan pelapukan.")
 
 class TanahAutoFillSchema(BaseModel):
     kedalaman_cm: int = Field(description="Estimasi ketebalan/kedalaman profil tanah dalam cm dari foto (gunakan 150 jika tanpa objek pembanding skala)")
     warna_tanah: str = Field(description="Warna visual beserta kode Munsell Soil Color terdekat, misal: Merah Kecokelatan (5YR 4/6)")
     tekstur: str = Field(description="Tekstur tanah & zona pelapukan, misal: Lempung Pasiran (Saprolit)")
-    narasi_geologi: str = Field(description="1 paragraf analisis teknis mengenai horizon tanah, tekstur dominan, dan implikasi geoteknik/kupasan.")
+    narasi_geologi: str = Field(description="1 paragraf singkat (maks 85 kata) analisis teknis horizon tanah, tekstur dominan, dan implikasi geoteknik/kupasan.")
 
 def standarisasi_kebulatan(val_kebulatan, teks_litologi=""):
     gabung = f"{str(val_kebulatan or '')} {str(teks_litologi or '')}".lower()
@@ -110,13 +110,22 @@ def ekspor_paket_tabs_ke_excel(data_tabs):
     buf.seek(0)
     return buf.getvalue()
 
-def kompres_gambar_ke_bytes(pil_img, max_size=960, quality=85):
-    img = pil_img.convert("RGB")
-    img.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
+def kompres_gambar_ke_bytes(pil_img, max_size=None, quality=None):
+    """Mengompresi gambar sesuai mode hemat token (768px/75%) atau standar (960px/85%)."""
+    mode_hemat = True
+    try:
+        mode_hemat = st.session_state.get("ai_mode_hemat", True)
+    except Exception:
+        pass
+    target_size = max_size or (768 if mode_hemat else 960)
+    target_qual = quality or (75 if mode_hemat else 85)
+
+    img = pil_img.convert("RGB").copy()
+    img.thumbnail((target_size, target_size), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=quality, optimize=True)
+    img.save(buf, format="JPEG", quality=target_qual, optimize=True)
     buf.seek(0)
-    return img, buf
+    return Image.open(buf), buf
 
 def ambil_daftar_api_key_gemini():
     raw_keys = ""
@@ -143,58 +152,136 @@ def sel_kosong(val):
     s = str(val).strip().lower()
     return s in ("", "nan", "none", "null", "-")
 
-def panggil_gemini_vision_aman(client, contents, config):
+def _narasi_sudah_valid(teks):
+    """Mengecek apakah kolom interpretasi_ai sudah terisi hasil valid agar tidak membuang kuota API."""
+    if sel_kosong(teks):
+        return False
+    s = str(teks).lower()
+    tanda_gagal = ["dilewati", "503", "429", "unavailable", "belum dipasang", "tidak dilampirkan", "sibuk"]
+    return not any(t in s for t in tanda_gagal)
+
+def _buat_kunci_cache_vision(contents, schema_name=""):
+    """Membuat hash MD5 dari prompt + foto + nama skema untuk mencegah pemanggilan API berulang."""
+    hasher = hashlib.md5(schema_name.encode("utf-8"))
+    for item in contents:
+        if isinstance(item, str):
+            hasher.update(item.encode("utf-8"))
+        elif isinstance(item, Image.Image):
+            buf = io.BytesIO()
+            item.convert("RGB").save(buf, format="JPEG", quality=60)
+            hasher.update(buf.getvalue())
+    return hasher.hexdigest()
+
+def panggil_gemini_vision_aman(client, contents, config, max_retries=3):
+    """
+    Pemanggilan Gemini Vision Mode Hemat Token & Anti-503:
+    - Cache lokal berbasis MD5 (0 token jika foto + prompt sudah pernah diproses)
+    - Kompresi otomatis gambar sesuai toggle Mode Hemat
+    - Mematikan thinking_budget (0 token penalaran tersembunyi) & membatasi max_output_tokens
+    - Prioritas model paling hemat kuota (gemini-2.5-flash-lite) + rotasi API key
+    - Retry otomatis (exponential backoff) saat error 503 / 429 / high demand
+    """
     daftar_keys = ambil_daftar_api_key_gemini()
     if not daftar_keys:
         raise RuntimeError("GEMINI_API_KEY belum diatur di secrets.")
 
-    # Model-model yang umumnya memiliki kuota Free Tier aktif
-    model_free_tier = [
-        "gemini-2.5-flash-lite",
-        "gemini-2.5-flash",
-        "gemini-2.0-flash",
-        "gemini-2.0-flash-lite",
-    ]
+    mode_hemat = True
+    try:
+        mode_hemat = st.session_state.get("ai_mode_hemat", True)
+        if "cache_respon_ai" not in st.session_state:
+            st.session_state["cache_respon_ai"] = {}
+    except Exception:
+        pass
+
+    # Siapkan & kompres ulang gambar di dalam contents sesuai mode hemat/standar
+    max_sisi = 768 if mode_hemat else 1024
+    kualitas_jpg = 75 if mode_hemat else 85
+    contents_hemat = []
+    for item in contents:
+        if isinstance(item, Image.Image):
+            img_kecil, _ = kompres_gambar_ke_bytes(item, max_size=max_sisi, quality=kualitas_jpg)
+            contents_hemat.append(img_kecil)
+        elif isinstance(item, str) and mode_hemat:
+            contents_hemat.append(
+                f"{item.strip()} (ATURAN HEMAT TOKEN: Jawab padat, langsung ke inti teknis, maksimal 85 kata)."
+            )
+        else:
+            contents_hemat.append(item)
+
+    schema_obj = getattr(config, "response_schema", None)
+    schema_name = getattr(schema_obj, "__name__", str(schema_obj or ""))
+    cache_key = _buat_kunci_cache_vision(contents_hemat, f"{mode_hemat}:{schema_name}")
+
+    class _CachedResponse:
+        def __init__(self, text):
+            self.text = text
+
+    try:
+        if cache_key in st.session_state.get("cache_respon_ai", {}):
+            return _CachedResponse(st.session_state["cache_respon_ai"][cache_key])
+    except Exception:
+        pass
+
+    # Konfigurasi hemat token: matikan thinking token & batasi output token
+    max_out = 350 if mode_hemat else 650
+    try:
+        config_hemat = types.GenerateContentConfig(
+            response_mime_type=getattr(config, "response_mime_type", "application/json"),
+            response_schema=schema_obj,
+            temperature=getattr(config, "temperature", 0.1),
+            max_output_tokens=max_out,
+            thinking_config=types.ThinkingConfig(thinking_budget=0),
+        )
+    except Exception:
+        config_hemat = config
+
+    if mode_hemat:
+        model_free_tier = [
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-2.0-flash",
+        ]
+    else:
+        model_free_tier = [
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+        ]
 
     error_terakhir = None
     for idx_key, api_key in enumerate(daftar_keys):
         klien_aktif = client if (idx_key == 0 and client is not None) else genai.Client(api_key=api_key)
 
-        # Cari juga model aktif dari API key ini (seperti seri helium / flash)
-        model_dinamis = []
-        try:
-            for m in klien_aktif.models.list():
-                nama = getattr(m, "name", "").replace("models/", "")
-                aksi = getattr(m, "supported_actions", []) or []
-                if "gemini" in nama.lower() and ("generateContent" in aksi or not aksi):
-                    if any(k in nama.lower() for k in ["helium", "flash"]) and not any(
-                        x in nama.lower() for x in ["embedding", "imagen", "veo", "aqa", "tts", "audio"]
-                    ):
-                        model_dinamis.append(nama)
-        except Exception:
-            pass
+        for nama_model in model_free_tier:
+            for attempt in range(max_retries):
+                try:
+                    resp = klien_aktif.models.generate_content(
+                        model=nama_model,
+                        contents=contents_hemat,
+                        config=config_hemat
+                    )
+                    if resp and getattr(resp, "text", None):
+                        try:
+                            st.session_state["cache_respon_ai"][cache_key] = resp.text
+                        except Exception:
+                            pass
+                        return resp
+                except Exception as e:
+                    error_terakhir = e
+                    err_str = str(e)
+                    # Jika server padat (503) atau rate limit sementara (429), tunggu sebentar lalu retry
+                    if any(kode in err_str for kode in ["503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "high demand"]):
+                        if attempt < max_retries - 1:
+                            time.sleep((1.5 * (2 ** attempt)) + random.uniform(0.3, 1.0))
+                            continue
+                        # Jika masih 503/429 setelah retry, pindah ke model/API key berikutnya
+                        break
+                    if any(kode in err_str for kode in ["404", "NOT_FOUND"]):
+                        break
+                    raise e
 
-        # Prioritaskan helium terlebih dahulu, lalu flash dinamis, lalu daftar standar
-        model_helium = [m for m in model_dinamis if "helium" in m.lower()]
-        model_flash = [m for m in model_dinamis if "flash" in m.lower()]
-        kandidat_model = list(dict.fromkeys(model_helium + model_flash + model_free_tier))
-
-        for nama_model in kandidat_model:
-            try:
-                return klien_aktif.models.generate_content(
-                    model=nama_model,
-                    contents=contents,
-                    config=config
-                )
-            except Exception as e:
-                error_terakhir = e
-                err_str = str(e)
-                # Jika model tidak ditemukan (404) atau kuota model ini 0/penuh (429), lanjut otomatis ke model/key berikutnya
-                if any(kode in err_str for kode in ["404", "NOT_FOUND", "429", "RESOURCE_EXHAUSTED"]):
-                    continue
-                raise e
-
-    raise RuntimeError(f"Semua model/API key free tier mencapai batas kuota. Detail: {error_terakhir}")
+    raise RuntimeError(f"Server Gemini sibuk sementara (503/429). Detail: {error_terakhir}")
 
 def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
     daftar_keys = ambil_daftar_api_key_gemini()
@@ -220,6 +307,12 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
         for idx, row in df1.iterrows():
             if sel_kosong(row["id"]):
                 df1.at[idx, "id"] = f"FLT-{idx+1}"
+
+            # Lewati jika baris ini sudah pernah terisi valid (0 token)
+            if _narasi_sudah_valid(row.get("interpretasi_ai")) and not sel_kosong(row.get("litologi")):
+                done += 1
+                continue
+
             progress.progress(min(done / max(total_rows, 1), 1.0), text=f"AI menganalisis Float {df1.at[idx, 'id']}...")
 
             imgs = []
@@ -232,9 +325,9 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                 try:
                     catatan_user = f"Catatan awal user: {row['litologi']}" if not sel_kosong(row["litologi"]) else "User tidak mengetahui jenis batuan maupun kebulatannya."
                     prompt = (
-                        f"Anda adalah ahli geologi eksplorasi emas. Analisis foto makro sampel float dan foto lup 10x untuk titik {df1.at[idx, 'id']}. "
+                        f"Ahli geologi eksplorasi emas. Analisis foto makro sampel float dan foto lup 10x untuk titik {df1.at[idx, 'id']}. "
                         f"{catatan_user} Identifikasi nama litologi standar, tingkat kebulatan fragmen (Angular, Sub-Angular, Sub-Rounded, Rounded), "
-                        f"bobot kedekatan sumber (0.3-1.0), serta narasi geologi 1 paragraf."
+                        f"bobot kedekatan sumber (0.3-1.0), serta narasi geologi 1 paragraf singkat."
                     )
                     res = panggil_gemini_vision_aman(
                         client=client,
@@ -261,7 +354,7 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                         df1.at[idx, "kebulatan"] = "Sub-Angular"
                     if sel_kosong(row["bobot"]):
                         df1.at[idx, "bobot"] = 0.85
-                    df1.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:350]})."
+                    df1.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:250]})."
             else:
                 if sel_kosong(row["litologi"]):
                     df1.at[idx, "litologi"] = "Sampel Float Lapangan"
@@ -287,18 +380,30 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
         for idx, row in df2.iterrows():
             if sel_kosong(row["id"]):
                 df2.at[idx, "id"] = f"TBG-{idx+1}"
+
+            # Lewati jika baris ini sudah pernah terisi valid (0 token)
+            if _narasi_sudah_valid(row.get("interpretasi_ai")) and not sel_kosong(row.get("lat")) and not sel_kosong(row.get("lon")):
+                done += 1
+                continue
+
             progress.progress(min(done / max(total_rows, 1), 1.0), text=f"AI membaca Tebing & Garmin 76S {df2.at[idx, 'id']}...")
 
             azimuth_garmin = None
             teks_sumber_gps = ""
 
             fn_gps = str(row.get("foto_garmin", "")).strip().lower()
-            if fn_gps in foto_map and client is not None:
+            # Panggil pembacaan Garmin hanya jika foto_garmin ada DAN (lat/lon/strike_dip masih kosong)
+            perlu_baca_garmin = (
+                fn_gps in foto_map
+                and client is not None
+                and (sel_kosong(row["lat"]) or sel_kosong(row["lon"]) or sel_kosong(row["strike_dip"]))
+            )
+            if perlu_baca_garmin:
                 try:
                     res_gps = panggil_gemini_vision_aman(
                         client=client,
                         contents=[
-                            "Baca layar GPS Garmin 76S ini secara presisi. Ekstrak Latitude & Longitude (konversi ke desimal derajat jika format derajat-menit) serta angka derajat Heading/Bearing/Kompas jika tampil di layar.",
+                            "Baca layar GPS Garmin 76S ini. Ekstrak Latitude & Longitude (konversi ke desimal derajat jika format derajat-menit) serta angka derajat Heading/Bearing/Kompas jika tampil di layar.",
                             foto_map[fn_gps]["pil"]
                         ],
                         config=types.GenerateContentConfig(
@@ -314,7 +419,7 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                         df2.at[idx, "lon"] = round(gps_data.lon_desimal, 6)
                     if gps_data.azimuth_heading is not None:
                         azimuth_garmin = gps_data.azimuth_heading
-                        teks_sumber_gps = f" (Azimuth terbaca dari layar Garmin 76S: {azimuth_garmin}°)"
+                        teks_sumber_gps = f" (Azimuth Garmin 76S: {azimuth_garmin}°)"
                 except Exception:
                     pass
 
@@ -327,9 +432,9 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
             if imgs_tbg and client is not None:
                 try:
                     prompt_tbg = (
-                        f"Anda adalah ahli geologi struktur dan alterasi. Analisis foto singkapan tebing dan detail urat pada titik {df2.at[idx, 'id']}. "
+                        f"Ahli geologi struktur dan alterasi. Analisis foto singkapan tebing dan detail urat pada titik {df2.at[idx, 'id']}. "
                         f"Identifikasi jenis litologi batuan induk, tipe alterasi hidrotermal, estimasi kemiringan (dip 0-90 derajat) bidang urat/rekahan di foto, "
-                        f"serta susun 1 paragraf narasi geologi teknis."
+                        f"serta susun 1 paragraf narasi geologi teknis singkat."
                     )
                     res_tbg = panggil_gemini_vision_aman(
                         client=client,
@@ -358,7 +463,7 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                         df2.at[idx, "tipe_alterasi"] = "Alterasi Hidrotermal"
                     if sel_kosong(row["strike_dip"]):
                         df2.at[idx, "strike_dip"] = f"N {azimuth_garmin}° E / 60°" if azimuth_garmin else "-"
-                    df2.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:350]})."
+                    df2.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:250]})."
             else:
                 if sel_kosong(row["litologi"]):
                     df2.at[idx, "litologi"] = "Batuan Singkapan Tebing"
@@ -384,6 +489,12 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
         for idx, row in df3.iterrows():
             if sel_kosong(row["id"]):
                 df3.at[idx, "id"] = f"TNH-{idx+1}"
+
+            # Lewati jika baris ini sudah pernah terisi valid (0 token)
+            if _narasi_sudah_valid(row.get("interpretasi_ai")) and not sel_kosong(row.get("warna_tanah")):
+                done += 1
+                continue
+
             progress.progress(min(done / max(total_rows, 1), 1.0), text=f"AI menganalisis Profil Tanah {df3.at[idx, 'id']}...")
 
             fn_tnh = str(row.get("foto_profil_tanah", "")).strip().lower()
@@ -391,9 +502,9 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                 try:
                     petunjuk_warna = f"Pengamatan warna mata user: {row['warna_tanah']}." if not sel_kosong(row["warna_tanah"]) else "User tidak mengetahui kode warna tanah."
                     prompt_tnh = (
-                        f"Anda adalah ahli pedologi dan geoteknik tambang. Analisis foto profil singkapan tanah pada titik {df3.at[idx, 'id']}. "
+                        f"Ahli pedologi dan geoteknik tambang. Analisis foto profil singkapan tanah pada titik {df3.at[idx, 'id']}. "
                         f"{petunjuk_warna} Tentukan estimasi kedalaman profil dalam cm, konversi warna dominan ke padanan Kode Munsell Soil Color terdekat, "
-                        f"klasifikasikan tekstur/zona lapukan (misal Lempung Pasiran / Saprolit), serta susun 1 paragraf narasi teknis."
+                        f"klasifikasikan tekstur/zona lapukan (misal Lempung Pasiran / Saprolit), serta susun 1 paragraf narasi teknis singkat."
                     )
                     res_tnh = panggil_gemini_vision_aman(
                         client=client,
@@ -419,7 +530,7 @@ def jalankan_autofill_dan_vision_ai(data_tabs, foto_map):
                         df3.at[idx, "warna_tanah"] = "Cokelat Kemerahan"
                     if sel_kosong(row["tekstur"]):
                         df3.at[idx, "tekstur"] = "Lempung Pasiran (Saprolit)"
-                    df3.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:350]})."
+                    df3.at[idx, "interpretasi_ai"] = f"Foto terlampir (Auto-Fill AI dilewati: {str(e)[:250]})."
             else:
                 if sel_kosong(row["kedalaman_cm"]):
                     df3.at[idx, "kedalaman_cm"] = 150
