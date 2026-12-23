@@ -84,6 +84,8 @@ def panggil_gemini_hemat(prompt_teks, daftar_gambar=None, client=None, max_retri
 
     if client is None:
         api_key = st.secrets.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
+        if not api_key:
+            raise RuntimeError("GEMINI_API_KEY belum diatur pada st.secrets atau environment variable.")
         client = genai.Client(api_key=api_key)
 
     mode_hemat_aktif = st.session_state.get("ai_mode_hemat", True)
@@ -121,7 +123,6 @@ def panggil_gemini_hemat(prompt_teks, daftar_gambar=None, client=None, max_retri
             "gemini-2.5-flash-lite",
         ]
 
-    # Deteksi otomatis model Flash aktif yang tersedia di akun API key (menghindari 2.0/1.5 yang deprecated)
     model_dinamis = []
     try:
         for m in client.models.list():
@@ -216,12 +217,12 @@ def cek_password():
 
     return False
 
-# Hentikan eksekusi seluruh kode di bawah jika pengguna belum login
+
 if not cek_password():
     st.stop()
 
 # ==============================================================================
-# JUDUL UTAMA APLIKASI (Hanya muncul setelah berhasil login)
+# JUDUL UTAMA APLIKASI
 # ==============================================================================
 st.title("⛏️ Pemodelan Prospeksi Emas 2D/3D, Sejarah Struktur Bumi & Geologi Satelit")
 st.caption("Integrasi Multi-Sensor: Resolusi Tinggi 10–15 m, Hidrologi Priority-Flood & Spektral, Input Form Web / Paket 3-Tab + Auto-Fill Vision AI + Garmin 76S & Laporan Word Lengkap")
@@ -243,7 +244,6 @@ def tampilkan_panel_hasil_excel_dan_ai():
     if not ada_isi:
         return
 
-    # Hitung apakah ada baris yang hasil AI-nya gagal / dilewati / masih kosong
     jml_perlu_retry = 0
     for k_tab in ["1_Data_Float", "2_Singkapan_Tebing", "3_Profil_Tanah"]:
         df_cek = tabs_ai.get(k_tab, pd.DataFrame())
@@ -373,6 +373,17 @@ def tampilkan_panel_hasil_excel_dan_ai():
         else:
             st.info("Belum ada baris data pada Tab 3 (3_Profil_Tanah).")
 
+    # Simpan perubahan st.data_editor ke session_state & reset cache laporan Word jika ada editan
+    st.session_state["paket_data_tabs"] = tabs_ai
+    sig_editor = str({
+        k: tabs_ai[k].drop(columns=["foto_b64"], errors="ignore").to_dict()
+        for k in ["1_Data_Float", "2_Singkapan_Tebing", "3_Profil_Tanah"]
+        if k in tabs_ai and isinstance(tabs_ai[k], pd.DataFrame)
+    })
+    if st.session_state.get("_sig_editor_lama") != sig_editor:
+        st.session_state["_sig_editor_lama"] = sig_editor
+        st.session_state.pop("docx_bytes_siap", None)
+
     col_exp1, col_exp2, col_exp3 = st.columns([1.3, 1.3, 1])
     with col_exp1:
         st.download_button(
@@ -393,9 +404,8 @@ def tampilkan_panel_hasil_excel_dan_ai():
         )
     with col_exp3:
         if st.button("🗑️ Kosongkan Semua Input Data Lapangan", use_container_width=True):
-            st.session_state.pop("paket_data_tabs", None)
-            st.session_state.pop("paket_foto_map", None)
-            st.session_state.pop("last_lapangan_zip", None)
+            for k_pop in ["paket_data_tabs", "paket_foto_map", "last_lapangan_zip", "docx_bytes_siap", "_sig_editor_lama"]:
+                st.session_state.pop(k_pop, None)
             st.rerun()
     st.divider()
 
@@ -495,7 +505,6 @@ if mode_float == OPSI_MODE_UPLOAD and uploaded_float is not None:
             st.session_state["paket_foto_map"] = fotos_map
             st.session_state["last_lapangan_zip"] = kunci_zip_unik
 elif mode_float == OPSI_MODE_FORM_WEB:
-    # Tampilkan Form Input Satu per Satu langsung di layar utama
     render_form_input_lapangan_web()
 
 # ==============================================================================
@@ -517,26 +526,34 @@ if jalankan:
     with st.spinner(f"Memproses analisis resolusi tinggi (10–15 m), hidrologi Priority-Flood & menyusun data untuk {nama_proyek}..."):
         koneksi_gee(PROJECT_ID_DEFAULT)
 
-        # Ambil data float baik dari mode Form Web maupun mode Upload / Acuan
         if mode_float == OPSI_MODE_FORM_WEB:
             tabs_web = st.session_state.get("paket_data_tabs", {})
             df_web_f = tabs_web.get("1_Data_Float", pd.DataFrame()).copy()
-            if df_web_f.empty:
-                st.error("Belum ada titik Float yang dimasukkan pada Form Web. Silakan tambahkan minimal 1 titik Float terlebih dahulu (atau pilih mode 'Belum Survei' jika hanya memiliki data tebing/tanah atau poligon SHP).")
-                st.stop()
-            df_web_f["lat"] = pd.to_numeric(df_web_f["lat"], errors="coerce")
-            df_web_f["lon"] = pd.to_numeric(df_web_f["lon"], errors="coerce")
-            df_float = df_web_f.dropna(subset=["lat", "lon"]).reset_index(drop=True)
-            if df_float.empty:
-                st.error("Koordinat Latitude/Longitude pada titik Float di Form Web tidak valid.")
-                st.stop()
-            df_float["foto_b64"] = None
-            df_float["vis_gossan"] = df_float["vis_quartz"] = df_float["vis_sulfide"] = df_float["vis_cu_chl"] = 0.0
-            gdf_float = gpd.GeoDataFrame(
-                df_float.drop(columns=["foto_b64"], errors="ignore"),
-                geometry=gpd.points_from_xy(df_float["lon"], df_float["lat"]),
-                crs="EPSG:4326"
+            has_tbg_tnh = (
+                (not tabs_web.get("2_Singkapan_Tebing", pd.DataFrame()).empty)
+                or (not tabs_web.get("3_Profil_Tanah", pd.DataFrame()).empty)
             )
+            if df_web_f.empty and not (uploaded_zip is not None and has_tbg_tnh):
+                st.error("Belum ada titik Float yang dimasukkan pada Form Web. Silakan tambahkan minimal 1 titik Float terlebih dahulu (atau unggah Tapak_Proyek.zip jika hanya memiliki data Singkapan Tebing / Profil Tanah).")
+                st.stop()
+
+            if not df_web_f.empty:
+                df_web_f["lat"] = pd.to_numeric(df_web_f["lat"], errors="coerce")
+                df_web_f["lon"] = pd.to_numeric(df_web_f["lon"], errors="coerce")
+                df_float = df_web_f.dropna(subset=["lat", "lon"]).reset_index(drop=True)
+                if df_float.empty:
+                    st.error("Koordinat Latitude/Longitude pada titik Float di Form Web tidak valid.")
+                    st.stop()
+                df_float["foto_b64"] = None
+                df_float["vis_gossan"] = df_float["vis_quartz"] = df_float["vis_sulfide"] = df_float["vis_cu_chl"] = 0.0
+                gdf_float = gpd.GeoDataFrame(
+                    df_float.drop(columns=["foto_b64"], errors="ignore"),
+                    geometry=gpd.points_from_xy(df_float["lon"], df_float["lat"]),
+                    crs="EPSG:4326"
+                )
+            else:
+                df_float = pd.DataFrame()
+                gdf_float = gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
         else:
             df_float, gdf_float = proses_input_float(mode_float, uploaded_float)
 
@@ -778,7 +795,6 @@ if jalankan:
                 dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, history_arr, spi_arr, lit_arr, transform, auto_scale
             )
 
-        # Hapus cache laporan Word lama agar otomatis dibuat ulang dengan data baru
         st.session_state.pop("docx_bytes_siap", None)
         st.session_state.pop("docx_filename_siap", None)
 
@@ -850,7 +866,6 @@ if "hasil_prospeksi" in st.session_state:
     df_all_targets  = res["df_all_targets"].copy()
     gdf_all_targets = res["gdf_all_targets"]
 
-    # Sinkronisasi hasil suntingan web_ed_t1 ke df_float dan ambil koordinat Tebing (TBG) & Tanah (TNH)
     df_tebing_map = pd.DataFrame()
     df_tanah_map = pd.DataFrame()
     if "paket_data_tabs" in st.session_state and st.session_state["paket_data_tabs"]:
@@ -895,8 +910,6 @@ if "hasil_prospeksi" in st.session_state:
     ys = np.arange(rows) * transform.e + transform.f
     X, Y = np.meshgrid(xs, ys)
 
-    persen_mafik = float(np.mean(lit_arr == 1) * 100.0)
-    persen_silisik = float(np.mean(lit_arr == 2) * 100.0)
     persen_batuan_tua = float(np.mean(history_arr >= 0.52) * 100.0)
     persen_simpul_sesar = float(np.mean(struct_arr >= 0.60) * 100.0)
 
