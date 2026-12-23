@@ -4,7 +4,7 @@ import pandas as pd
 from PIL import Image
 import openpyxl
 from pydantic import BaseModel, Field
-import os, zipfile, io, base64, time, random, hashlib
+import os, zipfile, io, base64, time, random, hashlib, re
 
 try:
     from google import genai
@@ -20,12 +20,18 @@ class FloatAutoFillSchema(BaseModel):
     litologi: str = Field(description="Nama batuan atau mineralisasi spesifik, misal: Gossan Kuarsa Limonitik")
     kebulatan: str = Field(description="Pilih tepat satu: Angular, Sub-Angular, Sub-Rounded, atau Rounded")
     bobot: float = Field(description="Bobot kedekatan sumber: Angular=1.0, Sub-Angular=0.9, Sub-Rounded=0.6, Rounded=0.3")
-    narasi_geologi: str = Field(description="1 paragraf singkat (maks 85 kata) analisis teknis tekstur makro, mineral lup 10x, dan jarak sumber urat.")
+    narasi_geologi: str = Field(description="1 paragraf singkat (maks 85 kata) analisis teknis tekstur sampel yang terlihat pada foto yang dilampirkan dan estimasi jarak sumber urat.")
 
 class GarminScreenReadSchema(BaseModel):
-    lat_desimal: float | None = Field(description="Latitude dalam format desimal derajat (misal 0.539887) yang terbaca di layar Garmin, null jika tidak ada")
-    lon_desimal: float | None = Field(description="Longitude dalam format desimal derajat (misal 122.4389) yang terbaca di layar Garmin, null jika tidak ada")
-    azimuth_heading: int | None = Field(description="Angka derajat arah/heading/bearing (0-360) pada layar Garmin, null jika tidak terbaca")
+    lat_desimal: float | None = Field(
+        description="Latitude desimal derajat dari layar Garmin. WAJIB NEGATIF jika diawali huruf S (South/Lintang Selatan, misal S 01°23.456' -> -1.390933), POSITIF jika N (North, misal N 00°32.393' -> 0.539883). Null jika tidak ada."
+    )
+    lon_desimal: float | None = Field(
+        description="Longitude desimal derajat dari layar Garmin (misal E 122°26.334' -> 122.4389). Null jika tidak ada."
+    )
+    azimuth_heading: int | None = Field(
+        description="Angka derajat arah/heading/bearing (0-360) pada layar Garmin, null jika tidak terbaca."
+    )
 
 class TebingAutoFillSchema(BaseModel):
     litologi: str = Field(description="Jenis batuan induk singkapan, misal: Andesit Teralterasi")
@@ -50,6 +56,28 @@ def standarisasi_kebulatan(val_kebulatan, teks_litologi=""):
     if "angular" in gabung or "menyudut" in gabung or "tajam" in gabung or "<100" in gabung or "breccia" in gabung:
         return "Angular"
     return "Sub-Angular"
+
+def _buat_id_unik(df_existing, prefix="DLP", reserved_ids=None):
+    """Mencegah duplikasi ID meskipun user pernah menghapus baris sebelumnya."""
+    existing_ids = set(reserved_ids or [])
+    if isinstance(df_existing, pd.DataFrame) and not df_existing.empty and "id" in df_existing.columns:
+        existing_ids.update(str(x).strip().upper() for x in df_existing["id"].dropna() if not sel_kosong(x))
+    nomor = max(len(existing_ids), 0) + 1
+    # Mulai dari 1 agar rapi jika ada celah nomor di tengah
+    kandidat = 1
+    while f"{prefix}-{kandidat}".upper() in existing_ids:
+        kandidat += 1
+    return f"{prefix}-{kandidat}"
+
+def _sanitasi_klaim_lup_palsu(teks, ada_foto_lup=True):
+    """Menghapus klaim pengamatan lup 10x apabila foto_lup sebenarnya tidak dilampirkan."""
+    if not teks or ada_foto_lup:
+        return teks
+    s = str(teks)
+    s = re.sub(r"(?i)\bdan\s+(evaluasi\s+|pengamatan\s+)?(petrografi\s+)?lup\s*10x\b", "", s)
+    s = re.sub(r"(?i)\b(pada\s+|melalui\s+)?(pengamatan\s+|petrografi\s+)?lup\s*10x\b", "pengamatan megaskopis permukaan", s)
+    s = re.sub(r"\s{2,}", " ", s).strip()
+    return s
 
 # ==============================================================================
 # TEMPLATE EXCEL 3-TAB (TERMASUK FOTO GARMIN 76S), KOMPRESI FOTO & VISION AI
@@ -91,10 +119,10 @@ def buat_template_paket_lapangan_zip():
             "1. Anda BOLEH MENGOSONGKAN kolom geologi (litologi, kebulatan, bobot, strike_dip, tipe_alterasi, kedalaman_cm, warna_tanah, tekstur).\n"
             "   Sistem AI akan mengisi kolom-kolom kosong tersebut secara otomatis dari foto yang Anda lampirkan.\n"
             "2. Rincian 3 Tab pada Template_Lapangan.xlsx:\n"
-            "   - Tab 1 (1_Data_Float): Isi id, lat, lon, serta nama file foto_makro & foto_lup (lup 10x).\n"
+            "   - Tab 1 (1_Data_Float): Isi id, lat, lon, serta nama file foto_makro & foto_lup (lup 10x, opsional).\n"
             "   - Tab 2 (2_Singkapan_Tebing): Isi id, foto_tebing, foto_detail_urat, dan foto_garmin (foto close-up layar GPS Garmin 76S).\n"
             "     *Tips Garmin 76S: Sejajarkan bodi Garmin dengan garis jurus (strike) tebing agar angka Heading/Bearing & koordinat terbaca AI.\n"
-            "     *Jika lat & lon dikosongkan pada Tab 2, AI akan otomatis membaca koordinatnya dari foto_garmin!\n"
+            "     *Jika lat & lon dikosongkan pada Tab 2, AI akan otomatis membaca koordinatnya dari foto_garmin (S = negatif, N = positif)!\n"
             "   - Tab 3 (3_Profil_Tanah): Isi id, lat, lon, serta foto_profil_tanah (AI otomatis menghitung kode Munsell, tekstur & kedalaman).\n"
             "3. Masukkan file Excel dan semua foto (.jpg/.png) dalam satu folder, kompres menjadi .zip, lalu unggah ke web."
         )
@@ -211,11 +239,11 @@ def _buat_kunci_cache_vision(contents, schema_name=""):
 def panggil_gemini_vision_aman(client, contents, config, max_retries=3, bypass_cache=False):
     """
     Pemanggilan Gemini Vision Mode Hemat Token & Anti-503/404:
-- Cache lokal berbasis MD5 (0 token jika foto + prompt sudah pernah diproses, bisa di-bypass saat retry)
-- Kompresi otomatis gambar sesuai toggle Mode Hemat
-- Deteksi dinamis model Flash aktif dari API key + fallback model generasi terbaru (tanpa 2.0 yang deprecated)
-- Mematikan thinking_budget (0 token penalaran tersembunyi) & membatasi max_output_tokens
-- Retry otomatis (exponential backoff) saat error 503 / 429 / high demand
+    - Cache lokal berbasis MD5 (0 token jika foto + prompt sudah pernah diproses, bisa di-bypass saat retry)
+    - Kompresi otomatis gambar sesuai toggle Mode Hemat
+    - Deteksi dinamis model Flash aktif dari API key + fallback model generasi terbaru (tanpa 2.0 yang deprecated)
+    - Mematikan thinking_budget (0 token penalaran tersembunyi) & membatasi max_output_tokens
+    - Retry otomatis (exponential backoff) saat error 503 / 429 / high demand
     """
     daftar_keys = ambil_daftar_api_key_gemini()
     if not daftar_keys:
@@ -331,6 +359,20 @@ def panggil_gemini_vision_aman(client, contents, config, max_retries=3, bypass_c
     raise RuntimeError(f"Semua model Gemini aktif sedang sibuk/limit. Detail: {error_terakhir}")
 
 
+def _rapikan_id_dataframe(df, prefix_default):
+    """Memastikan tidak ada ID kosong atau ID kembar pada satu tabel."""
+    seen = set()
+    for idx, row in df.iterrows():
+        raw_id = str(row.get("id", "")).strip()
+        if sel_kosong(raw_id) or raw_id.upper() in seen:
+            id_baru = _buat_id_unik(df, prefix=prefix_default, reserved_ids=seen)
+            df.at[idx, "id"] = id_baru
+            seen.add(id_baru.upper())
+        else:
+            seen.add(raw_id.upper())
+    return df
+
+
 def jalankan_autofill_dan_vision_ai(
     data_tabs,
     foto_map,
@@ -341,9 +383,9 @@ def jalankan_autofill_dan_vision_ai(
 ):
     """
     Menjalankan Auto-Fill Vision AI + Garmin 76S.
-- Jika target_tab & target_idx diisi: hanya memproses ulang 1 baris spesifik tersebut (untuk tombol Try Ulang per baris).
-- Jika paksa_ulang=True: memproses ulang seluruh baris meskipun sebelumnya sudah terisi.
-- Jika default (paksa_ulang=False): hanya memproses baris yang masih kosong atau sebelumnya gagal/dilewati.
+    - Jika target_tab & target_idx diisi: hanya memproses ulang 1 baris spesifik tersebut (untuk tombol Try Ulang per baris).
+    - Jika paksa_ulang=True: memproses ulang seluruh baris meskipun sebelumnya sudah terisi.
+    - Jika default (paksa_ulang=False): hanya memproses baris yang masih kosong atau sebelumnya gagal/dilewati.
     """
     daftar_keys = ambil_daftar_api_key_gemini()
     client = genai.Client(api_key=daftar_keys[0]) if (HAS_GENAI and daftar_keys) else None
@@ -367,11 +409,9 @@ def jalankan_autofill_dan_vision_ai(
         for col_req in ["id", "klaster", "lat", "lon", "litologi", "kebulatan", "bobot", "foto_makro", "foto_lup", "interpretasi_ai"]:
             if col_req not in df1.columns:
                 df1[col_req] = None
+        df1 = _rapikan_id_dataframe(df1, "FLT")
 
         for idx, row in df1.iterrows():
-            if sel_kosong(row["id"]):
-                df1.at[idx, "id"] = f"FLT-{idx+1}"
-
             if target_idx is not None and idx != target_idx:
                 done += 1
                 continue
@@ -384,19 +424,40 @@ def jalankan_autofill_dan_vision_ai(
             progress.progress(min(done / max(total_rows, 1), 1.0), text=f"AI menganalisis Float {df1.at[idx, 'id']}...")
 
             imgs = []
-            for c_img in ["foto_makro", "foto_lup"]:
-                fn = str(row.get(c_img, "")).strip().lower()
-                if fn in foto_map:
-                    imgs.append(foto_map[fn]["pil"])
+            ada_foto_makro, ada_foto_lup = False, False
+
+            fn_makro = str(row.get("foto_makro", "")).strip().lower()
+            if fn_makro in foto_map:
+                imgs.append(foto_map[fn_makro]["pil"])
+                ada_foto_makro = True
+
+            fn_lup = str(row.get("foto_lup", "")).strip().lower()
+            if fn_lup in foto_map:
+                imgs.append(foto_map[fn_lup]["pil"])
+                ada_foto_lup = True
 
             if imgs and client is not None:
                 try:
                     lit_ada = not sel_kosong(row["litologi"]) and str(row["litologi"]).strip() != "Sampel Float Lapangan"
                     catatan_user = f"Catatan awal user: {row['litologi']}" if lit_ada else "User tidak mengetahui jenis batuan maupun kebulatannya."
+
+                    if ada_foto_makro and ada_foto_lup:
+                        konteks_foto = "foto makro sampel float dan foto pembesaran lup 10x"
+                        instruksi_lup = "analisis tekstur makro, mineral pada pengamatan lup 10x, dan estimasi jarak sumber urat."
+                    elif ada_foto_makro:
+                        konteks_foto = "foto makro sampel float saja (TANPA foto lup 10x)"
+                        instruksi_lup = (
+                            "analisis tekstur megaskopis permukaan sampel dan estimasi jarak sumber urat. "
+                            "DILARANG menyebut pengamatan lup 10x atau mikroskop karena foto lup tidak dilampirkan."
+                        )
+                    else:
+                        konteks_foto = "foto pembesaran lup 10x sampel float"
+                        instruksi_lup = "analisis mineral pada pengamatan lup 10x dan estimasi jarak sumber urat."
+
                     prompt = (
-                        f"Ahli geologi eksplorasi emas. Analisis foto makro sampel float dan foto lup 10x untuk titik {df1.at[idx, 'id']}. "
+                        f"Ahli geologi eksplorasi emas. Analisis {konteks_foto} untuk titik {df1.at[idx, 'id']}. "
                         f"{catatan_user} Identifikasi nama litologi standar, tingkat kebulatan fragmen (Angular, Sub-Angular, Sub-Rounded, Rounded), "
-                        f"bobot kedekatan sumber (0.3-1.0), serta narasi geologi 1 paragraf singkat."
+                        f"bobot kedekatan sumber (0.3-1.0), serta narasi geologi 1 paragraf singkat berisi {instruksi_lup}"
                     )
                     res = panggil_gemini_vision_aman(
                         client=client,
@@ -416,7 +477,7 @@ def jalankan_autofill_dan_vision_ai(
                         df1.at[idx, "kebulatan"] = keb_std
                     if is_baris_target or sel_kosong(row["bobot"]):
                         df1.at[idx, "bobot"] = bobot_map.get(keb_std, parsed.bobot)
-                    df1.at[idx, "interpretasi_ai"] = parsed.narasi_geologi
+                    df1.at[idx, "interpretasi_ai"] = _sanitasi_klaim_lup_palsu(parsed.narasi_geologi, ada_foto_lup=ada_foto_lup)
                     jml_sukses += 1
                 except Exception as e:
                     if sel_kosong(row["litologi"]):
@@ -450,11 +511,9 @@ def jalankan_autofill_dan_vision_ai(
         for col_req in ["id", "lat", "lon", "strike_dip", "litologi", "tipe_alterasi", "foto_tebing", "foto_detail_urat", "foto_garmin", "interpretasi_ai"]:
             if col_req not in df2.columns:
                 df2[col_req] = None
+        df2 = _rapikan_id_dataframe(df2, "TBG")
 
         for idx, row in df2.iterrows():
-            if sel_kosong(row["id"]):
-                df2.at[idx, "id"] = f"TBG-{idx+1}"
-
             if target_idx is not None and idx != target_idx:
                 done += 1
                 continue
@@ -481,7 +540,7 @@ def jalankan_autofill_dan_vision_ai(
                     res_gps = panggil_gemini_vision_aman(
                         client=client,
                         contents=[
-                            "Baca layar GPS Garmin 76S ini. Ekstrak Latitude & Longitude (konversi ke desimal derajat jika format derajat-menit) serta angka derajat Heading/Bearing/Kompas jika tampil di layar.",
+                            "Baca layar GPS Garmin 76S ini. Ekstrak Latitude & Longitude dalam derajat desimal (PENTING: tanda NEGATIF wajib untuk huruf S / Lintang Selatan, tanda POSITIF untuk huruf N / Lintang Utara) serta angka derajat Heading/Bearing/Kompas (0-360) jika tampil di layar.",
                             foto_map[fn_gps]["pil"]
                         ],
                         config=types.GenerateContentConfig(
@@ -576,11 +635,9 @@ def jalankan_autofill_dan_vision_ai(
         for col_req in ["id", "lat", "lon", "kedalaman_cm", "warna_tanah", "tekstur", "foto_profil_tanah", "interpretasi_ai"]:
             if col_req not in df3.columns:
                 df3[col_req] = None
+        df3 = _rapikan_id_dataframe(df3, "TNH")
 
         for idx, row in df3.iterrows():
-            if sel_kosong(row["id"]):
-                df3.at[idx, "id"] = f"TNH-{idx+1}"
-
             if target_idx is not None and idx != target_idx:
                 done += 1
                 continue
@@ -794,7 +851,7 @@ def render_form_input_lapangan_web():
 
     # --- FORM TAB 1: FLOAT ---
     with tab_f1:
-        default_id_flt = f"DLP-{len(tabs_aktif.get('1_Data_Float', [])) + 1}"
+        default_id_flt = _buat_id_unik(tabs_aktif.get("1_Data_Float"), "DLP")
         with st.form("form_web_float", clear_on_submit=True):
             c1, c2, c3, c4 = st.columns([1, 1.2, 1, 1])
             id_flt = c1.text_input("ID Titik Float *", value=default_id_flt)
@@ -813,11 +870,13 @@ def render_form_input_lapangan_web():
             if not id_flt.strip():
                 st.warning("ID Titik Float wajib diisi.")
             else:
+                df_lama = tabs_aktif.get("1_Data_Float", pd.DataFrame())
                 kode = id_flt.strip()
+                if not df_lama.empty and "id" in df_lama.columns and kode.upper() in {str(x).strip().upper() for x in df_lama["id"].dropna()}:
+                    kode = _buat_id_unik(df_lama, "DLP")
                 fn_makro = _simpan_upload_ke_session_map(foto_makro, kode, "makro")
                 fn_lup = _simpan_upload_ke_session_map(foto_lup, kode, "lup")
 
-                df_lama = tabs_aktif.get("1_Data_Float", pd.DataFrame())
                 idx_baru = len(df_lama)
                 df_baris = pd.DataFrame([{
                     "id": kode,
@@ -835,6 +894,7 @@ def render_form_input_lapangan_web():
                 tabs_gabung = dict(st.session_state["paket_data_tabs"])
                 tabs_gabung["1_Data_Float"] = pd.concat([df_lama, df_baris], ignore_index=True)
                 st.session_state["paket_data_tabs"] = tabs_gabung
+                st.session_state.pop("docx_bytes_siap", None)
 
                 tabs_hasil, _, jml_gagal = jalankan_autofill_dan_vision_ai(
                     tabs_gabung,
@@ -852,7 +912,7 @@ def render_form_input_lapangan_web():
 
     # --- FORM TAB 2: SINGKAPAN TEBING & GARMIN 76S ---
     with tab_f2:
-        default_id_tbg = f"TBG-{len(tabs_aktif.get('2_Singkapan_Tebing', [])) + 1}"
+        default_id_tbg = _buat_id_unik(tabs_aktif.get("2_Singkapan_Tebing"), "TBG")
         with st.form("form_web_tebing", clear_on_submit=True):
             c1, c2, c3 = st.columns([1, 1, 1])
             id_tbg = c1.text_input("ID Singkapan Tebing *", value=default_id_tbg)
@@ -871,14 +931,16 @@ def render_form_input_lapangan_web():
             if not id_tbg.strip():
                 st.warning("ID Singkapan Tebing wajib diisi.")
             else:
+                df_lama = tabs_aktif.get("2_Singkapan_Tebing", pd.DataFrame())
                 kode = id_tbg.strip()
+                if not df_lama.empty and "id" in df_lama.columns and kode.upper() in {str(x).strip().upper() for x in df_lama["id"].dropna()}:
+                    kode = _buat_id_unik(df_lama, "TBG")
                 fn_tebing = _simpan_upload_ke_session_map(foto_tebing, kode, "tebing")
                 fn_urat = _simpan_upload_ke_session_map(foto_urat, kode, "urat")
                 fn_garmin = _simpan_upload_ke_session_map(foto_garmin, kode, "garmin")
 
                 val_lat = float(lat_tbg) if lat_tbg.strip() else None
                 val_lon = float(lon_tbg) if lon_tbg.strip() else None
-                df_lama = tabs_aktif.get("2_Singkapan_Tebing", pd.DataFrame())
                 idx_baru = len(df_lama)
                 df_baris = pd.DataFrame([{
                     "id": kode,
@@ -896,6 +958,7 @@ def render_form_input_lapangan_web():
                 tabs_gabung = dict(st.session_state["paket_data_tabs"])
                 tabs_gabung["2_Singkapan_Tebing"] = pd.concat([df_lama, df_baris], ignore_index=True)
                 st.session_state["paket_data_tabs"] = tabs_gabung
+                st.session_state.pop("docx_bytes_siap", None)
 
                 tabs_hasil, _, jml_gagal = jalankan_autofill_dan_vision_ai(
                     tabs_gabung,
@@ -913,7 +976,7 @@ def render_form_input_lapangan_web():
 
     # --- FORM TAB 3: PROFIL TANAH ---
     with tab_f3:
-        default_id_tnh = f"TNH-{len(tabs_aktif.get('3_Profil_Tanah', [])) + 1}"
+        default_id_tnh = _buat_id_unik(tabs_aktif.get("3_Profil_Tanah"), "TNH")
         with st.form("form_web_tanah", clear_on_submit=True):
             c1, c2, c3 = st.columns([1, 1, 1])
             id_tnh = c1.text_input("ID Profil Tanah *", value=default_id_tnh)
@@ -929,10 +992,12 @@ def render_form_input_lapangan_web():
             if not id_tnh.strip():
                 st.warning("ID Profil Tanah wajib diisi.")
             else:
+                df_lama = tabs_aktif.get("3_Profil_Tanah", pd.DataFrame())
                 kode = id_tnh.strip()
+                if not df_lama.empty and "id" in df_lama.columns and kode.upper() in {str(x).strip().upper() for x in df_lama["id"].dropna()}:
+                    kode = _buat_id_unik(df_lama, "TNH")
                 fn_tanah = _simpan_upload_ke_session_map(foto_tanah, kode, "profil")
 
-                df_lama = tabs_aktif.get("3_Profil_Tanah", pd.DataFrame())
                 idx_baru = len(df_lama)
                 df_baris = pd.DataFrame([{
                     "id": kode,
@@ -948,6 +1013,7 @@ def render_form_input_lapangan_web():
                 tabs_gabung = dict(st.session_state["paket_data_tabs"])
                 tabs_gabung["3_Profil_Tanah"] = pd.concat([df_lama, df_baris], ignore_index=True)
                 st.session_state["paket_data_tabs"] = tabs_gabung
+                st.session_state.pop("docx_bytes_siap", None)
 
                 tabs_hasil, _, jml_gagal = jalankan_autofill_dan_vision_ai(
                     tabs_gabung,
