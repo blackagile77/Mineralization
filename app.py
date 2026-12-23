@@ -17,6 +17,7 @@ import vision_ai
 from vision_ai import (
     buat_template_paket_lapangan_zip,
     ekspor_paket_tabs_ke_excel,
+    ekspor_paket_tabs_ke_zip,
     ekstrak_paket_lapangan_zip,
     kolom_perlu_ai,
     proses_ulang_ai_paket_tabs,
@@ -250,7 +251,7 @@ def tampilkan_panel_hasil_excel_dan_ai():
             jml_perlu_retry += sum(kolom_perlu_ai(v) for v in df_cek["interpretasi_ai"])
 
     st.subheader("🤖 Hasil Data Lapangan & Interpretasi Vision AI + Garmin 76S")
-    st.caption("Seluruh koordinat & foto tersimpan aman di sesi ini. Jika ada analisis AI yang gagal atau ingin diperbarui, gunakan tombol Generate Ulang di bawah tanpa perlu menginput koordinat atau mengunggah foto lagi.")
+    st.caption("Seluruh koordinat & foto tersimpan aman di sesi ini. Gunakan tombol **Unduh Paket Lengkap (.zip + Foto)** di bawah untuk menyimpan seluruh tabel, foto, dan hasil AI agar siap diunggah kembali kapan saja tanpa generate ulang.")
 
     if jml_perlu_retry > 0:
         st.warning(f"⚠️ Terdapat **{jml_perlu_retry}** baris data yang hasil Vision AI-nya gagal/dilewati. Klik tombol **Generate Ulang AI (Gagal / Kosong)** untuk mencoba ulang menggunakan foto & koordinat yang sudah tersimpan.")
@@ -372,8 +373,17 @@ def tampilkan_panel_hasil_excel_dan_ai():
         else:
             st.info("Belum ada baris data pada Tab 3 (3_Profil_Tanah).")
 
-    col_exp1, col_exp2 = st.columns([2, 1])
+    col_exp1, col_exp2, col_exp3 = st.columns([1.3, 1.3, 1])
     with col_exp1:
+        st.download_button(
+            label="📦 Unduh Paket Lengkap (.zip + Foto)",
+            data=ekspor_paket_tabs_ke_zip(tabs_ai, foto_map),
+            file_name="Paket_Data_Lapangan_Lengkap_AI.zip",
+            mime="application/zip",
+            type="primary",
+            use_container_width=True
+        )
+    with col_exp2:
         st.download_button(
             label="📥 Unduh Excel Hasil Auto-Fill AI (.xlsx)",
             data=ekspor_paket_tabs_ke_excel(tabs_ai),
@@ -381,7 +391,7 @@ def tampilkan_panel_hasil_excel_dan_ai():
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True
         )
-    with col_exp2:
+    with col_exp3:
         if st.button("🗑️ Kosongkan Semua Input Data Lapangan", use_container_width=True):
             st.session_state.pop("paket_data_tabs", None)
             st.session_state.pop("paket_foto_map", None)
@@ -478,11 +488,12 @@ with st.sidebar:
 # ==============================================================================
 if mode_float == OPSI_MODE_UPLOAD and uploaded_float is not None:
     if uploaded_float.name.lower().endswith(".zip"):
-        if st.session_state.get("last_lapangan_zip") != uploaded_float.name:
+        kunci_zip_unik = f"{uploaded_float.name}_{uploaded_float.size}"
+        if st.session_state.get("last_lapangan_zip") != kunci_zip_unik:
             tabs_ai, fotos_map = ekstrak_paket_lapangan_zip(uploaded_float.read())
             st.session_state["paket_data_tabs"] = tabs_ai
             st.session_state["paket_foto_map"] = fotos_map
-            st.session_state["last_lapangan_zip"] = uploaded_float.name
+            st.session_state["last_lapangan_zip"] = kunci_zip_unik
 elif mode_float == OPSI_MODE_FORM_WEB:
     # Tampilkan Form Input Satu per Satu langsung di layar utama
     render_form_input_lapangan_web()
