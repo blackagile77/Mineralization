@@ -245,11 +245,13 @@ def _susun_layout_svg_style(
     """Meniru proporsi Layout.jpg: bingkai luar tebal, Main MAP besar di kiri, panel kanan bertingkat."""
     left, right, bottom, top = _normalize_bounds(bounds)
 
-    # Bingkai luar menyatu
-    fig.add_patch(Rectangle(
-        (0.055, 0.065), 0.915, 0.875,
-        transform=fig.transFigure, fill=False, edgecolor="black", linewidth=2.6, zorder=50
-    ))
+    # Bingkai luar menyatu (Figure tidak punya add_patch, gunakan axes transparan)
+    ax_frame = fig.add_axes([0.055, 0.065, 0.915, 0.875], facecolor="none", zorder=50)
+    ax_frame.set_xticks([])
+    ax_frame.set_yticks([])
+    for sp in ax_frame.spines.values():
+        sp.set_linewidth(2.6)
+        sp.set_color("black")
 
     # Main MAP (kiri)
     ax_main = fig.add_axes([0.075, 0.085, 0.655, 0.835])
