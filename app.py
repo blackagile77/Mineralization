@@ -14,6 +14,12 @@ from google.genai import types
 
 import laporan_word
 import vision_ai
+import peta_kartografi
+from peta_kartografi import (
+    DAFTAR_PILIHAN_PETA,
+    render_peta_pilihan,
+    ekspor_semua_peta_zip
+)
 from vision_ai import (
     buat_template_paket_lapangan_zip,
     ekspor_paket_tabs_ke_excel,
@@ -383,6 +389,7 @@ def tampilkan_panel_hasil_excel_dan_ai():
     if st.session_state.get("_sig_editor_lama") != sig_editor:
         st.session_state["_sig_editor_lama"] = sig_editor
         st.session_state.pop("docx_bytes_siap", None)
+        st.session_state.pop("zip_semua_peta", None)
 
     col_exp1, col_exp2, col_exp3 = st.columns([1.3, 1.3, 1])
     with col_exp1:
@@ -404,7 +411,7 @@ def tampilkan_panel_hasil_excel_dan_ai():
         )
     with col_exp3:
         if st.button("🗑️ Kosongkan Semua Input Data Lapangan", use_container_width=True):
-            for k_pop in ["paket_data_tabs", "paket_foto_map", "last_lapangan_zip", "docx_bytes_siap", "_sig_editor_lama"]:
+            for k_pop in ["paket_data_tabs", "paket_foto_map", "last_lapangan_zip", "docx_bytes_siap", "zip_semua_peta", "_sig_editor_lama"]:
                 st.session_state.pop(k_pop, None)
             st.rerun()
     st.divider()
@@ -797,6 +804,7 @@ if jalankan:
 
         st.session_state.pop("docx_bytes_siap", None)
         st.session_state.pop("docx_filename_siap", None)
+        st.session_state.pop("zip_semua_peta", None)
 
         st.session_state["hasil_prospeksi"] = {
             "nama_proyek": nama_proyek,
@@ -1673,6 +1681,108 @@ if "hasil_prospeksi" in st.session_state:
         legend=dict(yanchor="top", y=0.99, xanchor="left", x=0.01, bgcolor="rgba(0,0,0,0.68)", font=dict(color="white"))
     )
     st.plotly_chart(fig2d, use_container_width=True, config={"scrollZoom": True})
+
+    # ==========================================================================
+    # PUSAT UNDUH PETA KARTOGRAFI (12 PILIHAN PETA: PNG 300 DPI, PDF & ZIP)
+    # ==========================================================================
+    with st.expander("🗺️ Pusat Unduh Peta Kartografi (Pilih Jenis Peta, Format PNG 300 DPI / PDF, atau Semua Peta ZIP)", expanded=False):
+        importlib.reload(peta_kartografi)
+        col_p1, col_p2, col_p3 = st.columns([2.4, 1, 1])
+        with col_p1:
+            pilihan_peta_dl = st.selectbox(
+                "Pilih Jenis Peta yang Ingin Ditampilkan & Diunduh:",
+                options=peta_kartografi.DAFTAR_PILIHAN_PETA,
+                key="pilih_peta_kartografi_dl"
+            )
+        with col_p2:
+            format_peta_dl = st.selectbox(
+                "Format File:",
+                options=["png", "pdf"],
+                format_func=lambda x: "PNG (300 DPI)" if x == "png" else "PDF (Vektor Cetak)",
+                key="format_peta_dl"
+            )
+        with col_p3:
+            st.markdown("<br>", unsafe_allow_html=True)
+            tampil_titik_dl = st.checkbox("Tampilkan Titik Target", value=True, key="chk_titik_peta_dl")
+
+        rasters_dict = {
+            "mpi": mpi_arr,
+            "geo": geo_grid,
+            "struct": struct_arr,
+            "history": history_arr,
+            "iron": iron_arr,
+            "clay": clay_arr,
+            "silica": silica_arr,
+            "soil": soil_arr,
+            "spi": spi_arr,
+            "dem": dem_arr,
+        }
+
+        preview_bytes = peta_kartografi.render_peta_pilihan(
+            pilihan_peta_dl, res["nama_proyek"], bounds, rasters_dict,
+            df_float=df_float if has_float else None,
+            df_outcrop=df_outcrop if has_float else None,
+            df_recon=df_recon if not has_float else None,
+            df_trap=df_trap if not has_float else None,
+            jaringan_alur_dem=jaringan_alur_dem,
+            jaringan_osm=jaringan_osm,
+            jalur_lacak=jalur_lacak if has_float else None,
+            gdf_roi=res.get("gdf_roi"),
+            tampilkan_target=tampil_titik_dl,
+            format_file="png",
+            dpi=150
+        )
+        st.image(preview_bytes, caption=f"Pratinjau: {pilihan_peta_dl}", use_container_width=True)
+
+        col_btn1, col_btn2 = st.columns(2)
+        with col_btn1:
+            file_unduh_bytes = peta_kartografi.render_peta_pilihan(
+                pilihan_peta_dl, res["nama_proyek"], bounds, rasters_dict,
+                df_float=df_float if has_float else None,
+                df_outcrop=df_outcrop if has_float else None,
+                df_recon=df_recon if not has_float else None,
+                df_trap=df_trap if not has_float else None,
+                jaringan_alur_dem=jaringan_alur_dem,
+                jaringan_osm=jaringan_osm,
+                jalur_lacak=jalur_lacak if has_float else None,
+                gdf_roi=res.get("gdf_roi"),
+                tampilkan_target=tampil_titik_dl,
+                format_file=format_peta_dl,
+                dpi=300
+            )
+            slug_nama = pilihan_peta_dl.split("(")[0].strip().replace(".", "").replace(" ", "_")
+            st.download_button(
+                label=f"📥 Unduh Peta Terpilih ({format_peta_dl.upper()} 300 DPI)",
+                data=file_unduh_bytes,
+                file_name=f"{res['nama_proyek'].replace(' ', '_')}_{slug_nama}.{format_peta_dl}",
+                mime="application/pdf" if format_peta_dl == "pdf" else "image/png",
+                use_container_width=True
+            )
+        with col_btn2:
+            if st.button("📦 Siapkan Paket Semua 12 Peta (.ZIP)", use_container_width=True, key="btn_siapkan_zip_peta"):
+                with st.spinner("Merender seluruh 12 peta resolusi 300 DPI ke dalam ZIP..."):
+                    st.session_state["zip_semua_peta"] = peta_kartografi.ekspor_semua_peta_zip(
+                        res["nama_proyek"], bounds, rasters_dict,
+                        df_float=df_float if has_float else None,
+                        df_outcrop=df_outcrop if has_float else None,
+                        df_recon=df_recon if not has_float else None,
+                        df_trap=df_trap if not has_float else None,
+                        jaringan_alur_dem=jaringan_alur_dem,
+                        jaringan_osm=jaringan_osm,
+                        jalur_lacak=jalur_lacak if has_float else None,
+                        gdf_roi=res.get("gdf_roi"),
+                        tampilkan_target=tampil_titik_dl,
+                        dpi=300
+                    )
+            if "zip_semua_peta" in st.session_state:
+                st.download_button(
+                    label="⬇️ Download Semua 12 Peta (.ZIP)",
+                    data=st.session_state["zip_semua_peta"],
+                    file_name=f"Semua_Peta_Kartografi_{res['nama_proyek'].replace(' ', '_')}.zip",
+                    mime="application/zip",
+                    type="primary",
+                    use_container_width=True
+                )
 
     # 2. MODEL 3D TOPOGRAFI INTERAKTIF
     st.subheader(f"🏔️ Model Medan 3D Interaktif — {layer_pilihan}")
