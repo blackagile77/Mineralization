@@ -1948,7 +1948,7 @@ def buat_laporan_word(
 
     info_lembar = deteksi_lembar_geologi(extent)
     xmin, xmax, ymin, ymax = extent
-    luas_ha = abs((xmax - xmin) * 111.32 * (ymax - ymin) * 111.32) * 100.0
+    luas_ha = float(info_tambahan["area_km2"]) * 100.0 if info_tambahan.get("area_km2") else abs((xmax - xmin) * 111.32 * (ymax - ymin) * 111.32) * 100.0
     dem = _pastikan_array_2d(data_raster.get("dem"))
     mpi = _pastikan_array_2d(data_raster.get("mpi"))
     saprolit = _pastikan_array_2d(data_raster.get("saprolit"))
@@ -3011,7 +3011,7 @@ def buat_laporan_word(
 
 
 # ==============================================================================
-# 5. ADAPTER / WRAPPER KOMPATIBILITAS DENGAN APP.PY (MEMISAHKAN PRIMER & ALUVIAL)
+# 5. ADAPTER / WRAPPER KOMPATIBILITAS PENUH DENGAN APP.PY (BARIS 2064–2078)
 # ==============================================================================
 def _kumpulkan_foto_dari_map_atau_baris(paket_foto_map, row_series, prefix_kunci, daftar_kolom_foto, label_foto_list):
     """
@@ -3064,266 +3064,197 @@ def _kumpulkan_foto_dari_map_atau_baris(paket_foto_map, row_series, prefix_kunci
     return hasil_foto
 
 
-def _ekstrak_argumen_app(args, kwargs):
-    data_raster = {}
-    nama_proyek = kwargs.get("nama_proyek") or "Prospeksi Mineral & Emas Terpadu"
-    lokasi_admin = kwargs.get("lokasi_admin") or "Provinsi Gorontalo"
-    hasil_ai_list = kwargs.get("hasil_ai_list") or []
-    paket_foto_map = kwargs.get("paket_foto_map") or {}
+def _ekstrak_tabs_dan_foto_lapangan(paket_data_tabs, paket_foto_map):
+    """
+    Mengekstrak data tab lapangan (1_Data_Float, 2_Singkapan_Tebing, 3_Profil_Tanah),
+    foto dokumentasi, serta hasil analisis teks menjadi format standar laporan.
+    """
+    tabs_ai = paket_data_tabs or {}
+    paket_foto_map = paket_foto_map or {}
+    hasil_ai_list = []
     rekam_temuan_lapangan = []
-    extent_terdeteksi = None
-    aoi_rings = []
-
-    df_list = []
-    arr_list = []
-
-    for item in args:
-        if item is None:
-            continue
-        if isinstance(item, str) and len(item.strip()) > 0:
-            if nama_proyek == "Prospeksi Mineral & Emas Terpadu":
-                nama_proyek = item.strip()
-        elif hasattr(item, "left") and hasattr(item, "right") and hasattr(item, "bottom") and hasattr(item, "top"):
-            extent_terdeteksi = [float(item.left), float(item.right), float(item.bottom), float(item.top)]
-        elif hasattr(item, "total_bounds"):
-            b = item.total_bounds
-            extent_terdeteksi = [float(b[0]), float(b[2]), float(b[1]), float(b[3])]
-            rings_baru = _ekstrak_poligon_aoi_dari_objek(item)
-            if rings_baru:
-                aoi_rings = rings_baru
-        elif isinstance(item, np.ndarray) and item.ndim == 2:
-            arr_list.append(item)
-        elif isinstance(item, pd.DataFrame):
-            df_list.append(item)
-
-    if kwargs.get("gdf_aoi") is not None:
-        gdf_aoi = kwargs["gdf_aoi"]
-        rings_baru = _ekstrak_poligon_aoi_dari_objek(gdf_aoi)
-        if rings_baru:
-            aoi_rings = rings_baru
-        if hasattr(gdf_aoi, "total_bounds"):
-            b = gdf_aoi.total_bounds
-            extent_terdeteksi = [float(b[0]), float(b[2]), float(b[1]), float(b[3])]
-
-    df_tanah = None
     df_tebing_tab = pd.DataFrame()
-    if kwargs.get("paket_data_tabs"):
-        tabs_ai = kwargs["paket_data_tabs"]
+    df_tanah_tab = pd.DataFrame()
 
-        # 1. Ekstrak Tab 1: Sampel Float / Batuan Lepas Sungai
-        if "1_Data_Float" in tabs_ai and isinstance(tabs_ai["1_Data_Float"], pd.DataFrame):
-            df_fl_tab = tabs_ai["1_Data_Float"]
-            for idx_r, r in df_fl_tab.iterrows():
-                kode_r = str(r.get("id", r.get("kode", f"FL-{idx_r+1}"))).strip()
-                koor_teks = _format_koordinat_indo(r.get("lat", "-"), r.get("lon", "-"), desimal=5)
-                desk_r = str(r.get("interpretasi_ai", "")).strip()
-                if not _cek_nilai_kosong(desk_r):
-                    hasil_ai_list.append(desk_r)
-                foto_r = _kumpulkan_foto_dari_map_atau_baris(
-                    paket_foto_map, r, f"float_{idx_r}",
-                    ["foto_makro", "foto_lup"],
-                    [f"Foto Makroskopis Sampel Float ({kode_r})", f"Pengamatan Petrografi Lup 10x ({kode_r})"]
-                )
-                ada_lup = any("lup" in lbl.lower() for lbl, _ in foto_r)
-                kategori_fl = "Sampel Float & Petrografi Lup 10x" if ada_lup else "Sampel Float & Petrografi Makroskopis"
-                if not _cek_nilai_kosong(desk_r) or foto_r:
-                    rekam_temuan_lapangan.append({
-                        "kode": kode_r,
-                        "kategori": kategori_fl,
-                        "koordinat": koor_teks,
-                        "deskripsi": desk_r,
-                        "foto_list": foto_r,
-                    })
+    # 1. Ekstrak Tab 1: Sampel Float / Batuan Lepas Sungai
+    if "1_Data_Float" in tabs_ai and isinstance(tabs_ai["1_Data_Float"], pd.DataFrame):
+        df_fl_tab = tabs_ai["1_Data_Float"]
+        for idx_r, r in df_fl_tab.iterrows():
+            kode_r = str(r.get("id", r.get("kode", f"FL-{idx_r+1}"))).strip()
+            koor_teks = _format_koordinat_indo(r.get("lat", "-"), r.get("lon", "-"), desimal=5)
+            desk_r = str(r.get("interpretasi_ai", "")).strip()
+            if not _cek_nilai_kosong(desk_r):
+                hasil_ai_list.append(desk_r)
+            foto_r = _kumpulkan_foto_dari_map_atau_baris(
+                paket_foto_map, r, f"float_{idx_r}",
+                ["foto_makro", "foto_lup"],
+                [f"Foto Makroskopis Sampel Float ({kode_r})", f"Pengamatan Petrografi Lup 10x ({kode_r})"]
+            )
+            ada_lup = any("lup" in lbl.lower() for lbl, _ in foto_r)
+            kategori_fl = "Sampel Float & Petrografi Lup 10x" if ada_lup else "Sampel Float & Petrografi Makroskopis"
+            if not _cek_nilai_kosong(desk_r) or foto_r:
+                rekam_temuan_lapangan.append({
+                    "kode": kode_r,
+                    "kategori": kategori_fl,
+                    "koordinat": koor_teks,
+                    "deskripsi": desk_r,
+                    "foto_list": foto_r,
+                })
 
-        # 2. Ekstrak Tab 2: Singkapan Tebing & Struktur Urat
-        if "2_Singkapan_Tebing" in tabs_ai and isinstance(tabs_ai["2_Singkapan_Tebing"], pd.DataFrame):
-            df_sg_tab = tabs_ai["2_Singkapan_Tebing"].copy()
-            if not df_sg_tab.empty:
-                df_tebing_tab = df_sg_tab.copy()
-                df_tebing_tab["lat"] = pd.to_numeric(df_tebing_tab.get("lat"), errors="coerce")
-                df_tebing_tab["lon"] = pd.to_numeric(df_tebing_tab.get("lon"), errors="coerce")
-                if "kode" not in df_tebing_tab.columns and "id" in df_tebing_tab.columns:
-                    df_tebing_tab["kode"] = df_tebing_tab["id"]
-                if "klaster" not in df_tebing_tab.columns:
-                    df_tebing_tab["klaster"] = "Singkapan Tebing Terverifikasi"
+    # 2. Ekstrak Tab 2: Singkapan Tebing & Struktur Urat
+    if "2_Singkapan_Tebing" in tabs_ai and isinstance(tabs_ai["2_Singkapan_Tebing"], pd.DataFrame):
+        df_sg_tab = tabs_ai["2_Singkapan_Tebing"].copy()
+        if not df_sg_tab.empty:
+            df_tebing_tab = df_sg_tab.copy()
+            df_tebing_tab["lat"] = pd.to_numeric(df_tebing_tab.get("lat"), errors="coerce")
+            df_tebing_tab["lon"] = pd.to_numeric(df_tebing_tab.get("lon"), errors="coerce")
+            if "kode" not in df_tebing_tab.columns and "id" in df_tebing_tab.columns:
+                df_tebing_tab["kode"] = df_tebing_tab["id"]
+            if "klaster" not in df_tebing_tab.columns:
+                df_tebing_tab["klaster"] = "Singkapan Tebing Terverifikasi"
 
-            for idx_r, r in df_sg_tab.iterrows():
-                kode_r = str(r.get("id", r.get("kode", f"TBG-{idx_r+1}"))).strip()
-                koor_teks = _format_koordinat_indo(r.get("lat", "-"), r.get("lon", "-"), desimal=5)
-                desk_r = str(r.get("interpretasi_ai", "")).strip()
-                if not _cek_nilai_kosong(desk_r):
-                    hasil_ai_list.append(desk_r)
-                foto_r = _kumpulkan_foto_dari_map_atau_baris(
-                    paket_foto_map, r, f"singkapan_{idx_r}",
-                    ["foto_tebing", "foto_detail_urat"],
-                    [
-                        f"Singkapan Tebing & Zona Struktur ({kode_r})",
-                        f"Detail Urat & Alterasi Dinding ({kode_r})",
-                    ]
-                )
-                if not _cek_nilai_kosong(desk_r) or foto_r:
-                    rekam_temuan_lapangan.append({
-                        "kode": kode_r,
-                        "kategori": "Singkapan Tebing & Struktur Urat",
-                        "koordinat": koor_teks,
-                        "deskripsi": desk_r,
-                        "foto_list": foto_r,
-                    })
+        for idx_r, r in df_sg_tab.iterrows():
+            kode_r = str(r.get("id", r.get("kode", f"TBG-{idx_r+1}"))).strip()
+            koor_teks = _format_koordinat_indo(r.get("lat", "-"), r.get("lon", "-"), desimal=5)
+            desk_r = str(r.get("interpretasi_ai", "")).strip()
+            if not _cek_nilai_kosong(desk_r):
+                hasil_ai_list.append(desk_r)
+            foto_r = _kumpulkan_foto_dari_map_atau_baris(
+                paket_foto_map, r, f"singkapan_{idx_r}",
+                ["foto_tebing", "foto_detail_urat"],
+                [
+                    f"Singkapan Tebing & Zona Struktur ({kode_r})",
+                    f"Detail Urat & Alterasi Dinding ({kode_r})",
+                ]
+            )
+            if not _cek_nilai_kosong(desk_r) or foto_r:
+                rekam_temuan_lapangan.append({
+                    "kode": kode_r,
+                    "kategori": "Singkapan Tebing & Struktur Urat",
+                    "koordinat": koor_teks,
+                    "deskripsi": desk_r,
+                    "foto_list": foto_r,
+                })
 
-        # 3. Ekstrak Tab 3: Profil Tanah Pelapukan
-        if "3_Profil_Tanah" in tabs_ai and isinstance(tabs_ai["3_Profil_Tanah"], pd.DataFrame):
-            df_tanah = tabs_ai["3_Profil_Tanah"].copy()
-            for idx_r, r in df_tanah.iterrows():
-                kode_r = str(r.get("id", r.get("kode", f"TN-{idx_r+1}"))).strip()
-                koor_teks = _format_koordinat_indo(r.get("lat", "-"), r.get("lon", "-"), desimal=5)
-                desk_r = str(r.get("interpretasi_ai", "")).strip()
-                if not _cek_nilai_kosong(desk_r):
-                    hasil_ai_list.append(desk_r)
-                foto_r = _kumpulkan_foto_dari_map_atau_baris(
-                    paket_foto_map, r, f"tanah_{idx_r}",
-                    ["foto_profil_tanah", "foto_profil", "foto_tekstur"],
-                    [
-                        f"Penampang Profil Tanah Pelapukan ({kode_r})",
-                        f"Profil Tanah Pelapukan ({kode_r})",
-                        f"Detail Horizon Saprolit/Oksida ({kode_r})",
-                    ]
-                )
-                if not _cek_nilai_kosong(desk_r) or foto_r:
-                    rekam_temuan_lapangan.append({
-                        "kode": kode_r,
-                        "kategori": "Profil Tanah Pelapukan & Saprolit",
-                        "koordinat": koor_teks,
-                        "deskripsi": desk_r,
-                        "foto_list": foto_r,
-                    })
+    # 3. Ekstrak Tab 3: Profil Tanah Pelapukan
+    if "3_Profil_Tanah" in tabs_ai and isinstance(tabs_ai["3_Profil_Tanah"], pd.DataFrame):
+        df_tanah_tab = tabs_ai["3_Profil_Tanah"].copy()
+        for idx_r, r in df_tanah_tab.iterrows():
+            kode_r = str(r.get("id", r.get("kode", f"TN-{idx_r+1}"))).strip()
+            koor_teks = _format_koordinat_indo(r.get("lat", "-"), r.get("lon", "-"), desimal=5)
+            desk_r = str(r.get("interpretasi_ai", "")).strip()
+            if not _cek_nilai_kosong(desk_r):
+                hasil_ai_list.append(desk_r)
+            foto_r = _kumpulkan_foto_dari_map_atau_baris(
+                paket_foto_map, r, f"tanah_{idx_r}",
+                ["foto_profil_tanah", "foto_profil", "foto_tekstur"],
+                [
+                    f"Penampang Profil Tanah Pelapukan ({kode_r})",
+                    f"Profil Tanah Pelapukan ({kode_r})",
+                    f"Detail Horizon Saprolit/Oksida ({kode_r})",
+                ]
+            )
+            if not _cek_nilai_kosong(desk_r) or foto_r:
+                rekam_temuan_lapangan.append({
+                    "kode": kode_r,
+                    "kategori": "Profil Tanah Pelapukan & Saprolit",
+                    "koordinat": koor_teks,
+                    "deskripsi": desk_r,
+                    "foto_list": foto_r,
+                })
 
-    if len(arr_list) >= 2:
-        data_raster["dem"] = _pastikan_array_2d(arr_list[0])
-        data_raster["mpi"] = _pastikan_array_2d(arr_list[1])
-    if len(arr_list) >= 7:
-        data_raster["alt_oksida"] = _pastikan_array_2d(arr_list[3])
-        data_raster["alt_argilik"] = _pastikan_array_2d(arr_list[4])
-        data_raster["alt_silika"] = _pastikan_array_2d(arr_list[5])
-        data_raster["sar_lineament"] = _pastikan_array_2d(arr_list[6])
-        if len(arr_list) >= 9:
-            soil_norm = _pastikan_array_2d(arr_list[8])
-            data_raster["saprolit"] = 4.0 + soil_norm * 12.0
+        if not df_tanah_tab.empty:
+            df_tanah_tab["lat"] = pd.to_numeric(df_tanah_tab.get("lat"), errors="coerce")
+            df_tanah_tab["lon"] = pd.to_numeric(df_tanah_tab.get("lon"), errors="coerce")
+            df_tanah_tab = df_tanah_tab.dropna(subset=["lat", "lon"]).reset_index(drop=True)
+            if "kode" not in df_tanah_tab.columns and "id" in df_tanah_tab.columns:
+                df_tanah_tab["kode"] = df_tanah_tab["id"]
 
-    df_float_raw = pd.DataFrame()
-    df_outcrop_raw = pd.DataFrame()
-    df_recon_raw = pd.DataFrame()
-    df_trap_raw = pd.DataFrame()
+    return df_tebing_tab, df_tanah_tab, hasil_ai_list, rekam_temuan_lapangan
 
-    if len(df_list) >= 5:
-        df_float_raw = df_list[1].copy()
-        df_outcrop_raw = df_list[2].copy()
-        df_recon_raw = df_list[3].copy()
-        df_trap_raw = df_list[4].copy()
+
+def buat_gambar_peta_dan_grafik_laporan(
+    nama_proyek, bounds, dem_arr, mpi_arr, geo_grid, iron_arr, clay_arr, silica_arr,
+    struct_arr, jaringan_alur_dem, jaringan_osm, jalur_lacak, df_float, df_outcrop, df_recon, df_trap,
+    profil_sumbu_m, profil_elev, batas_saprolit, estimasi_zona_bawah, label_sumbu_x,
+    sayatan_lons, sayatan_lats, proyeksi_titik_ke_sayatan_m,
+    gdf_aoi=None
+):
+    """
+    Menerima tepat 24 parameter dari app.py (baris 2064–2070) dan menyusunnya
+    menjadi dictionary standar untuk generator peta kartografi & penampang.
+    """
+    extent = [float(bounds.left), float(bounds.right), float(bounds.bottom), float(bounds.top)]
+    aoi_rings = _ekstrak_poligon_aoi_dari_objek(gdf_aoi)
+
+    has_float = (df_float is not None and not df_float.empty)
+    if has_float:
+        df_singkapan = df_outcrop.rename(columns={
+            "lon_target": "lon", "lat_target": "lat", "kode_target": "kode", "skor_mpi": "mpi"
+        }) if (df_outcrop is not None and not df_outcrop.empty) else pd.DataFrame()
+        df_aluvial = df_float.rename(columns={"id": "kode"})
     else:
-        for df_cand in df_list:
-            cols = " ".join([str(c).lower() for c in df_cand.columns])
-            if "sumber_float" in cols:
-                df_outcrop_raw = df_cand.copy()
-            elif "kebulatan" in cols:
-                df_float_raw = df_cand.copy()
-            elif "jenis_titik" in cols and not df_cand.empty:
-                jenis_str = " ".join(df_cand["jenis_titik"].astype(str).tolist()).lower()
-                if "sungai" in jenis_str or "jebakan" in jenis_str or "aluvial" in jenis_str:
-                    df_trap_raw = df_cand.copy()
-                else:
-                    df_recon_raw = df_cand.copy()
+        df_singkapan = df_recon.rename(columns={
+            "kode_target": "kode", "skor_mpi": "mpi"
+        }) if (df_recon is not None and not df_recon.empty) else pd.DataFrame()
+        df_aluvial = df_trap.rename(columns={
+            "kode_target": "kode"
+        }) if (df_trap is not None and not df_trap.empty) else pd.DataFrame()
 
-    if not df_outcrop_raw.empty:
-        df_singkapan = df_outcrop_raw.copy()
-        df_singkapan["lat"] = df_singkapan["lat_target"]
-        df_singkapan["lon"] = df_singkapan["lon_target"]
-        df_singkapan["kode"] = df_singkapan["kode_target"]
-        df_singkapan["mpi"] = df_singkapan["skor_mpi"]
-    elif not df_recon_raw.empty:
-        df_singkapan = df_recon_raw.copy()
-        df_singkapan["kode"] = df_singkapan["kode_target"]
-        df_singkapan["mpi"] = df_singkapan["skor_mpi"]
-    else:
-        df_singkapan = pd.DataFrame()
-
-    # Gabungkan singkapan tebing valid dari Tab 2 ke daftar target primer
-    if not df_tebing_tab.empty:
-        df_tbg_valid = df_tebing_tab.dropna(subset=["lat", "lon"]).copy()
-        if not df_tbg_valid.empty:
-            if df_singkapan.empty:
-                df_singkapan = df_tbg_valid.reset_index(drop=True)
-            else:
-                kode_existing = set(df_singkapan["kode"].astype(str).str.strip()) if "kode" in df_singkapan.columns else set()
-                df_tbg_baru = df_tbg_valid[~df_tbg_valid["kode"].astype(str).str.strip().isin(kode_existing)]
-                if not df_tbg_baru.empty:
-                    df_singkapan = pd.concat([df_tbg_baru, df_singkapan], ignore_index=True)
-
-    if not df_float_raw.empty:
-        df_float = df_float_raw.copy()
-        if "kode" not in df_float.columns and "id" in df_float.columns:
-            df_float["kode"] = df_float["id"]
-    elif not df_trap_raw.empty:
-        df_float = df_trap_raw.copy()
-        if "kode" not in df_float.columns and "kode_target" in df_float.columns:
-            df_float["kode"] = df_float["kode_target"]
-    else:
-        df_float = pd.DataFrame()
-
-    if df_tanah is not None and not df_tanah.empty:
-        df_tanah["lat"] = pd.to_numeric(df_tanah["lat"], errors="coerce")
-        df_tanah["lon"] = pd.to_numeric(df_tanah["lon"], errors="coerce")
-        df_tanah = df_tanah.dropna(subset=["lat", "lon"]).reset_index(drop=True)
-        if "kode" not in df_tanah.columns and "id" in df_tanah.columns:
-            df_tanah["kode"] = df_tanah["id"]
-
-    extent_final = _validasi_extent_geografis(extent_terdeteksi, df_singkapan, df_float, aoi_rings=aoi_rings)
+    extent = _validasi_extent_geografis(extent, df_singkapan, df_aluvial, aoi_rings=aoi_rings)
     if not aoi_rings:
-        aoi_rings = _buat_poligon_default_berbasis_titik(extent_final, df_singkapan, df_float)
+        aoi_rings = _buat_poligon_default_berbasis_titik(extent, df_singkapan, df_aluvial)
 
-    data_raster["extent"] = extent_final
-    data_raster["aoi_rings"] = aoi_rings
-
-    return {
-        "nama_proyek": nama_proyek,
-        "lokasi_admin": lokasi_admin,
-        "data_raster": data_raster,
-        "df_float": df_float,
-        "df_singkapan": df_singkapan,
-        "df_tanah": df_tanah,
-        "hasil_ai_list": hasil_ai_list,
-        "rekam_temuan_lapangan": rekam_temuan_lapangan,
+    data_raster = {
+        "extent": extent,
+        "bounds": bounds,
+        "aoi_rings": aoi_rings,
+        "dem": _pastikan_array_2d(dem_arr),
+        "mpi": _pastikan_array_2d(mpi_arr),
+        "geologi": _pastikan_array_2d(geo_grid),
+        "alt_oksida": _pastikan_array_2d(iron_arr),
+        "alt_argilik": _pastikan_array_2d(clay_arr),
+        "alt_silika": _pastikan_array_2d(silica_arr),
+        "sar_lineament": _pastikan_array_2d(struct_arr),
     }
-
-
-def buat_gambar_peta_dan_grafik_laporan(*args, **kwargs):
-    p = _ekstrak_argumen_app(args, kwargs)
-    data_raster = p["data_raster"]
-    df_float = p["df_float"]
-    df_singkapan = p["df_singkapan"]
-    lokasi_admin = p["lokasi_admin"]
-
-    extent = data_raster["extent"]
-    aoi_rings = data_raster["aoi_rings"]
-    data_raster = _bangun_raster_terkalibrasi(data_raster, extent, df_singkapan, df_float)
+    data_raster = _bangun_raster_terkalibrasi(data_raster, extent, df_singkapan, df_aluvial)
     info_lembar = deteksi_lembar_geologi(extent)
+    tebal_sap_rata = float(np.nanmean(data_raster["saprolit"])) if data_raster.get("saprolit") is not None else 11.5
 
-    saprolit = data_raster.get("saprolit")
-    tebal_sap_rata = float(np.nanmean(saprolit)) if saprolit is not None else 11.5
-
-    buf_inset = gambar_peta_inset_regional(extent, lokasi_admin, aoi_rings, df_singkapan, df_float)
+    buf_inset = gambar_peta_inset_regional(extent, "Provinsi Gorontalo", aoi_rings, df_singkapan, df_aluvial)
     buf_alir = gambar_diagram_alir()
     buf_strat = gambar_kolom_stratigrafi(info_lembar)
     buf_zon = gambar_zonasi_mineralisasi_vertikal()
-    buf_morf, buf_slope, buf_3d = gambar_peta_morfologi_dan_3d(data_raster, df_float, df_singkapan, aoi_rings)
-    buf_hidro, buf_struk = gambar_peta_hidrologi_dan_struktur(data_raster, df_float, df_singkapan, aoi_rings)
-    buf_multi = gambar_peta_multipanel_satelit(data_raster, df_singkapan, df_float, aoi_rings)
-    buf_sap, buf_geol, buf_mpi = gambar_peta_saprolit_geologi_mpi(data_raster, df_float, df_singkapan, info_lembar, aoi_rings)
-    penampang_list, buf_stat = gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan, df_float)
-    klaster_list = gambar_peta_zoom_klaster(data_raster, df_float, df_singkapan, aoi_rings)
+    buf_morf, buf_slope, buf_3d = gambar_peta_morfologi_dan_3d(data_raster, df_aluvial, df_singkapan, aoi_rings)
+    buf_hidro, buf_struk = gambar_peta_hidrologi_dan_struktur(data_raster, df_aluvial, df_singkapan, aoi_rings)
+    buf_multi = gambar_peta_multipanel_satelit(data_raster, df_singkapan, df_aluvial, aoi_rings)
+    buf_sap, buf_geol, buf_mpi = gambar_peta_saprolit_geologi_mpi(data_raster, df_aluvial, df_singkapan, info_lembar, aoi_rings)
+    penampang_list, buf_stat = gambar_tiga_penampang_dan_statistik(data_raster, df_singkapan, df_aluvial)
+    klaster_list = gambar_peta_zoom_klaster(data_raster, df_aluvial, df_singkapan, aoi_rings)
     buf_flow = gambar_flowsheet_pengolahan_emas(tebal_sap_rata)
-    buf_layout = gambar_peta_tata_letak_tambang(data_raster, df_singkapan, df_float, aoi_rings)
+    buf_layout = gambar_peta_tata_letak_tambang(data_raster, df_singkapan, df_aluvial, aoi_rings)
 
-    paket_gambar = {
+    return {
+        "nama_proyek": nama_proyek,
+        "data_raster": data_raster,
+        "jaringan_alur_dem": jaringan_alur_dem,
+        "jaringan_osm": jaringan_osm,
+        "jalur_lacak": jalur_lacak,
+        "df_float": df_float,
+        "df_outcrop": df_outcrop,
+        "df_recon": df_recon,
+        "df_trap": df_trap,
+        "profil_cross_section": {
+            "sumbu_m": profil_sumbu_m,
+            "elev": profil_elev,
+            "batas_saprolit": batas_saprolit,
+            "estimasi_zona_bawah": estimasi_zona_bawah,
+            "label_x": label_sumbu_x,
+            "sayatan_lons": sayatan_lons,
+            "sayatan_lats": sayatan_lats,
+            "proyeksi_fn": proyeksi_titik_ke_sayatan_m,
+        },
+        "gdf_aoi": gdf_aoi,
         "peta_inset": buf_inset,
         "diagram_alir": buf_alir,
         "kolom_stratigrafi": buf_strat,
@@ -3346,32 +3277,115 @@ def buat_gambar_peta_dan_grafik_laporan(*args, **kwargs):
         "extent_valid": extent,
         "aoi_rings": aoi_rings,
     }
-    return paket_gambar
 
 
-def buat_dokumen_word_laporan(*args, **kwargs):
-    if "data_raster" in kwargs and "nama_proyek" in kwargs:
-        res = buat_laporan_word(
-            nama_proyek=kwargs["nama_proyek"],
-            lokasi_admin=kwargs.get("lokasi_admin", "Provinsi Gorontalo"),
-            data_raster=kwargs["data_raster"],
-            df_float=kwargs.get("df_float", pd.DataFrame()),
-            df_singkapan=kwargs.get("df_singkapan", pd.DataFrame()),
-            df_tanah=kwargs.get("df_tanah", pd.DataFrame()),
-            hasil_ai_list=kwargs.get("hasil_ai_list"),
-            info_tambahan=kwargs.get("info_tambahan"),
-        )
-        return res.getvalue()
+def buat_dokumen_word_lengkap(
+    nama_proyek, area_km2, auto_scale, bounds, dem_arr, mpi_arr, lit_arr,
+    iron_arr, clay_arr, silica_arr, struct_arr, history_arr, soil_arr, spi_arr,
+    df_geologi_auto, df_float, df_outcrop, df_recon, df_trap, gambar_laporan,
+    paket_data_tabs=None, paket_foto_map=None, gdf_aoi=None
+):
+    """
+    Menerima tepat 23 parameter dari app.py (baris 2071–2078) dan menghasilkan
+    bytes dokumen Word (.docx) lengkap tanpa mengubah struktur app.py.
+    """
+    extent = [float(bounds.left), float(bounds.right), float(bounds.bottom), float(bounds.top)]
+    aoi_rings = _ekstrak_poligon_aoi_dari_objek(gdf_aoi)
 
-    p = _ekstrak_argumen_app(args, kwargs)
-    res = buat_laporan_word(
-        nama_proyek=p["nama_proyek"],
-        lokasi_admin=p["lokasi_admin"],
-        data_raster=p["data_raster"],
-        df_float=p["df_float"],
-        df_singkapan=p["df_singkapan"],
-        df_tanah=p["df_tanah"],
-        hasil_ai_list=p["hasil_ai_list"],
-        info_tambahan={"rekam_temuan_lapangan": p["rekam_temuan_lapangan"]},
+    geo_grid = lit_arr
+    if isinstance(gambar_laporan, dict) and isinstance(gambar_laporan.get("data_raster"), dict):
+        geo_grid = gambar_laporan["data_raster"].get("geologi", lit_arr)
+
+    saprolit_arr = None
+    if soil_arr is not None:
+        saprolit_arr = 4.0 + _pastikan_array_2d(soil_arr) * 12.0
+
+    data_raster = {
+        "extent": extent,
+        "bounds": bounds,
+        "aoi_rings": aoi_rings,
+        "dem": _pastikan_array_2d(dem_arr),
+        "mpi": _pastikan_array_2d(mpi_arr),
+        "litologi": _pastikan_array_2d(lit_arr),
+        "geologi": _pastikan_array_2d(geo_grid),
+        "alt_oksida": _pastikan_array_2d(iron_arr),
+        "alt_argilik": _pastikan_array_2d(clay_arr),
+        "alt_silika": _pastikan_array_2d(silica_arr),
+        "sar_lineament": _pastikan_array_2d(struct_arr),
+        "history": _pastikan_array_2d(history_arr),
+        "saprolit": saprolit_arr,
+        "spi": _pastikan_array_2d(spi_arr),
+    }
+
+    has_float = (df_float is not None and not df_float.empty)
+
+    if has_float:
+        df_singkapan_std = df_outcrop.rename(columns={
+            "lon_target": "lon",
+            "lat_target": "lat",
+            "kode_target": "kode",
+            "skor_mpi": "mpi",
+            "litologi_target": "litologi",
+            "klaster_zona": "klaster",
+            "elev_target": "elevasi_mdpl",
+        }).copy() if (df_outcrop is not None and not df_outcrop.empty) else pd.DataFrame()
+
+        df_float_std = df_float.rename(columns={
+            "id": "kode",
+            "elev_dem": "elevasi_mdpl",
+        }).copy()
+    else:
+        df_singkapan_std = df_recon.rename(columns={
+            "kode_target": "kode",
+            "skor_mpi": "mpi",
+            "litologi_target": "litologi",
+            "klaster_zona": "klaster",
+            "elev_target": "elevasi_mdpl",
+        }).copy() if (df_recon is not None and not df_recon.empty) else pd.DataFrame()
+
+        df_float_std = df_trap.rename(columns={
+            "kode_target": "kode",
+            "elev_target": "elevasi_mdpl",
+        }).copy() if (df_trap is not None and not df_trap.empty) else pd.DataFrame()
+
+    df_tebing_tab, df_tanah_std, hasil_ai_list, rekam_temuan_lapangan = _ekstrak_tabs_dan_foto_lapangan(
+        paket_data_tabs, paket_foto_map
     )
-    return res.getvalue()
+
+    if not df_tebing_tab.empty:
+        df_tebing_clean = df_tebing_tab.dropna(subset=["lat", "lon"]).copy()
+        if not df_tebing_clean.empty:
+            if df_singkapan_std.empty:
+                df_singkapan_std = df_tebing_clean.reset_index(drop=True)
+            else:
+                df_singkapan_std = pd.concat([df_singkapan_std, df_tebing_clean], ignore_index=True)
+
+    extent_valid = _validasi_extent_geografis(extent, df_singkapan_std, df_float_std, aoi_rings=aoi_rings)
+    info_lembar = deteksi_lembar_geologi(extent_valid)
+    lokasi_admin = f"Provinsi Gorontalo ({info_lembar['wilayah_cakupan']})"
+
+    info_tambahan = {
+        "area_km2": area_km2,
+        "auto_scale": auto_scale,
+        "df_geologi_auto": df_geologi_auto,
+        "df_outcrop_asli": df_outcrop,
+        "df_recon_asli": df_recon,
+        "df_trap_asli": df_trap,
+        "gambar_laporan": gambar_laporan,
+        "paket_data_tabs": paket_data_tabs,
+        "paket_foto_map": paket_foto_map,
+        "gdf_aoi": gdf_aoi,
+        "rekam_temuan_lapangan": rekam_temuan_lapangan,
+    }
+
+    doc_stream = buat_laporan_word(
+        nama_proyek=nama_proyek,
+        lokasi_admin=lokasi_admin,
+        data_raster=data_raster,
+        df_float=df_float_std,
+        df_singkapan=df_singkapan_std,
+        df_tanah=df_tanah_std,
+        hasil_ai_list=hasil_ai_list,
+        info_tambahan=info_tambahan,
+    )
+    return doc_stream.getvalue()
