@@ -183,6 +183,30 @@ vision_ai.siapkan_gambar_hemat_token = siapkan_gambar_hemat_token
 
 
 # ==============================================================================
+# HELPER PEMOTONG GARIS SUNGAI / JALAN KE DALAM BOUNDS AGAR 3D RAPI
+# ==============================================================================
+def potong_garis_ke_bounds(lons, lats, bounds):
+    """Memutus garis koordinat di luar kotak bounds supaya tidak melayang di tepi model 3D."""
+    if not lons or not lats:
+        return [], []
+    out_lon, out_lat = [], []
+    for lo, la in zip(lons, lats):
+        if lo is None or la is None:
+            if out_lon and out_lon[-1] is not None:
+                out_lon.append(None)
+                out_lat.append(None)
+            continue
+        if bounds.left <= lo <= bounds.right and bounds.bottom <= la <= bounds.top:
+            out_lon.append(lo)
+            out_lat.append(la)
+        else:
+            if out_lon and out_lon[-1] is not None:
+                out_lon.append(None)
+                out_lat.append(None)
+    return out_lon, out_lat
+
+
+# ==============================================================================
 # SISTEM AUTENTIKASI / GERBANG PASSWORD MASUK WEB
 # ==============================================================================
 def cek_password():
@@ -487,6 +511,14 @@ with st.sidebar:
         ]
     )
     opasitas_2d = st.slider("Opasitas Overlay Peta 2D", 0.0, 1.0, 0.55, 0.05)
+    eksagerasi_3d = st.slider(
+        "Skala Ketinggian 3D (1.0 = Proporsional Google Earth)",
+        min_value=0.5,
+        max_value=5.0,
+        value=1.0,
+        step=0.1,
+        help="1.0x menampilkan tinggi kontur 1:1 sesuai jarak meter asli seperti Google Earth. Geser ke kanan jika ingin mempertegas relief bukit."
+    )
 
     st.subheader("🗺️ Overlay Jaringan Sungai & Jalan")
     tampilkan_sungai = st.checkbox("🌊 Tampilkan Sungai Utama & Anak Sungai (Lembah + Optik)", value=True)
@@ -1784,8 +1816,8 @@ if "hasil_prospeksi" in st.session_state:
                     use_container_width=True
                 )
 
-    # 2. MODEL 3D TOPOGRAFI INTERAKTIF
-    st.subheader(f"🏔️ Model Medan 3D Interaktif — {layer_pilihan}")
+    # 2. MODEL 3D TOPOGRAFI INTERAKTIF (PROPORSIONAL 1:1 SEPERTI GOOGLE EARTH)
+    st.subheader(f"🏔️ Model Medan 3D Interaktif — {layer_pilihan} (Skala {eksagerasi_3d:.1f}x)")
     fig3d = go.Figure()
     fig3d.add_trace(go.Surface(
         x=X, y=Y, z=dem_arr,
@@ -1797,58 +1829,65 @@ if "hasil_prospeksi" in st.session_state:
     ))
 
     if tampilkan_sungai:
-        if jaringan_alur_dem["alur_kecil_lon"]:
+        ak_lon, ak_lat = potong_garis_ke_bounds(jaringan_alur_dem["alur_kecil_lon"], jaringan_alur_dem["alur_kecil_lat"], bounds)
+        if ak_lon:
             fig3d.add_trace(go.Scatter3d(
-                x=jaringan_alur_dem["alur_kecil_lon"],
-                y=jaringan_alur_dem["alur_kecil_lat"],
-                z=[z + 1.8 if z is not None else None for z in ambil_elevasi_murni(jaringan_alur_dem["alur_kecil_lon"], jaringan_alur_dem["alur_kecil_lat"])],
+                x=ak_lon,
+                y=ak_lat,
+                z=[z + 1.8 if z is not None else None for z in ambil_elevasi_murni(ak_lon, ak_lat)],
                 mode="lines",
                 line=dict(color="#81d4fa", width=2),
                 name="💧 Anak Sungai Kecil"
             ))
-        if jaringan_alur_dem["alur_besar_lon"]:
+        ab_lon, ab_lat = potong_garis_ke_bounds(jaringan_alur_dem["alur_besar_lon"], jaringan_alur_dem["alur_besar_lat"], bounds)
+        if ab_lon:
             fig3d.add_trace(go.Scatter3d(
-                x=jaringan_alur_dem["alur_besar_lon"],
-                y=jaringan_alur_dem["alur_besar_lat"],
-                z=[z + 2.5 if z is not None else None for z in ambil_elevasi_murni(jaringan_alur_dem["alur_besar_lon"], jaringan_alur_dem["alur_besar_lat"])],
+                x=ab_lon,
+                y=ab_lat,
+                z=[z + 2.5 if z is not None else None for z in ambil_elevasi_murni(ab_lon, ab_lat)],
                 mode="lines",
                 line=dict(color="#00b0ff", width=5),
                 name="🌊 Sungai Utama"
             ))
-        if jaringan_osm["sungai_osm_lon"]:
+        so_lon, so_lat = potong_garis_ke_bounds(jaringan_osm["sungai_osm_lon"], jaringan_osm["sungai_osm_lat"], bounds)
+        if so_lon:
             fig3d.add_trace(go.Scatter3d(
-                x=jaringan_osm["sungai_osm_lon"],
-                y=jaringan_osm["sungai_osm_lat"],
-                z=[z + 2.2 if z is not None else None for z in ambil_elevasi_murni(jaringan_osm["sungai_osm_lon"], jaringan_osm["sungai_osm_lat"])],
+                x=so_lon,
+                y=so_lat,
+                z=[z + 2.2 if z is not None else None for z in ambil_elevasi_murni(so_lon, so_lat)],
                 mode="lines",
                 line=dict(color="#00e5ff", width=4),
                 name="🌊 Sungai OSM"
             ))
         if sungai_up_lon:
-            fig3d.add_trace(go.Scatter3d(
-                x=sungai_up_lon,
-                y=sungai_up_lat,
-                z=[z + 2.8 if z is not None else None for z in ambil_elevasi_murni(sungai_up_lon, sungai_up_lat)],
-                mode="lines",
-                line=dict(color="#00ffff", width=5),
-                name="🌊 Sungai DEMNAS / BIG Upload"
-            ))
+            su_lon, su_lat = potong_garis_ke_bounds(sungai_up_lon, sungai_up_lat, bounds)
+            if su_lon:
+                fig3d.add_trace(go.Scatter3d(
+                    x=su_lon,
+                    y=su_lat,
+                    z=[z + 2.8 if z is not None else None for z in ambil_elevasi_murni(su_lon, su_lat)],
+                    mode="lines",
+                    line=dict(color="#00ffff", width=5),
+                    name="🌊 Sungai DEMNAS / BIG Upload"
+                ))
 
     if tampilkan_jalan:
-        if jaringan_osm["jalan_lokal_lon"]:
+        jl_lon, jl_lat = potong_garis_ke_bounds(jaringan_osm["jalan_lokal_lon"], jaringan_osm["jalan_lokal_lat"], bounds)
+        if jl_lon:
             fig3d.add_trace(go.Scatter3d(
-                x=jaringan_osm["jalan_lokal_lon"],
-                y=jaringan_osm["jalan_lokal_lat"],
-                z=[z + 2.8 if z is not None else None for z in ambil_elevasi_murni(jaringan_osm["jalan_lokal_lon"], jaringan_osm["jalan_lokal_lat"])],
+                x=jl_lon,
+                y=jl_lat,
+                z=[z + 2.8 if z is not None else None for z in ambil_elevasi_murni(jl_lon, jl_lat)],
                 mode="lines",
                 line=dict(color="#ffab40", width=3),
                 name="🛤️ Jalan Lokal / Setapak"
             ))
-        if jaringan_osm["jalan_utama_lon"]:
+        ju_lon, ju_lat = potong_garis_ke_bounds(jaringan_osm["jalan_utama_lon"], jaringan_osm["jalan_utama_lat"], bounds)
+        if ju_lon:
             fig3d.add_trace(go.Scatter3d(
-                x=jaringan_osm["jalan_utama_lon"],
-                y=jaringan_osm["jalan_utama_lat"],
-                z=[z + 3.2 if z is not None else None for z in ambil_elevasi_murni(jaringan_osm["jalan_utama_lon"], jaringan_osm["jalan_utama_lat"])],
+                x=ju_lon,
+                y=ju_lat,
+                z=[z + 3.2 if z is not None else None for z in ambil_elevasi_murni(ju_lon, ju_lat)],
                 mode="lines",
                 line=dict(color="#ffd600", width=5),
                 name="🛣️ Jalan Utama"
@@ -1946,12 +1985,28 @@ if "hasil_prospeksi" in st.session_state:
             name=f"⭐ Titik Terpilih Tabel ({titik_sorot_tabel['kode']})"
         ))
 
+    # Hitung rasio aspek 3D sejati dalam satuan meter (1:1 seperti Google Earth)
+    lat_tengah_3d = float((bounds.top + bounds.bottom) / 2.0)
+    lebar_x_m = max(float((bounds.right - bounds.left) * 111320.0 * np.cos(np.radians(lat_tengah_3d))), 1.0)
+    panjang_y_m = max(float((bounds.top - bounds.bottom) * 111132.0), 1.0)
+    tinggi_z_m = max(float(np.nanmax(dem_arr) - np.nanmin(dem_arr)), 1.0)
+
+    rasio_y_3d = panjang_y_m / lebar_x_m
+    rasio_z_3d = max((tinggi_z_m / lebar_x_m) * float(eksagerasi_3d), 0.035)
+
     fig3d.update_layout(
         scene=dict(
-            xaxis_title="Longitude", yaxis_title="Latitude", zaxis_title="Elevasi (mdpl)",
-            aspectmode="manual", aspectratio=dict(x=1, y=1, z=Z_EXAG * 0.25)
+            xaxis_title="Longitude",
+            yaxis_title="Latitude",
+            zaxis_title="Elevasi (mdpl)",
+            aspectmode="manual",
+            aspectratio=dict(x=1.0, y=rasio_y_3d, z=rasio_z_3d),
+            camera=dict(
+                eye=dict(x=1.45, y=-1.45, z=0.85)
+            )
         ),
-        margin=dict(l=0, r=0, t=20, b=0), height=650
+        margin=dict(l=0, r=0, t=20, b=0),
+        height=650
     )
     st.plotly_chart(fig3d, use_container_width=True, config={"scrollZoom": True})
 
