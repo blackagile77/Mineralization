@@ -90,7 +90,6 @@ def _gambar_bingkai_kartografi(ax, bounds, label_panel=None, teks_wilayah=None):
         direction="out", length=4, width=0.9
     )
 
-    # Panah Utara
     ax.annotate(
         "N", xy=(1.06, 0.96), xytext=(1.06, 0.85),
         xycoords="axes fraction", textcoords="axes fraction",
@@ -99,7 +98,6 @@ def _gambar_bingkai_kartografi(ax, bounds, label_panel=None, teks_wilayah=None):
         annotation_clip=False
     )
 
-    # Skala Batang Kilometer (ditempatkan rapi di zona margin bawah di luar garis lintang selatan)
     lat_tengah = (bounds.top + bounds.bottom) / 2.0
     km_per_deg_lon = max(111.320 * np.cos(np.radians(lat_tengah)), 1e-5)
     lebar_km = (bounds.right - bounds.left) * km_per_deg_lon
@@ -123,7 +121,6 @@ def _gambar_bingkai_kartografi(ax, bounds, label_panel=None, teks_wilayah=None):
     ax.text(x0_sb + skala_deg / 2.0, y0_sb + h_sb * 1.45, mid_lbl, fontsize=7.5, ha="center", clip_on=False, zorder=20)
     ax.text(x0_sb + skala_deg, y0_sb + h_sb * 1.45, f"{end_lbl} Kilometers", fontsize=7.5, ha="left", clip_on=False, zorder=20)
 
-    # Kotak Keterangan Wilayah ter-wrap rapi di kiri bawah (di bawah skala batang, tidak keluar bingkai)
     if teks_wilayah:
         teks_rapi = "\n".join(textwrap.wrap(teks_wilayah, width=38))
         ax.text(
@@ -211,16 +208,23 @@ def render_peta_pilihan(
 ):
     """
     Menghasilkan bytes gambar (PNG 300 DPI atau PDF Vektor) sesuai jenis peta yang dipilih,
-    dengan lineament garis lurus, masker no-data transparan, ambang MPI terkalibrasi,
+    dengan lineament fusi DEM + SAR, masker no-data transparan, ambang MPI terkalibrasi,
     serta legenda & batang skala di luar batas poligon AOI.
     """
     extent = [bounds.left, bounds.right, bounds.bottom, bounds.top]
     mpi_raw = rasters["mpi"].astype(float)
-    struct_raw = rasters["struct"].astype(float)
+    struct_raw = rasters["struct"].astype(float) if rasters.get("struct") is not None else None
     dem_raw = rasters["dem"].astype(float)
 
-    # Ekstrak kelurusan struktur geologi berupa segmen garis lurus multiazimut
-    lineaments_lurus = ekstrak_lineament_hough(dem_raw, bounds, min_panjang_km=0.9, max_garis=32)
+    # Ekstrak kelurusan struktur geologi terkalibrasi (fusi DEM + SAR, erosi AOI, NMS 1-px, gap-split)
+    lineaments_lurus = ekstrak_lineament_hough(
+        dem_raw,
+        bounds,
+        min_panjang_km=0.6,
+        max_panjang_km=2.5,
+        max_garis=28,
+        struct_arr=struct_raw,
+    )
 
     # 1. PETA PERBANDINGAN JURNAL (a) & (b)
     if pilihan_peta.startswith("1."):
@@ -245,15 +249,17 @@ def render_peta_pilihan(
 
         for idx, ax in enumerate(axes):
             _gambar_bingkai_kartografi(ax, bounds, label_panel=f"({'a' if idx == 0 else 'b'})", teks_wilayah=teks_wilayah if idx == 0 else None)
+            ax.set_xlim(bounds.left, bounds.right)
+            ax.set_ylim(bounds.bottom, bounds.top)
             if idx == 0:
                 ax.imshow(m_kelas, extent=extent, cmap=cm_4, vmin=0, vmax=3, aspect="auto")
             else:
                 ax.imshow(m_kontinu, extent=extent, cmap=cm_k, vmin=0, vmax=1, aspect="auto")
-                # Plot segmen garis lurus kelurusan struktur (bukan bintik-bintik!)
                 for seg in lineaments_lurus:
                     ax.plot(
                         seg["lon"], seg["lat"],
-                        color="#263238", linestyle=(0, (4, 2)), linewidth=1.35, alpha=0.88, zorder=6
+                        color="#212121", linestyle=(0, (4, 2)), linewidth=1.35, alpha=0.88,
+                        clip_on=True, zorder=12
                     )
             if tampilkan_target:
                 _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, mode_bintang=True)
@@ -273,7 +279,7 @@ def render_peta_pilihan(
         axes[1].legend(
             handles=[
                 Line2D([0], [0], marker="*", color="w", label="Gold Mineralisation", markerfacecolor="black", markersize=12),
-                Line2D([0], [0], color="#263238", lw=1.4, linestyle=(0, (4, 2)), label="Lineaments / Struktur"),
+                Line2D([0], [0], color="#212121", lw=1.4, linestyle=(0, (4, 2)), label="Lineaments / Struktur"),
                 Patch(facecolor="#d7191c", edgecolor="gray", label=f"High ({fmt_id(info_mpi['mpi_max'], 3)})"),
                 Patch(facecolor="#2c7bb6", edgecolor="gray", label=f"Low ({fmt_id(info_mpi['mpi_min'], 3)})"),
             ],
@@ -286,18 +292,20 @@ def render_peta_pilihan(
         fig, ax = plt.subplots(figsize=(9.8, 8.8), dpi=dpi)
         fig.patch.set_facecolor("white")
         _gambar_bingkai_kartografi(ax, bounds, label_panel=f"PETA PROSPEKSI EMAS-TEMBAGA (MPI) — {nama_proyek.upper()}", teks_wilayah=teks_wilayah)
+        ax.set_xlim(bounds.left, bounds.right)
+        ax.set_ylim(bounds.bottom, bounds.top)
         m_mpi, cm_turbo = _siapkan_raster_transparan(mpi_raw, "turbo")
         im = ax.imshow(m_mpi, extent=extent, cmap=cm_turbo, vmin=0, vmax=1, aspect="auto")
         dem_c = np.nan_to_num(dem_raw, nan=np.nanmedian(dem_raw))
         ax.contour(np.linspace(bounds.left, bounds.right, dem_c.shape[1]), np.linspace(bounds.top, bounds.bottom, dem_c.shape[0]), dem_c, levels=12, colors="black", linewidths=0.45, alpha=0.45)
 
         if jaringan_alur_dem and jaringan_alur_dem.get("alur_besar_lon"):
-            ax.plot(jaringan_alur_dem["alur_besar_lon"], jaringan_alur_dem["alur_besar_lat"], color="#0277bd", lw=1.6, label="Sungai Utama")
+            ax.plot(jaringan_alur_dem["alur_besar_lon"], jaringan_alur_dem["alur_besar_lat"], color="#0277bd", lw=1.6, clip_on=True, label="Sungai Utama")
         if jaringan_osm and jaringan_osm.get("jalan_utama_lon"):
-            ax.plot(jaringan_osm["jalan_utama_lon"], jaringan_osm["jalan_utama_lat"], color="#ffd600", lw=1.5, label="Jalan Akses")
+            ax.plot(jaringan_osm["jalan_utama_lon"], jaringan_osm["jalan_utama_lat"], color="#ffd600", lw=1.5, clip_on=True, label="Jalan Akses")
         if jalur_lacak:
             for idx_j, tr in enumerate(jalur_lacak):
-                ax.plot(tr["lons"], tr["lats"], color="#e040fb", lw=1.8, label="Jalur Pelacakan Hulu" if idx_j == 0 else "")
+                ax.plot(tr["lons"], tr["lats"], color="#e040fb", lw=1.8, clip_on=True, label="Jalur Pelacakan Hulu" if idx_j == 0 else "")
 
         if tampilkan_target:
             _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, mode_bintang=False)
@@ -314,6 +322,8 @@ def render_peta_pilihan(
         fig, ax = plt.subplots(figsize=(9.8, 8.8), dpi=dpi)
         fig.patch.set_facecolor("white")
         _gambar_bingkai_kartografi(ax, bounds, label_panel=f"PETA GEOLOGI & KELURUSAN STRUKTUR — {nama_proyek.upper()}", teks_wilayah=teks_wilayah)
+        ax.set_xlim(bounds.left, bounds.right)
+        ax.set_ylim(bounds.bottom, bounds.top)
         cmap_geo = ListedColormap(["#2ecc71", "#e67e22", "#e74c3c", "#f1c40f"])
         m_geo, cm_geo = _siapkan_raster_transparan(rasters["geo"], cmap_geo)
         ax.imshow(m_geo, extent=extent, cmap=cm_geo, vmin=1, vmax=4, alpha=0.88, aspect="auto")
@@ -322,7 +332,7 @@ def render_peta_pilihan(
             ax.plot(
                 seg["lon"], seg["lat"],
                 color="#212121", linestyle=(0, (5, 2)), linewidth=1.25, alpha=0.85,
-                label="Kelurusan Struktur / Sesar" if idx_l == 0 else None, zorder=6
+                clip_on=True, label="Kelurusan Struktur / Sesar" if idx_l == 0 else None, zorder=12
             )
 
         if tampilkan_target:
@@ -355,6 +365,8 @@ def render_peta_pilihan(
         ]
         for ax, (judul_p, arr_p, cmap_p) in zip(axes.flatten(), panels):
             _gambar_bingkai_kartografi(ax, bounds, label_panel=judul_p)
+            ax.set_xlim(bounds.left, bounds.right)
+            ax.set_ylim(bounds.bottom, bounds.top)
             m_p, cm_p = _siapkan_raster_transparan(arr_p, cmap_p)
             im_p = ax.imshow(m_p, extent=extent, cmap=cm_p, aspect="auto")
             if tampilkan_target:
@@ -385,6 +397,8 @@ def render_peta_pilihan(
         fig, ax = plt.subplots(figsize=(9.8, 8.8), dpi=dpi)
         fig.patch.set_facecolor("white")
         _gambar_bingkai_kartografi(ax, bounds, label_panel=f"{judul_l} — {nama_proyek.upper()}", teks_wilayah=teks_wilayah)
+        ax.set_xlim(bounds.left, bounds.right)
+        ax.set_ylim(bounds.bottom, bounds.top)
         im = ax.imshow(m_l, extent=extent, cmap=cm_l, aspect="auto")
 
         if kode_prefix == "12.":
@@ -413,10 +427,6 @@ def render_peta_pilihan(
 # TAHAP 3: PENAMPANG MELINTANG TERFILTER & KOMPOSIT LOG 1D (RECON + TRAP)
 # ==============================================================================
 def filter_stasiun_ke_penampang(stasiun_list, p_awal, p_akhir, sektor_target=None, max_koridor_deg=0.0045):
-    """
-    Memproyeksikan stasiun HANYA jika berada di dalam koridor tegak lurus segmen sayatan (0 <= t <= 1)
-    dan sesuai sektornya (Utara/Tengah/Selatan), sehingga titik sektor utara tidak ikut ditarik ke penampang tengah.
-    """
     x1, y1 = p_awal
     x2, y2 = p_akhir
     dx, dy = x2 - x1, y2 - y1
@@ -445,10 +455,6 @@ def filter_stasiun_ke_penampang(stasiun_list, p_awal, p_akhir, sektor_target=Non
 
 
 def plot_penampang_melintang_terkoreksi(ax, jarak_dem_km, elev_dem_m, stasiun_terfilter, judul_lintasan):
-    """
-    Mengunci elevasi setiap stasiun tepat pada kurva topografi DEM (memastikan TRAP berada di lembah
-    dan RECON di lereng/punggungan) serta mengatur tinggi label bertingkat agar tidak bertumpuk.
-    """
     ax.plot(jarak_dem_km, elev_dem_m, color="#3E2723", linewidth=1.8, label="Profil Topografi DEM")
     ax.fill_between(jarak_dem_km, elev_dem_m, np.min(elev_dem_m) - 25, color="#D7CCC8", alpha=0.45)
 
@@ -489,11 +495,6 @@ def plot_penampang_melintang_terkoreksi(ax, jarak_dem_km, elev_dem_m, stasiun_te
 
 
 def buat_gambar_log_komposit(stasiun_list, tipe_grup="RECON", dpi=300):
-    """
-    Menggabungkan log stratigrafi/alterasi 1D menjadi 2 gambar komposit (RECON: 2x3, TRAP: 2x2).
-    Menggunakan ketebalan saprolit spesifik per titik RECON dan memperbaiki label kedalaman 16-50 m
-    pada TRAP menjadi Batuan Dasar Formasi Gunungapi/Intrusi (Bedrock), bukan Qal.
-    """
     grup = [s for s in stasiun_list if str(s.get("kode_target") or s.get("kode", "")).startswith(tipe_grup)]
     if not grup:
         return None
@@ -524,7 +525,6 @@ def buat_gambar_log_komposit(stasiun_list, tipe_grup="RECON", dpi=300):
                 (batas_urat, 50.0, "#90A4AE", f"Batuan Dasar Vulkanik-Intrusi ({urat_str}–50,0 m)"),
             ]
         else:
-            # Perbaikan geologis: 16,0 - 50,0 m adalah Batuan Dasar (Bedrock), bukan Qal
             lapisan = [
                 (0.0, 3.0, "#A1887F", "Lanau-Lempung Permukaan / Overburden (0–3,0 m)"),
                 (3.0, 12.0, "#FFF59D", "Pasir Kerikilan & Mineral Berat — Qal (3,0–12,0 m)"),
