@@ -7,7 +7,6 @@ from shapely.geometry import Point, LineString
 import matplotlib
 from matplotlib.colors import ListedColormap
 from PIL import Image
-from scipy.ndimage import sobel, gaussian_filter
 import os, zipfile, tempfile, urllib.request, urllib.parse, json, io, base64, heapq
 
 from vision_ai import standarisasi_kebulatan, analisis_visual_foto_batuan, ekstrak_excel_dengan_gambar
@@ -346,6 +345,26 @@ def ekstrak_ketebalan_saprolit_soilgrids(stasiun_list: list, dem: ee.Image) -> l
         hasil.append(st_baru)
     return hasil
 
+def _gaussian_blur_np(arr: np.ndarray, sigma: float = 1.8) -> np.ndarray:
+    """Filter Gaussian 2D separable menggunakan NumPy murni (pengganti scipy.ndimage.gaussian_filter)."""
+    radius = max(1, int(np.ceil(3.0 * sigma)))
+    x = np.arange(-radius, radius + 1, dtype=np.float64)
+    kernel = np.exp(-0.5 * (x / sigma) ** 2)
+    kernel /= np.sum(kernel)
+
+    pad_x = np.pad(arr, ((0, 0), (radius, radius)), mode="edge")
+    temp = np.zeros_like(arr, dtype=np.float64)
+    cols = arr.shape[1]
+    for i, w in enumerate(kernel):
+        temp += w * pad_x[:, i : i + cols]
+
+    pad_y = np.pad(temp, ((radius, radius), (0, 0)), mode="edge")
+    out = np.zeros_like(arr, dtype=np.float64)
+    rows = arr.shape[0]
+    for i, w in enumerate(kernel):
+        out += w * pad_y[i : i + rows, :]
+    return out
+
 def ekstrak_lineament_hough(
     dem_grid: np.ndarray,
     bounds,
@@ -354,7 +373,7 @@ def ekstrak_lineament_hough(
 ) -> list:
     """
     Mengekstrak kelurusan struktur geologi (lineaments) berupa segmen garis lurus multiazimut
-    dari grid DEM menggunakan gradien Sobel + Hough Transform (menggantikan titik-titik mikro).
+    dari grid DEM menggunakan NumPy murni (tanpa dependensi scipy/scikit-image).
     """
     if hasattr(bounds, "left"):
         lon_min, lat_min, lon_max, lat_max = bounds.left, bounds.bottom, bounds.right, bounds.top
@@ -366,10 +385,12 @@ def ekstrak_lineament_hough(
         return []
 
     dem_valid = np.nan_to_num(dem_grid.astype(np.float64), nan=np.nanmedian(dem_grid))
-    dem_smooth = gaussian_filter(dem_valid, sigma=1.8)
+    dem_smooth = _gaussian_blur_np(dem_valid, sigma=1.8)
 
-    gx = sobel(dem_smooth, axis=1)
-    gy = sobel(dem_smooth, axis=0)
+    # Operator gradien Sobel 3x3 menggunakan NumPy murni
+    p = np.pad(dem_smooth, 1, mode="edge")
+    gx = (p[:-2, 2:] + 2.0 * p[1:-1, 2:] + p[2:, 2:]) - (p[:-2, :-2] + 2.0 * p[1:-1, :-2] + p[2:, :-2])
+    gy = (p[2:, :-2] + 2.0 * p[2:, 1:-1] + p[2:, 2:]) - (p[:-2, :-2] + 2.0 * p[:-2, 1:-1] + p[:-2, 2:])
     grad_mag = np.hypot(gx, gy)
     edges = grad_mag >= np.percentile(grad_mag, 90)
 
@@ -379,48 +400,37 @@ def ekstrak_lineament_hough(
     min_len_px = max(int(min_panjang_km / km_per_px), 12)
 
     segmen_px = []
-    try:
-        from skimage.transform import probabilistic_hough_line
-        lines = probabilistic_hough_line(
-            edges,
-            threshold=max(10, min_len_px // 2),
-            line_length=min_len_px,
-            line_gap=6,
-            seed=42,
-        )
-        segmen_px = lines[:max_garis]
-    except ImportError:
-        ys, xs = np.nonzero(edges)
-        if len(xs) > 0:
-            thetas = np.deg2rad(np.arange(0, 180, 1))
-            cos_t, sin_t = np.cos(thetas), np.sin(thetas)
-            diag = int(np.ceil(np.hypot(nx, ny)))
-            acc = np.zeros((2 * diag, len(thetas)), dtype=np.int32)
+    ys, xs = np.nonzero(edges)
+    if len(xs) > 0:
+        thetas = np.deg2rad(np.arange(0, 180, 1))
+        cos_t, sin_t = np.cos(thetas), np.sin(thetas)
+        diag = int(np.ceil(np.hypot(nx, ny)))
+        acc = np.zeros((2 * diag, len(thetas)), dtype=np.int32)
 
-            rhos = np.round(xs[:, None] * cos_t[None, :] + ys[:, None] * sin_t[None, :]).astype(int) + diag
-            for t_idx in range(len(thetas)):
-                np.add.at(acc[:, t_idx], rhos[:, t_idx], 1)
+        rhos = np.round(xs[:, None] * cos_t[None, :] + ys[:, None] * sin_t[None, :]).astype(int) + diag
+        for t_idx in range(len(thetas)):
+            np.add.at(acc[:, t_idx], rhos[:, t_idx], 1)
 
-            for _ in range(max_garis):
-                idx_max = np.argmax(acc)
-                r_idx, t_idx = np.unravel_index(idx_max, acc.shape)
-                if acc[r_idx, t_idx] < min_len_px:
-                    break
-                rho_val = r_idx - diag
-                theta_val = thetas[t_idx]
+        for _ in range(max_garis):
+            idx_max = np.argmax(acc)
+            r_idx, t_idx = np.unravel_index(idx_max, acc.shape)
+            if acc[r_idx, t_idx] < min_len_px:
+                break
+            rho_val = r_idx - diag
+            theta_val = thetas[t_idx]
 
-                dist = np.abs(xs * np.cos(theta_val) + ys * np.sin(theta_val) - rho_val)
-                inliers = np.where(dist <= 1.5)[0]
-                if len(inliers) >= min_len_px:
-                    pts = np.column_stack([xs[inliers], ys[inliers]])
-                    arah = np.array([-np.sin(theta_val), np.cos(theta_val)])
-                    proj = pts @ arah
-                    order = np.argsort(proj)
-                    pts_urut = pts[order]
-                    p1, p2 = pts_urut[0], pts_urut[-1]
-                    if np.hypot(p2[0] - p1[0], p2[1] - p1[1]) >= min_len_px:
-                        segmen_px.append(((int(p1[0]), int(p1[1])), (int(p2[0]), int(p2[1]))))
-                acc[max(0, r_idx - 5):r_idx + 6, max(0, t_idx - 3):t_idx + 4] = 0
+            dist = np.abs(xs * np.cos(theta_val) + ys * np.sin(theta_val) - rho_val)
+            inliers = np.where(dist <= 1.5)[0]
+            if len(inliers) >= min_len_px:
+                pts = np.column_stack([xs[inliers], ys[inliers]])
+                arah = np.array([-np.sin(theta_val), np.cos(theta_val)])
+                proj = pts @ arah
+                order = np.argsort(proj)
+                pts_urut = pts[order]
+                p1, p2 = pts_urut[0], pts_urut[-1]
+                if np.hypot(p2[0] - p1[0], p2[1] - p1[1]) >= min_len_px:
+                    segmen_px.append(((int(p1[0]), int(p1[1])), (int(p2[0]), int(p2[1]))))
+            acc[max(0, r_idx - 5):r_idx + 6, max(0, t_idx - 3):t_idx + 4] = 0
 
     hasil_lineaments = []
     for (x1, y1), (x2, y2) in segmen_px:
