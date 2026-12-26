@@ -222,7 +222,6 @@ def hitung_ambang_zonasi_mpi(mpi_arr: np.ndarray, area_km2: float = None) -> dic
     mpi_max = float(np.max(valid))
     t_low = round(float(np.percentile(valid, 45)), 3)
     t_mod = round(float(np.percentile(valid, 75)), 3)
-    # Kalibrasi ambang prospek tinggi pada persentil ke-94 (top ~6%) dan selalu di bawah mpi_max
     t_high = round(min(float(np.percentile(valid, 94)), mpi_max * 0.92), 3)
     if t_high <= t_mod:
         t_high = round((t_mod + mpi_max) * 0.5, 3)
@@ -345,8 +344,16 @@ def ekstrak_ketebalan_saprolit_soilgrids(stasiun_list: list, dem: ee.Image) -> l
         hasil.append(st_baru)
     return hasil
 
+def _erode_mask_np(mask: np.ndarray, iterasi: int = 3) -> np.ndarray:
+    """Mengikis tepi mask valid sebesar beberapa piksel agar batas poligon AOI tidak terbaca sebagai sesar."""
+    inner = mask.astype(bool).copy()
+    for _ in range(iterasi):
+        mp = np.pad(inner, 1, mode="constant", constant_values=False)
+        inner = mp[:-2, 1:-1] & mp[2:, 1:-1] & mp[1:-1, :-2] & mp[1:-1, 2:]
+    return inner
+
 def _gaussian_blur_np(arr: np.ndarray, sigma: float = 1.8) -> np.ndarray:
-    """Filter Gaussian 2D separable menggunakan NumPy murni (pengganti scipy.ndimage.gaussian_filter)."""
+    """Filter Gaussian 2D separable menggunakan NumPy murni."""
     radius = max(1, int(np.ceil(3.0 * sigma)))
     x = np.arange(-radius, radius + 1, dtype=np.float64)
     kernel = np.exp(-0.5 * (x / sigma) ** 2)
@@ -365,15 +372,35 @@ def _gaussian_blur_np(arr: np.ndarray, sigma: float = 1.8) -> np.ndarray:
         out += w * pad_y[i : i + rows, :]
     return out
 
+def _thin_ridges_nms(mag: np.ndarray, angle_deg: np.ndarray) -> np.ndarray:
+    """Non-Maximum Suppression 1-piksel agar tebing lebar tidak menghasilkan garis bertumpuk sejajar."""
+    mp = np.pad(mag, 1, mode="constant", constant_values=0.0)
+    c = mp[1:-1, 1:-1]
+    a = angle_deg % 180.0
+
+    d0 = (a < 22.5) | (a >= 157.5)
+    d45 = (a >= 22.5) & (a < 67.5)
+    d90 = (a >= 67.5) & (a < 112.5)
+    d135 = (a >= 112.5) & (a < 157.5)
+
+    keep = np.zeros_like(c, dtype=bool)
+    keep[d0] = (c[d0] >= mp[1:-1, 2:][d0]) & (c[d0] >= mp[1:-1, :-2][d0])
+    keep[d45] = (c[d45] >= mp[:-2, 2:][d45]) & (c[d45] >= mp[2:, :-2][d45])
+    keep[d90] = (c[d90] >= mp[:-2, 1:-1][d90]) & (c[d90] >= mp[2:, 1:-1][d90])
+    keep[d135] = (c[d135] >= mp[:-2, :-2][d135]) & (c[d135] >= mp[2:, 2:][d135])
+    return np.where(keep, c, 0.0)
+
 def ekstrak_lineament_hough(
     dem_grid: np.ndarray,
     bounds,
-    min_panjang_km: float = 1.0,
-    max_garis: int = 35,
+    min_panjang_km: float = 0.6,
+    max_panjang_km: float = 2.5,
+    max_garis: int = 28,
+    struct_arr: np.ndarray = None,
 ) -> list:
     """
-    Mengekstrak kelurusan struktur geologi (lineaments) berupa segmen garis lurus multiazimut
-    dari grid DEM menggunakan NumPy murni (tanpa dependensi scipy/scikit-image).
+    Mengekstrak segmen kelurusan struktur geologi lokal (lineaments) akurat berbasis
+    fusi DEM + Sentinel-1 SAR (opsional), erosi tepi AOI, NMS 1-piksel, dan gap-splitting.
     """
     if hasattr(bounds, "left"):
         lon_min, lat_min, lon_max, lat_max = bounds.left, bounds.bottom, bounds.right, bounds.top
@@ -381,23 +408,45 @@ def ekstrak_lineament_hough(
         lon_min, lat_min, lon_max, lat_max = bounds
 
     ny, nx = dem_grid.shape
-    if ny < 10 or nx < 10:
+    if ny < 12 or nx < 12:
         return []
 
-    dem_valid = np.nan_to_num(dem_grid.astype(np.float64), nan=np.nanmedian(dem_grid))
+    valid_mask = ~np.isnan(dem_grid)
+    inner_mask = _erode_mask_np(valid_mask, iterasi=3)
+
+    med_dem = float(np.nanmedian(dem_grid)) if np.any(valid_mask) else 0.0
+    dem_valid = np.nan_to_num(dem_grid.astype(np.float64), nan=med_dem)
     dem_smooth = _gaussian_blur_np(dem_valid, sigma=1.8)
 
-    # Operator gradien Sobel 3x3 menggunakan NumPy murni
     p = np.pad(dem_smooth, 1, mode="edge")
     gx = (p[:-2, 2:] + 2.0 * p[1:-1, 2:] + p[2:, 2:]) - (p[:-2, :-2] + 2.0 * p[1:-1, :-2] + p[2:, :-2])
     gy = (p[2:, :-2] + 2.0 * p[2:, 1:-1] + p[2:, 2:]) - (p[:-2, :-2] + 2.0 * p[:-2, 1:-1] + p[:-2, 2:])
     grad_mag = np.hypot(gx, gy)
-    edges = grad_mag >= np.percentile(grad_mag, 90)
+    grad_angle = np.rad2deg(np.arctan2(gy, gx))
+
+    if struct_arr is not None and struct_arr.shape == dem_grid.shape:
+        st_clean = np.nan_to_num(struct_arr.astype(np.float64), nan=0.0)
+        g_norm = grad_mag / max(float(np.percentile(grad_mag, 98)), 1e-6)
+        s_norm = st_clean / max(float(np.percentile(st_clean, 98)), 1e-6)
+        combined_mag = 0.65 * np.clip(g_norm, 0.0, 1.5) + 0.35 * np.clip(s_norm, 0.0, 1.5)
+    else:
+        combined_mag = grad_mag
+
+    combined_mag = np.where(inner_mask, combined_mag, 0.0)
+    ridges = _thin_ridges_nms(combined_mag, grad_angle)
+
+    nonzero_ridges = ridges[ridges > 0]
+    if len(nonzero_ridges) == 0:
+        return []
+    edges = ridges >= np.percentile(nonzero_ridges, 72)
 
     lat_mid = 0.5 * (lat_min + lat_max)
     lebar_km = (lon_max - lon_min) * 111.32 * max(np.cos(np.radians(lat_mid)), 0.2)
     km_per_px = max(lebar_km / max(nx, 1), 1e-5)
-    min_len_px = max(int(min_panjang_km / km_per_px), 12)
+
+    min_len_px = max(int(min_panjang_km / km_per_px), 8)
+    max_len_px = max(int(max_panjang_km / km_per_px), min_len_px + 8)
+    max_gap_px = max(int(0.15 / km_per_px), 4)
 
     segmen_px = []
     ys, xs = np.nonzero(edges)
@@ -411,38 +460,59 @@ def ekstrak_lineament_hough(
         for t_idx in range(len(thetas)):
             np.add.at(acc[:, t_idx], rhos[:, t_idx], 1)
 
-        for _ in range(max_garis):
+        aktif = np.ones(len(xs), dtype=bool)
+        for _ in range(max_garis * 3):
+            if len(segmen_px) >= max_garis:
+                break
             idx_max = np.argmax(acc)
             r_idx, t_idx = np.unravel_index(idx_max, acc.shape)
             if acc[r_idx, t_idx] < min_len_px:
                 break
+
             rho_val = r_idx - diag
             theta_val = thetas[t_idx]
-
             dist = np.abs(xs * np.cos(theta_val) + ys * np.sin(theta_val) - rho_val)
-            inliers = np.where(dist <= 1.5)[0]
+            inliers = np.where(aktif & (dist <= 1.5))[0]
+
             if len(inliers) >= min_len_px:
                 pts = np.column_stack([xs[inliers], ys[inliers]])
                 arah = np.array([-np.sin(theta_val), np.cos(theta_val)])
                 proj = pts @ arah
                 order = np.argsort(proj)
                 pts_urut = pts[order]
-                p1, p2 = pts_urut[0], pts_urut[-1]
-                if np.hypot(p2[0] - p1[0], p2[1] - p1[1]) >= min_len_px:
-                    segmen_px.append(((int(p1[0]), int(p1[1])), (int(p2[0]), int(p2[1]))))
-            acc[max(0, r_idx - 5):r_idx + 6, max(0, t_idx - 3):t_idx + 4] = 0
+                proj_urut = proj[order]
+
+                split_idx = np.where(np.diff(proj_urut) > max_gap_px)[0] + 1
+                for grp in np.split(pts_urut, split_idx):
+                    if len(grp) < 4:
+                        continue
+                    p1, p2 = grp[0], grp[-1]
+                    panjang_px = np.hypot(p2[0] - p1[0], p2[1] - p1[1])
+                    if min_len_px <= panjang_px <= max_len_px:
+                        segmen_px.append(((int(p1[0]), int(p1[1])), (int(p2[0]), int(p2[1]))))
+                        if len(segmen_px) >= max_garis:
+                            break
+                aktif[inliers] = False
+
+            acc[max(0, r_idx - 14) : r_idx + 15, max(0, t_idx - 7) : t_idx + 8] = 0
 
     hasil_lineaments = []
     for (x1, y1), (x2, y2) in segmen_px:
-        lon1 = lon_min + (x1 / max(nx - 1, 1)) * (lon_max - lon_min)
-        lon2 = lon_min + (x2 / max(nx - 1, 1)) * (lon_max - lon_min)
-        lat1 = lat_max - (y1 / max(ny - 1, 1)) * (lat_max - lat_min)
-        lat2 = lat_max - (y2 / max(ny - 1, 1)) * (lat_max - lat_min)
-        panjang_km = float(np.hypot((lon2 - lon1) * 111.32, (lat2 - lat1) * 110.57))
+        lon1 = float(np.clip(lon_min + (x1 / max(nx - 1, 1)) * (lon_max - lon_min), lon_min, lon_max))
+        lon2 = float(np.clip(lon_min + (x2 / max(nx - 1, 1)) * (lon_max - lon_min), lon_min, lon_max))
+        lat1 = float(np.clip(lat_max - (y1 / max(ny - 1, 1)) * (lat_max - lat_min), lat_min, lat_max))
+        lat2 = float(np.clip(lat_max - (y2 / max(ny - 1, 1)) * (lat_max - lat_min), lat_min, lat_max))
+
+        dx_km = (lon2 - lon1) * 111.32 * max(np.cos(np.radians(lat_mid)), 0.2)
+        dy_km = (lat2 - lat1) * 110.57
+        panjang_km = float(np.hypot(dx_km, dy_km))
+        azimut_deg = float((np.degrees(np.arctan2(dx_km, dy_km)) + 360.0) % 180.0)
+
         hasil_lineaments.append({
             "lon": [lon1, lon2],
             "lat": [lat1, lat2],
             "panjang_km": round(panjang_km, 2),
+            "azimut_deg": round(azimut_deg, 1),
         })
 
     return hasil_lineaments
@@ -856,7 +926,6 @@ def ambil_geologi_otomatis_esdm_dan_satelit(
 
     if dem_arr is not None:
         slope_deg = hitung_slope_derajat_dari_dem(dem_arr, resolusi_m=resolusi_m)
-        # Filter ketat Qal: elevasi < 50 mdpl DAN lereng < 5 derajat
         mask_aluvial = (dem_arr < 50.0) & (slope_deg < 5.0) & (spi_arr > 0.55)
     else:
         mask_aluvial = (spi_arr > 0.85) & (history_arr < 0.35)
@@ -973,10 +1042,6 @@ def deteksi_target_belum_survei(
     dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, hist_arr, spi_arr, lit_arr,
     transform, resolusi_m, soil_arr=None
 ):
-    """
-    Mendeteksi 6 target primer (RECON-01 s/d RECON-06) dan 4 jebakan sungai (TRAP-01 s/d TRAP-04),
-    serta menghitung ketebalan saprolit spesifik tiap titik dari raster SoilGrids + koreksi lereng DEM.
-    """
     rows, cols = dem_arr.shape
     min_jarak_px = max(4, int(350 / max(resolusi_m, 10)))
     slope_arr = hitung_slope_derajat_dari_dem(dem_arr, resolusi_m=resolusi_m)
@@ -999,7 +1064,6 @@ def deteksi_target_belum_survei(
         slope_pt = float(slope_arr[r_best, c_best])
         satuan_batuan = "Mafik / Intrusif" if int(np.nan_to_num(lit_arr[r_best, c_best], nan=2)) == 1 else "Silisik / Vulkanik"
 
-        # Hitung ketebalan saprolit aktual spesifik per titik (bukan template seragam 10 m)
         if soil_arr is not None and not np.isnan(soil_arr[r_best, c_best]):
             soil_norm = float(np.clip(soil_arr[r_best, c_best], 0.1, 1.0))
             saprolit_m = round(max(3.5, (4.0 + soil_norm * 13.0) * max(0.5, 1.0 - slope_pt / 70.0)), 2)
@@ -1317,7 +1381,6 @@ def raster_ke_base64_png(arr, mode_layer):
         cmap = matplotlib.colormaps["turbo"]
 
     rgba = (cmap(np.clip(norm, 0.0, 1.0)) * 255).astype(np.uint8)
-    # Piksel NaN (no-data) tetap transparan (alpha = 0)
     rgba[..., 3] = np.where(nan_mask, 0, 255)
     img = Image.fromarray(rgba, mode="RGBA")
     buf = io.BytesIO()
