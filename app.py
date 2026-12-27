@@ -66,6 +66,40 @@ def _panggil_dengan_opsional(func, *args, **kwargs):
     return func(*args, **filtered_kwargs)
 
 
+def _ambil_titik_referensi_shp(gdf_roi, bounds):
+    """Mengambil titik representatif dari poligon SHP (fallback ke titik tengah bounds)."""
+    if gdf_roi is not None and not getattr(gdf_roi, "empty", True):
+        try:
+            geom = gdf_roi.geometry.unary_union
+            pt = geom.representative_point()
+            if pt is not None and np.isfinite(pt.x) and np.isfinite(pt.y):
+                return float(pt.x), float(pt.y)
+        except Exception:
+            pass
+    if hasattr(bounds, "left"):
+        left, right, bottom, top = float(bounds.left), float(bounds.right), float(bounds.bottom), float(bounds.top)
+    else:
+        left, right, bottom, top = [float(x) for x in bounds]
+    return 0.5 * (left + right), 0.5 * (bottom + top)
+
+
+def _siapkan_alamat_kartografi_sesi(nama_proyek, bounds, gdf_roi=None, alamat_manual=""):
+    """Menyelesaikan dan men-cache alamat lengkap dari SHP / geocode di session_state."""
+    manual_clean = " ".join(str(alamat_manual or "").split()).strip()
+    if manual_clean:
+        return manual_clean
+
+    lon_c, lat_c = _ambil_titik_referensi_shp(gdf_roi, bounds)
+    cache_key = f"_alamat_shp_{nama_proyek}_{round(lat_c, 3)}_{round(lon_c, 3)}"
+    if cache_key not in st.session_state:
+        resolver = getattr(peta_kartografi, "_resolve_alamat_otomatis_shp", None)
+        if callable(resolver):
+            st.session_state[cache_key] = resolver(nama_proyek, bounds, gdf_roi=gdf_roi, alamat_lengkap=None)
+        else:
+            st.session_state[cache_key] = None
+    return st.session_state[cache_key]
+
+
 def hitung_extent_analisis_penuh(minx, miny, maxx, maxy, scale_factor=1.18):
     """Memperluas kotak analisis GEE agar pas 1:1 dengan bingkai main map kartografi (16 x 9.8 in)."""
     cx = 0.5 * (float(minx) + float(maxx))
@@ -515,6 +549,16 @@ OPSI_MODE_UPLOAD = "Upload Paket Lapangan (.zip / .xlsx / .csv / .geojson)"
 with st.sidebar:
     st.header("📂 Data Proyek & Survei")
     nama_proyek = st.text_input("Nama Blok / Proyek", value="Blok Dulupi (Acuan Awal)")
+    judul_project_input = st.text_input(
+        "Judul Project (Kartografi)",
+        value="",
+        placeholder="Kosong = judul standar otomatis dari Nama Proyek"
+    )
+    alamat_manual_input = st.text_input(
+        "Alamat Lengkap (Kartografi)",
+        value="",
+        placeholder="Kosong = otomatis dari atribut SHP / lokasi koordinat"
+    )
     uploaded_zip = st.file_uploader("1. Upload Tapak_Proyek.zip (.shp)", type=["zip"])
 
     mode_float = st.radio(
@@ -1858,6 +1902,16 @@ if "hasil_prospeksi" in st.session_state:
             st.markdown("<br>", unsafe_allow_html=True)
             tampil_titik_dl = st.checkbox("Tampilkan Titik Target", value=True, key="chk_titik_peta_dl")
 
+        judul_project_kartografi = " ".join(str(judul_project_input or "").split()).strip() or None
+        alamat_lengkap_kartografi = _siapkan_alamat_kartografi_sesi(
+            res["nama_proyek"],
+            bounds_full,
+            gdf_roi=res.get("gdf_roi"),
+            alamat_manual=alamat_manual_input,
+        )
+        if alamat_lengkap_kartografi:
+            st.caption(f"📍 **Alamat Kartografi Aktif:** {alamat_lengkap_kartografi}")
+
         rasters_peta_penuh = {
             "mpi": res.get("mpi_full", mpi_arr),
             "geo": res.get("geo_grid_full", geo_grid),
@@ -1871,7 +1925,8 @@ if "hasil_prospeksi" in st.session_state:
             "dem": res.get("dem_full", dem_arr),
         }
 
-        preview_bytes = peta_kartografi.render_peta_pilihan(
+        preview_bytes = _panggil_dengan_opsional(
+            peta_kartografi.render_peta_pilihan,
             pilihan_peta_dl, res["nama_proyek"], bounds_full, rasters_peta_penuh,
             df_float=df_float if has_float else None,
             df_outcrop=df_outcrop if has_float else None,
@@ -1883,13 +1938,17 @@ if "hasil_prospeksi" in st.session_state:
             gdf_roi=res.get("gdf_roi"),
             tampilkan_target=tampil_titik_dl,
             format_file="png",
-            dpi=150
+            dpi=150,
+            judul_project=judul_project_kartografi,
+            nama_peta=pilihan_peta_dl,
+            alamat_lengkap=alamat_lengkap_kartografi,
         )
         st.image(preview_bytes, caption=f"Pratinjau: {pilihan_peta_dl}", use_container_width=True)
 
         col_btn1, col_btn2 = st.columns(2)
         with col_btn1:
-            file_unduh_bytes = peta_kartografi.render_peta_pilihan(
+            file_unduh_bytes = _panggil_dengan_opsional(
+                peta_kartografi.render_peta_pilihan,
                 pilihan_peta_dl, res["nama_proyek"], bounds_full, rasters_peta_penuh,
                 df_float=df_float if has_float else None,
                 df_outcrop=df_outcrop if has_float else None,
@@ -1901,7 +1960,10 @@ if "hasil_prospeksi" in st.session_state:
                 gdf_roi=res.get("gdf_roi"),
                 tampilkan_target=tampil_titik_dl,
                 format_file=format_peta_dl,
-                dpi=300
+                dpi=300,
+                judul_project=judul_project_kartografi,
+                nama_peta=pilihan_peta_dl,
+                alamat_lengkap=alamat_lengkap_kartografi,
             )
             slug_nama = pilihan_peta_dl.split("(")[0].strip().replace(".", "").replace(" ", "_")
             st.download_button(
@@ -1914,7 +1976,8 @@ if "hasil_prospeksi" in st.session_state:
         with col_btn2:
             if st.button("📦 Siapkan Paket Semua 12 Peta (.ZIP)", use_container_width=True, key="btn_siapkan_zip_peta"):
                 with st.spinner("Merender seluruh 12 peta resolusi 300 DPI ke dalam ZIP..."):
-                    st.session_state["zip_semua_peta"] = peta_kartografi.ekspor_semua_peta_zip(
+                    st.session_state["zip_semua_peta"] = _panggil_dengan_opsional(
+                        peta_kartografi.ekspor_semua_peta_zip,
                         res["nama_proyek"], bounds_full, rasters_peta_penuh,
                         df_float=df_float if has_float else None,
                         df_outcrop=df_outcrop if has_float else None,
@@ -1925,7 +1988,9 @@ if "hasil_prospeksi" in st.session_state:
                         jalur_lacak=jalur_lacak if has_float else None,
                         gdf_roi=res.get("gdf_roi"),
                         tampilkan_target=tampil_titik_dl,
-                        dpi=300
+                        dpi=300,
+                        judul_project=judul_project_kartografi,
+                        alamat_lengkap=alamat_lengkap_kartografi,
                     )
             if "zip_semua_peta" in st.session_state:
                 st.download_button(
