@@ -1,5 +1,6 @@
 import streamlit as st
 import hmac
+import inspect
 import ee
 import geemap
 import numpy as np
@@ -50,6 +51,15 @@ from gee_engine import (
 
 # 1. Konfigurasi Halaman (Wajib pertama kali dipanggil)
 st.set_page_config(page_title="3D Prospeksi Emas, Sejarah Struktur & Geologi Satelit", layout="wide")
+
+
+def _panggil_dengan_opsional(func, *args, **kwargs):
+    """Memanggil fungsi dengan keyword argument opsional hanya jika didukung signature-nya."""
+    sig = inspect.signature(func)
+    params = sig.parameters
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    filtered_kwargs = kwargs if accepts_var_kw else {k: v for k, v in kwargs.items() if k in params}
+    return func(*args, **filtered_kwargs)
 
 
 def hitung_extent_analisis_penuh(minx, miny, maxx, maxy, scale_factor=1.18):
@@ -872,15 +882,31 @@ if jalankan:
         else:
             jaringan_alur_dem = ekstrak_alur_sungai_dem_halus(dem_full, water_full, transform_full, auto_scale)
 
-        if not df_float.empty:
-            df_outcrop, gdf_outcrop, jalur_lacak = lacak_singkapan_berbasis_data(
-                df_float, dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, history_arr, lit_arr, transform, auto_scale
+        if not isinstance(transform, rasterio.Affine) or transform.a == 0 or transform.e == 0:
+            transform = rasterio.transform.from_bounds(
+                bounds_blok.left, bounds_blok.bottom, bounds_blok.right, bounds_blok.top,
+                dem_arr.shape[1], dem_arr.shape[0]
             )
-            df_recon, df_trap, df_all_targets, gdf_all_targets = pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), gpd.GeoDataFrame()
+
+        if not df_float.empty:
+            df_outcrop, gdf_outcrop, jalur_lacak = _panggil_dengan_opsional(
+                lacak_singkapan_berbasis_data,
+                df_float, dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr,
+                struct_arr, history_arr, lit_arr, transform, auto_scale,
+                gdf_roi=gdf_roi,
+                soil_arr=soil_arr,
+            )
+            df_recon, df_trap, df_all_targets, gdf_all_targets = (
+                pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), gpd.GeoDataFrame()
+            )
         else:
             df_outcrop, gdf_outcrop, jalur_lacak = pd.DataFrame(), gpd.GeoDataFrame(), []
-            df_recon, df_trap, df_all_targets, gdf_all_targets = deteksi_target_belum_survei(
-                dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, history_arr, spi_arr, lit_arr, transform, auto_scale
+            df_recon, df_trap, df_all_targets, gdf_all_targets = _panggil_dengan_opsional(
+                deteksi_target_belum_survei,
+                dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr,
+                struct_arr, history_arr, spi_arr, lit_arr, transform, auto_scale,
+                soil_arr=soil_arr,
+                gdf_roi=gdf_roi,
             )
 
         st.session_state.pop("docx_bytes_siap", None)
@@ -1798,7 +1824,6 @@ if "hasil_prospeksi" in st.session_state:
             st.markdown("<br>", unsafe_allow_html=True)
             tampil_titik_dl = st.checkbox("Tampilkan Titik Target", value=True, key="chk_titik_peta_dl")
 
-        # Gunakan raster penuh (hasil analisis GEE sampai garis batas margin koordinat)
         rasters_peta_penuh = {
             "mpi": res.get("mpi_full", mpi_arr),
             "geo": res.get("geo_grid_full", geo_grid),
@@ -2096,6 +2121,7 @@ if "hasil_prospeksi" in st.session_state:
         c1.download_button("📥 Unduh Target Singkapan (.csv)", df_outcrop.drop(columns=["elev_z", "foto_b64"], errors="ignore").to_csv(index=False), "Target_Singkapan_Terlacak.csv")
         c2.download_button("📥 Unduh GIS Singkapan (.geojson)", gdf_outcrop.to_json(), "Target_Singkapan_Terlacak.geojson")
         c3.download_button("📥 Unduh GeoTIFF 13-Band (10–15 m)", res["tif_bytes"], "Hasil_Prospeksi_Geologi_Presisi10m.tif")
+        c4.download_button("📥 Unduh Geologi ESDM (.csv)", df_geologi_auto.to_csv(index=False), "Komposisi_Geologi_Otomatis.csv")
     else:
         st.caption("💡 **Tips Interaktif:** Klik salah satu baris tabel di bawah untuk menyorot titik target survei awal (⭐) pada Peta 2D dan Model 3D.")
         st.dataframe(
@@ -2109,6 +2135,7 @@ if "hasil_prospeksi" in st.session_state:
         c1.download_button("📥 Unduh Target Survei Awal (.csv)", df_all_targets.to_csv(index=False), "Target_Survei_Otomatis_Satelit.csv")
         c2.download_button("📥 Unduh GIS Target Survei (.geojson)", gdf_all_targets.to_json(), "Target_Survei_Otomatis_Satelit.geojson")
         c3.download_button("📥 Unduh GeoTIFF 13-Band (10–15 m)", res["tif_bytes"], "Hasil_Prospeksi_Geologi_Presisi10m.tif")
+        c4.download_button("📥 Unduh Geologi ESDM (.csv)", df_geologi_auto.to_csv(index=False), "Komposisi_Geologi_Otomatis.csv")
 
     # ==========================================================================
     # PEMBUATAN & UNDUHAN LAPORAN WORD (.DOCX) DENGAN KUNCI PASSWORD DOKUMEN
