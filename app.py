@@ -37,6 +37,10 @@ from gee_engine import (
     PROJECT_ID_DEFAULT, BUFFER_M, RESOLUSI_M, AZ1, AZ2, JARAK_HULU, Z_EXAG,
     W_IRON, W_CLAY, W_SILICA, W_STRUCT, W_HISTORY, W_DEFORM, W_SOIL, W_KONTAK, W_PROX,
     koneksi_gee,
+    siapkan_masker_landsat_tirs,
+    klasifikasi_litologi_terkoreksi,
+    hitung_kedalaman_saprolit_bedrock,
+    jarak_geodesik_m,
     baca_sungai_upload,
     ambil_jaringan_jalan_dan_sungai_osm,
     ekstrak_alur_sungai_dem_halus,
@@ -94,6 +98,34 @@ def potong_raster_ke_bounds_blok(arr, transform_full, bounds_blok):
         transform_full.d, transform_full.e, transform_full.f + r0 * transform_full.e,
     )
     return sub, sub_transform
+
+
+def _kumpulkan_observasi_lapangan_aktif() -> pd.DataFrame:
+    """Menggabungkan koordinat observasi lapangan dari paket 3-tab (Float/Tebing/Profil Tanah) jika tersedia."""
+    tabs_obs = st.session_state.get("paket_data_tabs", {})
+    if not tabs_obs:
+        return pd.DataFrame()
+    kumpulan = []
+    for k_tab, label_klaster, col_lit in [
+        ("1_Data_Float", "Observasi Float", "litologi"),
+        ("2_Singkapan_Tebing", "Singkapan Tebing", "litologi"),
+        ("3_Profil_Tanah", "Profil Tanah", "warna_tanah"),
+    ]:
+        df_sub = tabs_obs.get(k_tab, pd.DataFrame())
+        if isinstance(df_sub, pd.DataFrame) and not df_sub.empty and {"lat", "lon"}.issubset(df_sub.columns):
+            tmp = df_sub.copy()
+            tmp["lat"] = pd.to_numeric(tmp["lat"], errors="coerce")
+            tmp["lon"] = pd.to_numeric(tmp["lon"], errors="coerce")
+            tmp = tmp.dropna(subset=["lat", "lon"])
+            for idx_o, r_o in tmp.iterrows():
+                kumpulan.append({
+                    "id": str(r_o.get("id", f"OBS-{len(kumpulan)+1:02d}")),
+                    "klaster": str(r_o.get("klaster", label_klaster)),
+                    "lat": float(r_o["lat"]),
+                    "lon": float(r_o["lon"]),
+                    "litologi": str(r_o.get(col_lit, label_klaster)),
+                })
+    return pd.DataFrame(kumpulan)
 
 
 # ==============================================================================
@@ -738,25 +770,11 @@ if jalankan:
         indeks_mafik = s2.select("B11").divide(s2.select("B8").max(0.001)).rename("Mafik_Intrusif")
         indeks_silisik = s2.select("B12").divide(s2.select("B8A").max(0.001)).rename("Silisik_Vulkanik")
 
-        def prep_l89(img):
-            qa = img.select("QA_PIXEL")
-            mask = qa.bitwiseAnd(1 << 3).eq(0).And(qa.bitwiseAnd(1 << 4).eq(0))
-            optical = img.select(["SR_B6", "SR_B7"]).multiply(0.0000275).add(-0.2)
-            thermal = img.select(["ST_B10"]).multiply(0.00341802).add(149.0)
-            return optical.addBands(thermal).updateMask(mask)
-
-        l89_col = (ee.ImageCollection("LANDSAT/LC08/C02/T1_L2")
-                   .merge(ee.ImageCollection("LANDSAT/LC09/C02/T1_L2"))
-                   .filterBounds(roi)
-                   .filterDate("2023-01-01", "2026-12-20")
-                   .filter(ee.Filter.lt("CLOUD_COVER", 50))
-                   .map(prep_l89))
-        l89 = ee.Image(ee.Algorithms.If(
-            l89_col.size().gt(0),
-            l89_col.median(),
-            ee.Image.constant([0.2, 0.2, 298.0]).rename(["SR_B6", "SR_B7", "ST_B10"])
-        )).clip(roi).unmask(0.2)
-        silica_thermal = l89.select("SR_B7").divide(l89.select("SR_B6").max(0.001)).multiply(l89.select("ST_B10").divide(300.0)).rename("Silica_Thermal")
+        # Komposit Landsat 8/9 OLI-TIRS dengan masker QA & suhu fisik valid dari gee_engine
+        l89_masked = siapkan_masker_landsat_tirs(roi, "2023-01-01", "2026-12-20")
+        l89_fallback = ee.Image.constant([1.0, 298.0]).rename(["SILICA_L89", "LST_K"]).clip(roi)
+        l89 = l89_masked.select(["SILICA_L89", "LST_K"]).unmask(l89_fallback).clip(roi)
+        silica_thermal = l89.select("SILICA_L89").multiply(l89.select("LST_K").divide(300.0)).rename("Silica_Thermal")
 
         def norm_ee(img, region, scale=auto_scale):
             img_clean = img.rename("val").unmask(0)
@@ -782,7 +800,9 @@ if jalankan:
         mafik_n   = norm_ee(indeks_mafik, roi_blok)
         silisik_n = norm_ee(indeks_silisik, roi_blok)
 
-        peta_litologi = mafik_n.lt(silisik_n).add(1).rename("Litologi").clip(roi)
+        # Klasifikasi litologi terkoreksi (termasuk masking aluvial Qal < 50 mdpl & lereng < 5°)
+        litologi_4kelas = klasifikasi_litologi_terkoreksi(dem.clip(roi), silica_n, iron_n, roi)
+        peta_litologi = mafik_n.lt(silisik_n).add(1).where(litologi_4kelas.eq(4), 4).rename("Litologi").clip(roi)
         zona_kontak = peta_litologi.convolve(ee.Kernel.laplacian8()).abs().gt(0).focal_max(radius=45, units="meters")
         kontak_n = zona_kontak.unmask(0).toFloat()
 
@@ -869,10 +889,12 @@ if jalankan:
         water_arr, _       = potong_raster_ke_bounds_blok(water_full, transform_full, bounds_blok)
 
         geo_grid, df_geologi_auto = ambil_geologi_otomatis_esdm_dan_satelit(
-            bounds_blok, area_km2, lit_arr, clay_arr, silica_arr, spi_arr, history_arr
+            bounds_blok, area_km2, lit_arr, clay_arr, silica_arr, spi_arr, history_arr,
+            dem_arr=dem_arr, resolusi_m=auto_scale
         )
         geo_grid_full, _ = ambil_geologi_otomatis_esdm_dan_satelit(
-            bounds_full, area_analisis_km2, lit_full, clay_full, silica_full, spi_full, history_full
+            bounds_full, area_analisis_km2, lit_full, clay_full, silica_full, spi_full, history_full,
+            dem_arr=dem_full, resolusi_m=auto_scale
         )
 
         jaringan_osm = ambil_jaringan_jalan_dan_sungai_osm(bounds_full)
@@ -901,11 +923,16 @@ if jalankan:
             )
         else:
             df_outcrop, gdf_outcrop, jalur_lacak = pd.DataFrame(), gpd.GeoDataFrame(), []
+            df_obs_aktif = _kumpulkan_observasi_lapangan_aktif()
             df_recon, df_trap, df_all_targets, gdf_all_targets = _panggil_dengan_opsional(
                 deteksi_target_belum_survei,
                 dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr,
                 struct_arr, history_arr, spi_arr, lit_arr, transform, auto_scale,
                 soil_arr=soil_arr,
+                skor_minimum_absolut=0.50,
+                persentil_prioritas=90.0,
+                sertakan_kontrol_jika_kurang=False,
+                df_observasi=df_obs_aktif if not df_obs_aktif.empty else None,
                 gdf_roi=gdf_roi,
             )
 
@@ -1021,7 +1048,8 @@ if "hasil_prospeksi" in st.session_state:
         df_geologi_auto = res["df_geologi_auto"]
     else:
         geo_grid, df_geologi_auto = ambil_geologi_otomatis_esdm_dan_satelit(
-            bounds, res["area_km2"], lit_arr, clay_arr, silica_arr, spi_arr, history_arr
+            bounds, res["area_km2"], lit_arr, clay_arr, silica_arr, spi_arr, history_arr,
+            dem_arr=dem_arr, resolusi_m=res["auto_scale"]
         )
 
     if not df_outcrop.empty:
@@ -1037,8 +1065,8 @@ if "hasil_prospeksi" in st.session_state:
     ys = np.arange(rows) * transform.e + transform.f
     X, Y = np.meshgrid(xs, ys)
 
-    persen_batuan_tua = float(np.mean(history_arr >= 0.52) * 100.0)
-    persen_simpul_sesar = float(np.mean(struct_arr >= 0.60) * 100.0)
+    persen_batuan_tua = float(np.nanmean(history_arr >= 0.52) * 100.0)
+    persen_simpul_sesar = float(np.nanmean(struct_arr >= 0.60) * 100.0)
 
     if layer_pilihan == "Mineral Prospectivity Index (MPI Terpadu)":
         color_arr, cscale, clabel = mpi_arr, "Turbo", "Skor Prospeksi Terpadu (MPI)"
@@ -1125,7 +1153,7 @@ if "hasil_prospeksi" in st.session_state:
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Batuan Tua Terdislokasi (Terbuka)", f"{persen_batuan_tua:.1f} % Area")
     m2.metric("Zona Simpul Sesar Orde-1 & Orde-2", f"{persen_simpul_sesar:.1f} % Area")
-    m3.metric("Luas Zona Prioritas (MPI > 0.60)", f"{float(np.mean(mpi_arr > 0.60) * res['area_km2']):.2f} km²")
+    m3.metric("Luas Zona Prioritas (MPI > 0.60)", f"{float(np.nanmean(mpi_arr > 0.60) * res['area_km2']):.2f} km²")
     m4.metric("Tipe Mineralisasi Dominan", mineral_dominan)
 
     st.subheader("📐 Penampang Melintang (Cross-Section) & Alat Ukur Jarak / Kedalaman (Meter)")
@@ -1209,14 +1237,15 @@ if "hasil_prospeksi" in st.session_state:
             elev_pt = float(dem_arr[r_idx, c_idx])
             soil_pt = float(soil_arr[r_idx, c_idx])
             mpi_pt  = float(mpi_arr[r_idx, c_idx])
+            sap_m_pt, bed_m_pt = hitung_kedalaman_saprolit_bedrock(soil_pt, mpi_pt)
             semua_titik_ukur[f"🔴 {rf['id']} ({rf['kebulatan']} — {elev_pt:.1f} mdpl)"] = {
                 "kode": rf["id"],
                 "jenis": "Float",
                 "lat": float(rf["lat"]),
                 "lon": float(rf["lon"]),
                 "elev_dem": elev_pt,
-                "sap_m": round(4.0 + soil_pt * 12.0, 1),
-                "bed_m": round(18.0 + (1.0 - mpi_pt) * 35.0, 1)
+                "sap_m": sap_m_pt,
+                "bed_m": bed_m_pt
             }
         for _, ro in df_out_plot.iterrows():
             c_idx = int(np.clip((ro["lon_target"] - transform.c) / transform.a, 0, cols - 1))
@@ -1224,14 +1253,15 @@ if "hasil_prospeksi" in st.session_state:
             elev_pt = float(dem_arr[r_idx, c_idx])
             soil_pt = float(soil_arr[r_idx, c_idx])
             mpi_pt  = float(mpi_arr[r_idx, c_idx])
+            sap_m_pt, bed_m_pt = hitung_kedalaman_saprolit_bedrock(soil_pt, mpi_pt)
             semua_titik_ukur[f"🎯 {ro['kode_target']} (Singkapan {elev_pt:.1f} mdpl — dari {ro['sumber_float']})"] = {
                 "kode": ro["kode_target"],
                 "jenis": "Singkapan",
                 "lat": float(ro["lat_target"]),
                 "lon": float(ro["lon_target"]),
                 "elev_dem": elev_pt,
-                "sap_m": round(4.0 + soil_pt * 12.0, 1),
-                "bed_m": round(18.0 + (1.0 - mpi_pt) * 35.0, 1)
+                "sap_m": sap_m_pt,
+                "bed_m": bed_m_pt
             }
     else:
         if info_pilihan["tipe"] == "recon" and not df_recon.empty:
@@ -1247,14 +1277,16 @@ if "hasil_prospeksi" in st.session_state:
             elev_pt = float(dem_arr[r_idx, c_idx])
             soil_pt = float(soil_arr[r_idx, c_idx])
             mpi_pt  = float(mpi_arr[r_idx, c_idx])
+            slope_pt = float(rtg.get("lereng_deg", 12.0))
+            sap_m_pt, bed_m_pt = hitung_kedalaman_saprolit_bedrock(soil_pt, mpi_pt, slope_pt)
             semua_titik_ukur[f"🎯 {rtg['kode_target']} ({elev_pt:.1f} mdpl)"] = {
                 "kode": rtg["kode_target"],
                 "jenis": "Target Survei",
                 "lat": float(rtg["lat"]),
                 "lon": float(rtg["lon"]),
                 "elev_dem": elev_pt,
-                "sap_m": round(4.0 + soil_pt * 12.0, 1),
-                "bed_m": round(18.0 + (1.0 - mpi_pt) * 35.0, 1)
+                "sap_m": sap_m_pt,
+                "bed_m": bed_m_pt
             }
 
     daftar_label_titik = list(semua_titik_ukur.keys())
@@ -1270,9 +1302,7 @@ if "hasil_prospeksi" in st.session_state:
         pt_a = semua_titik_ukur[titik_a_label]
         pt_b = semua_titik_ukur[titik_b_label]
 
-        d_lat_m = (pt_b["lat"] - pt_a["lat"]) * meter_per_deg_lat
-        d_lon_m = (pt_b["lon"] - pt_a["lon"]) * meter_per_deg_lon
-        jarak_peta_m = float(np.hypot(d_lat_m, d_lon_m))
+        jarak_peta_m = jarak_geodesik_m(pt_a["lat"], pt_a["lon"], pt_b["lat"], pt_b["lon"])
         dz_elev_m = pt_b["elev_dem"] - pt_a["elev_dem"]
         jarak_3d_m = float(np.hypot(jarak_peta_m, dz_elev_m))
         sudut_kemiringan = float(np.degrees(np.arctan2(dz_elev_m, max(jarak_peta_m, 0.1))))
@@ -1358,8 +1388,12 @@ if "hasil_prospeksi" in st.session_state:
             return float((lat_p - deg_asal) * skala_m)
 
     batas_kiri_m, batas_kanan_m = float(profil_sumbu_m.min()), float(profil_sumbu_m.max())
-    batas_saprolit = profil_elev - (4.0 + profil_soil * 12.0)
-    estimasi_zona_bawah = profil_elev - (18.0 + (1.0 - profil_mpi) * 35.0)
+    kedalaman_profil = [
+        hitung_kedalaman_saprolit_bedrock(s_v, m_v)
+        for s_v, m_v in zip(profil_soil, profil_mpi)
+    ]
+    batas_saprolit = profil_elev - np.array([k[0] for k in kedalaman_profil])
+    estimasi_zona_bawah = profil_elev - np.array([k[1] for k in kedalaman_profil])
 
     fig_cs = go.Figure()
     fig_cs.add_trace(go.Scatter(
@@ -1506,7 +1540,7 @@ if "hasil_prospeksi" in st.session_state:
             bgcolor="rgba(0,0,0,0.75)"
         )
 
-    elev_max_full = max(float(np.max(profil_elev)), max([pt["elev_dem"] for pt in semua_titik_ukur.values()]) if semua_titik_ukur else 50.0) * 1.18
+    elev_max_full = max(float(np.nanmax(profil_elev)), max([pt["elev_dem"] for pt in semua_titik_ukur.values()]) if semua_titik_ukur else 50.0) * 1.18
 
     if mode_zoom_cs == "Zoom Detail ke Titik Terpilih":
         if kumpulan_x_m:
