@@ -1,2111 +1,796 @@
-import streamlit as st
-import hmac
-import ee
-import geemap
+import io
+import zipfile
+import textwrap
 import numpy as np
-import pandas as pd
-import geopandas as gpd
-import rasterio
-import plotly.graph_objects as go
-import os, io, time, random, hashlib, zipfile, tempfile, urllib.request, importlib
-from PIL import Image
-from google import genai
-from google.genai import types
+import matplotlib
 
-import laporan_word
-import vision_ai
-import peta_kartografi
-from peta_kartografi import (
-    DAFTAR_PILIHAN_PETA,
-    render_peta_pilihan,
-    ekspor_semua_peta_zip
-)
-from vision_ai import (
-    buat_template_paket_lapangan_zip,
-    ekspor_paket_tabs_ke_excel,
-    ekspor_paket_tabs_ke_zip,
-    ekstrak_paket_lapangan_zip,
-    kolom_perlu_ai,
-    proses_ulang_ai_paket_tabs,
-    render_form_input_lapangan_web,
-    sel_kosong,
-    standarisasi_kebulatan
-)
-from gee_engine import (
-    PROJECT_ID_DEFAULT, BUFFER_M, RESOLUSI_M, AZ1, AZ2, JARAK_HULU, Z_EXAG,
-    W_IRON, W_CLAY, W_SILICA, W_STRUCT, W_HISTORY, W_DEFORM, W_SOIL, W_KONTAK, W_PROX,
-    koneksi_gee,
-    baca_sungai_upload,
-    ambil_jaringan_jalan_dan_sungai_osm,
-    ekstrak_alur_sungai_dem_halus,
-    proses_input_float,
-    ambil_geologi_otomatis_esdm_dan_satelit,
-    buat_proyeksi_hulu,
-    deteksi_target_belum_survei,
-    gabungkan_outcrop_berdekatan,
-    lacak_singkapan_berbasis_data,
-    raster_ke_base64_png
-)
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.colors import ListedColormap, LinearSegmentedColormap
+from matplotlib.patches import Polygon, Rectangle
+from matplotlib.ticker import FuncFormatter
 
-# 1. Konfigurasi Halaman (Wajib pertama kali dipanggil)
-st.set_page_config(page_title="3D Prospeksi Emas, Sejarah Struktur & Geologi Satelit", layout="wide")
-
-# ==============================================================================
-# HELPER MODE HEMAT TOKEN, CACHING & ANTI-ERROR 503/404 UNTUK VISION AI
-# ==============================================================================
-def siapkan_gambar_hemat_token(pil_img, max_sisi=768, kualitas_jpeg=75):
-    """Mengecilkan resolusi gambar & mengompresi JPEG agar hemat 70-85% token & cegah 503."""
-    if pil_img is None:
-        return None
-    img_copy = pil_img.convert("RGB").copy()
-    img_copy.thumbnail((max_sisi, max_sisi), Image.Resampling.LANCZOS)
-    buf = io.BytesIO()
-    img_copy.save(buf, format="JPEG", quality=kualitas_jpeg, optimize=True)
-    buf.seek(0)
-    return Image.open(buf)
+from gee_engine import ekstrak_lineament_hough, hitung_ambang_zonasi_mpi
 
 
-def _buat_kunci_cache_ai(prompt_teks, daftar_gambar):
-    """Membuat sidik jari MD5 dari prompt + foto agar foto yang sama tidak diproses ulang."""
-    hasher = hashlib.md5(prompt_teks.encode("utf-8"))
-    for img in daftar_gambar:
-        if img is not None:
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=60)
-            hasher.update(buf.getvalue())
-    return hasher.hexdigest()
+DAFTAR_PILIHAN_PETA = [
+    "1a. Peta Potensi Emas 4 Kelas (MPI Diskrit)",
+    "1b. Peta Potensi Emas Kontinu + Kelurusan Struktur (Lineaments)",
+    "2. Peta Prospeksi Mineral Terpadu (MPI), Sungai, Jalan & Titik Target",
+    "3. Peta Geologi Satelit & Satuan Batuan (ESDM + Kelurusan Struktur)",
+    "4. Peta Multi-Panel 4 Zona (Struktur SAR, Gossan, Argilik & Silika)",
+    "5. Peta Hierarki Struktur & Kelurusan Sesar (Sentinel-1 SAR)",
+    "6. Peta Kronologi Lahan (Batuan Tua Terdislokasi vs Penutup Muda)",
+    "7. Peta Indeks Gossan / Oksida Besi (Sentinel-2)",
+    "8. Peta Alterasi Argilik / Mineral Lempung (SWIR)",
+    "9. Peta Indeks Kuarsa / Silika Termal (TIRS + SWIR)",
+    "10. Peta Struktur Tanah & Ketebalan Saprolit (SoilGrids)",
+    "11. Peta Potensi Jebakan Aluvial Sungai (SPI)",
+    "12. Peta Topografi & Kontur Elevasi (DEM)",
+]
 
 
-def panggil_gemini_hemat(prompt_teks, daftar_gambar=None, client=None, max_retries=3):
-    """
-    Pemanggilan Gemini Mode Hemat & Anti-503/404:
-    - Cache lokal berbasis MD5 (0 token jika sudah pernah diproses)
-    - Kompresi otomatis gambar sesuai preset hemat/standar
-    - Deteksi dinamis model Flash aktif dari API key + fallback model generasi terbaru (tanpa 2.0)
-    - Pembatasan output & thinking_budget=0
-    - Retry otomatis (exponential backoff) saat error 503 / 429
-    """
-    if "cache_respon_ai" not in st.session_state:
-        st.session_state["cache_respon_ai"] = {}
+def _normalize_bounds(bounds):
+    if hasattr(bounds, "left"):
+        return float(bounds.left), float(bounds.right), float(bounds.bottom), float(bounds.top)
+    left, right, bottom, top = [float(x) for x in bounds]
+    return left, right, bottom, top
 
-    if client is None:
-        api_key = st.secrets.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY", "")
-        if not api_key:
-            raise RuntimeError("GEMINI_API_KEY belum diatur pada st.secrets atau environment variable.")
-        client = genai.Client(api_key=api_key)
 
-    mode_hemat_aktif = st.session_state.get("ai_mode_hemat", True)
-    max_sisi = 768 if mode_hemat_aktif else 1024
-    kualitas_jpg = 75 if mode_hemat_aktif else 85
-    max_out_tokens = 320 if mode_hemat_aktif else 650
+def fmt_id(val, dec=2):
+    """Formatter angka standar Indonesia: titik ribuan, koma desimal."""
+    if val is None or (isinstance(val, (float, np.floating)) and np.isnan(val)):
+        return "-"
+    s = f"{float(val):,.{dec}f}"
+    return s.replace(",", "X").replace(".", ",").replace("X", ".")
 
-    daftar_gambar = [g for g in (daftar_gambar or []) if g is not None]
-    gambar_siap = [siapkan_gambar_hemat_token(g, max_sisi=max_sisi, kualitas_jpeg=kualitas_jpg) for g in daftar_gambar]
 
-    cache_key = _buat_kunci_cache_ai(f"{mode_hemat_aktif}:{prompt_teks}", gambar_siap)
-    if cache_key in st.session_state["cache_respon_ai"]:
-        return st.session_state["cache_respon_ai"][cache_key]
+def format_dms(val, is_lat=True, include_sec=True):
+    """Mengubah koordinat desimal menjadi format derajat-menit(-detik)."""
+    arah = ("N" if val >= 0 else "S") if is_lat else ("E" if val >= 0 else "W")
+    v = abs(float(val))
+    deg = int(v)
+    mnt_full = (v - deg) * 60.0
+    mnt = int(mnt_full)
+    sec = int(round((mnt_full - mnt) * 60.0))
+    if sec == 60:
+        sec = 0
+        mnt += 1
+    if mnt == 60:
+        mnt = 0
+        deg += 1
+    if include_sec:
+        return f"{deg}°{mnt}'{sec}\"{arah}"
+    return f"{deg}°{mnt}'{arah}"
 
-    if mode_hemat_aktif:
-        prompt_final = (
-            f"{prompt_teks.strip()}\n\n"
-            "ATURAN OUTPUT HEMAT TOKEN: Jawab langsung dalam 3-4 kalimat padat bahasa Indonesia baku "
-            "(1: litologi & tekstur megaskopis, 2: mineral bijih/sulfida/urat, "
-            "3: alterasi & pelapukan, 4: implikasi jarak sumber & rekomendasi). "
-            "Tanpa pembuka, tanpa poin-poin, maksimal 90 kata."
-        )
-        model_standar = [
-            "gemini-2.5-flash-lite",
-            "gemini-2.5-flash",
-            "gemini-3-flash-preview",
-            "gemini-3.8-flash",
-        ]
-    else:
-        prompt_final = prompt_teks.strip()
-        model_standar = [
-            "gemini-2.5-flash",
-            "gemini-3-flash-preview",
-            "gemini-3.8-flash",
-            "gemini-2.5-flash-lite",
-        ]
 
-    model_dinamis = []
+def _as_float_2d(arr, shape_fallback=(10, 10)):
+    if arr is None:
+        return np.full(shape_fallback, np.nan, dtype=np.float64)
+    a = np.asarray(arr, dtype=np.float64)
+    if a.ndim == 3:
+        a = a[:, :, 0]
+    if a.ndim != 2 or a.size == 0:
+        return np.full(shape_fallback, np.nan, dtype=np.float64)
+    return a
+
+
+def _nanmedian_aman(arr, default=0.0):
+    valid = arr[np.isfinite(arr)]
+    return float(np.median(valid)) if valid.size > 0 else float(default)
+
+
+def _siapkan_raster_transparan(arr, cmap_obj):
+    """Mempertahankan piksel NaN/Inf (no-data) agar tampil transparan."""
+    masked = np.ma.masked_invalid(_as_float_2d(arr))
+    cmap_copy = cmap_obj.copy() if hasattr(cmap_obj, "copy") else plt.get_cmap(cmap_obj).copy()
+    cmap_copy.set_bad(alpha=0.0)
+    return masked, cmap_copy
+
+
+def _gambar_raster_penuh_main(ax, arr, bounds, cmap, vmin=None, vmax=None, zorder=1):
+    """Menggambar raster hasil analisis asli penuh hingga garis batas margin koordinat."""
+    left, right, bottom, top = _normalize_bounds(bounds)
+    m_base, cm_base = _siapkan_raster_transparan(arr, cmap)
+    ax.imshow(
+        m_base, extent=[left, right, bottom, top],
+        cmap=cm_base, vmin=vmin, vmax=vmax, origin="upper", aspect="auto", zorder=zorder
+    )
+    ax.set_xlim(left, right)
+    ax.set_ylim(bottom, top)
+
+
+def _hitung_skala_rasio(view_bounds, axes_width_inch):
+    """Menghitung rasio skala kartografi (mis. 1:30.000) dari cakupan tampil aktual."""
+    left, right, bottom, top = _normalize_bounds(view_bounds)
+    lat_mid = 0.5 * (bottom + top)
+    meters_per_deg = 111319.5 * max(np.cos(np.radians(lat_mid)), 1e-3)
+    width_m = abs(right - left) * meters_per_deg
+    axes_m = max(axes_width_inch * 0.0254, 1e-5)
+    denom = max(1000.0, round((width_m / axes_m) / 1000.0) * 1000.0)
+    return f"1:{fmt_id(denom, 0)}"
+
+
+def _ekstrak_lineaments_aman(dem_arr, bounds, struct_arr=None):
+    if dem_arr is None or not np.isfinite(dem_arr).any():
+        return []
+    left, right, bottom, top = _normalize_bounds(bounds)
+    ext_or_b = bounds if hasattr(bounds, "left") else [left, bottom, right, top]
     try:
-        for m in client.models.list():
-            nama = getattr(m, "name", "").replace("models/", "")
-            aksi = getattr(m, "supported_actions", []) or []
-            if "gemini" in nama.lower() and "flash" in nama.lower() and ("generateContent" in aksi or not aksi):
-                if not any(x in nama.lower() for x in ["2.0", "1.5", "embedding", "imagen", "veo", "tts", "audio", "live"]):
-                    model_dinamis.append(nama)
-    except Exception:
-        pass
-
-    daftar_model = list(dict.fromkeys(model_standar + model_dinamis))
-    contents = [prompt_final] + gambar_siap
-
-    konfigurasi_ai = types.GenerateContentConfig(
-        temperature=0.2,
-        max_output_tokens=max_out_tokens,
-        thinking_config=types.ThinkingConfig(thinking_budget=0),
-    )
-
-    error_terakhir = None
-    for model_name in daftar_model:
-        for attempt in range(max_retries):
-            try:
-                response = client.models.generate_content(
-                    model=model_name,
-                    contents=contents,
-                    config=konfigurasi_ai,
-                )
-                if response and getattr(response, "text", None):
-                    hasil_bersih = response.text.strip()
-                    st.session_state["cache_respon_ai"][cache_key] = hasil_bersih
-                    return hasil_bersih
-            except Exception as e:
-                error_terakhir = e
-                err_str = str(e)
-                if any(k in err_str for k in ["503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "high demand"]):
-                    if attempt < max_retries - 1:
-                        time.sleep((2 ** attempt) + random.uniform(0.5, 1.3))
-                        continue
-                    break
-                if any(k in err_str for k in ["404", "NOT_FOUND", "400", "INVALID_ARGUMENT"]):
-                    break
-                raise e
-
-    raise RuntimeError(f"Semua model Gemini aktif sedang sibuk sementara: {error_terakhir}")
-
-
-# Suntikkan helper hemat token ke modul vision_ai agar bisa dipanggil langsung dari dalam vision_ai.py
-vision_ai.panggil_gemini_hemat = panggil_gemini_hemat
-vision_ai.siapkan_gambar_hemat_token = siapkan_gambar_hemat_token
-
-
-# ==============================================================================
-# HELPER PEMOTONG GARIS SUNGAI / JALAN KE DALAM BOUNDS AGAR 3D RAPI
-# ==============================================================================
-def potong_garis_ke_bounds(lons, lats, bounds):
-    """Memutus garis koordinat di luar kotak bounds supaya tidak melayang di tepi model 3D."""
-    if not lons or not lats:
-        return [], []
-    out_lon, out_lat = [], []
-    for lo, la in zip(lons, lats):
-        if lo is None or la is None:
-            if out_lon and out_lon[-1] is not None:
-                out_lon.append(None)
-                out_lat.append(None)
-            continue
-        if bounds.left <= lo <= bounds.right and bounds.bottom <= la <= bounds.top:
-            out_lon.append(lo)
-            out_lat.append(la)
-        else:
-            if out_lon and out_lon[-1] is not None:
-                out_lon.append(None)
-                out_lat.append(None)
-    return out_lon, out_lat
-
-
-# ==============================================================================
-# SISTEM AUTENTIKASI / GERBANG PASSWORD MASUK WEB
-# ==============================================================================
-def cek_password():
-    """Menampilkan halaman login dan mengembalikan True jika kata sandi benar."""
-    def verifikasi_password():
-        password_target = st.secrets.get("APP_PASSWORD", "geologi2026")
-        if hmac.compare_digest(st.session_state["input_password"], password_target):
-            st.session_state["terautentikasi"] = True
-            del st.session_state["input_password"]
-        else:
-            st.session_state["terautentikasi"] = False
-
-    if st.session_state.get("terautentikasi", False):
-        return True
-
-    st.markdown("<br><br>", unsafe_allow_html=True)
-    col_kiri, col_tengah, col_kanan = st.columns([1, 1.4, 1])
-    with col_tengah:
-        st.markdown("## 🔒 Akses Terbatas")
-        st.markdown("#### ⛏️ Sistem Pemodelan Prospeksi Emas & Geologi Satelit")
-        st.info("Masukkan kata sandi untuk mengakses dashboard analisis, pemodelan 2D/3D, dan Vision AI.")
-
-        with st.form("form_login_geologi"):
-            st.text_input(
-                "Kata Sandi (Password)",
-                type="password",
-                key="input_password",
-                placeholder="Masukkan kata sandi..."
+        if struct_arr is not None and np.asarray(struct_arr).shape == np.asarray(dem_arr).shape:
+            return ekstrak_lineament_hough(
+                dem_arr, ext_or_b,
+                min_panjang_km=0.6, max_panjang_km=2.5, max_garis=28,
+                struct_arr=struct_arr,
             )
-            tombol_masuk = st.form_submit_button("Masuk ke Aplikasi", type="primary", use_container_width=True)
-
-        if tombol_masuk:
-            verifikasi_password()
-            if st.session_state.get("terautentikasi"):
-                st.rerun()
-            else:
-                st.error("❌ Kata sandi salah. Silakan periksa kembali dan coba lagi.")
-
-    return False
-
-
-if not cek_password():
-    st.stop()
-
-# ==============================================================================
-# JUDUL UTAMA APLIKASI
-# ==============================================================================
-st.title("⛏️ Pemodelan Prospeksi Emas 2D/3D, Sejarah Struktur Bumi & Geologi Satelit")
-st.caption("Integrasi Multi-Sensor: Resolusi Tinggi 10–15 m, Hidrologi Priority-Flood & Spektral, Input Form Web / Paket 3-Tab + Auto-Fill Vision AI + Garmin 76S & Laporan Word Lengkap")
-
-# ==============================================================================
-# PANEL TAMPILAN HASIL DATA, GALERI FOTO & ANALISIS AI LANGSUNG DI WEB
-# ==============================================================================
-def tampilkan_panel_hasil_excel_dan_ai():
-    if "paket_data_tabs" not in st.session_state or not st.session_state["paket_data_tabs"]:
-        return
-
-    tabs_ai = st.session_state["paket_data_tabs"]
-    foto_map = st.session_state.get("paket_foto_map", {})
-
-    ada_isi = any(
-        (k in tabs_ai and isinstance(tabs_ai[k], pd.DataFrame) and not tabs_ai[k].empty)
-        for k in ["1_Data_Float", "2_Singkapan_Tebing", "3_Profil_Tanah"]
-    )
-    if not ada_isi:
-        return
-
-    jml_perlu_retry = 0
-    for k_tab in ["1_Data_Float", "2_Singkapan_Tebing", "3_Profil_Tanah"]:
-        df_cek = tabs_ai.get(k_tab, pd.DataFrame())
-        if not df_cek.empty and "interpretasi_ai" in df_cek.columns:
-            jml_perlu_retry += sum(kolom_perlu_ai(v) for v in df_cek["interpretasi_ai"])
-
-    st.subheader("🤖 Hasil Data Lapangan & Interpretasi Vision AI + Garmin 76S")
-    st.caption("Seluruh koordinat & foto tersimpan aman di sesi ini. Gunakan tombol **Unduh Paket Lengkap (.zip + Foto)** di bawah untuk menyimpan seluruh tabel, foto, dan hasil AI agar siap diunggah kembali kapan saja tanpa generate ulang.")
-
-    if jml_perlu_retry > 0:
-        st.warning(f"⚠️ Terdapat **{jml_perlu_retry}** baris data yang hasil Vision AI-nya gagal/dilewati. Klik tombol **Generate Ulang AI (Gagal / Kosong)** untuk mencoba ulang menggunakan foto & koordinat yang sudah tersimpan.")
-
-    col_ai_btn1, col_ai_btn2, col_ai_btn3 = st.columns([1.4, 1.4, 1.2])
-    with col_ai_btn1:
-        if st.button("🔄 Generate Ulang AI (Gagal / Kosong)", type="primary", use_container_width=True, key="btn_retry_gagal"):
-            tabs_baru, ok, gagal = proses_ulang_ai_paket_tabs(tabs_ai, foto_map, paksa_semua=False)
-            st.session_state["paket_data_tabs"] = tabs_baru
-            st.session_state.pop("docx_bytes_siap", None)
-            if gagal > 0:
-                st.error(f"Selesai: {ok} berhasil, masih ada {gagal} gagal. Silakan coba ulang beberapa detik lagi.")
-            else:
-                st.success("✅ Semua data berhasil dianalisis ulang oleh Vision AI!")
-            st.rerun()
-
-    with col_ai_btn2:
-        if st.button("♻️ Generate Ulang Semua Analisis AI", use_container_width=True, key="btn_retry_semua"):
-            tabs_baru, ok, gagal = proses_ulang_ai_paket_tabs(tabs_ai, foto_map, paksa_semua=True)
-            st.session_state["paket_data_tabs"] = tabs_baru
-            st.session_state.pop("docx_bytes_siap", None)
-            if gagal > 0:
-                st.warning(f"Selesai: {ok} berhasil, {gagal} gagal.")
-            else:
-                st.success(f"✅ Seluruh {ok} baris data berhasil di-generate ulang!")
-            st.rerun()
-
-    with col_ai_btn3:
-        if st.button("🧹 Bersihkan Cache AI", use_container_width=True, key="btn_clear_cache_ai"):
-            st.session_state["cache_respon_ai"] = {}
-            st.toast("Cache AI dibersihkan. Klik Generate Ulang untuk meminta respons baru dari Gemini.")
-
-    t1, t2, t3 = st.tabs([
-        "1️⃣ Data Float & Lup 10x",
-        "2️⃣ Singkapan Tebing & Garmin 76S",
-        "3️⃣ Profil Tanah (Munsell)"
-    ])
-
-    with t1:
-        if "1_Data_Float" in tabs_ai and not tabs_ai["1_Data_Float"].empty:
-            tabs_ai["1_Data_Float"] = st.data_editor(tabs_ai["1_Data_Float"], use_container_width=True, key="web_ed_t1")
-            for idx_r, r in tabs_ai["1_Data_Float"].iterrows():
-                fn_m = str(r.get("foto_makro", "")).strip().lower()
-                fn_l = str(r.get("foto_lup", "")).strip().lower()
-                gagal_baris = kolom_perlu_ai(r.get("interpretasi_ai"))
-                if fn_m in foto_map or fn_l in foto_map or not sel_kosong(r.get("interpretasi_ai")):
-                    ikon_status = "⚠️" if gagal_baris else "🔍"
-                    with st.expander(f"{ikon_status} Detail Float & AI: {r.get('id', '-')} — {r.get('litologi', '-')} ({r.get('kebulatan', '-')})", expanded=gagal_baris):
-                        c_img1, c_img2, c_txt = st.columns([1, 1, 2])
-                        if fn_m in foto_map:
-                            c_img1.image(foto_map[fn_m]["pil"], caption=f"Makro: {fn_m}", use_container_width=True)
-                        if fn_l in foto_map:
-                            c_img2.image(foto_map[fn_l]["pil"], caption=f"Lup 10x: {fn_l}", use_container_width=True)
-                        c_txt.markdown(
-                            f"**Koordinat:** `{r.get('lat', '-')}, {r.get('lon', '-')}` | **Bobot:** `{r.get('bobot', '-')}`\n\n"
-                            f"**Interpretasi Geologi AI:**\n\n{r.get('interpretasi_ai', '-')}"
-                        )
-                        if c_txt.button(f"🔄 Coba Ulang AI untuk {r.get('id', idx_r)}", key=f"retry_t1_{idx_r}"):
-                            tabs_baru, _, _ = proses_ulang_ai_paket_tabs(tabs_ai, foto_map, target_tab="1_Data_Float", target_idx=idx_r)
-                            st.session_state["paket_data_tabs"] = tabs_baru
-                            st.session_state.pop("docx_bytes_siap", None)
-                            st.rerun()
-        else:
-            st.info("Belum ada baris data pada Tab 1 (1_Data_Float).")
-
-    with t2:
-        if "2_Singkapan_Tebing" in tabs_ai and not tabs_ai["2_Singkapan_Tebing"].empty:
-            tabs_ai["2_Singkapan_Tebing"] = st.data_editor(tabs_ai["2_Singkapan_Tebing"], use_container_width=True, key="web_ed_t2")
-            for idx_r, r in tabs_ai["2_Singkapan_Tebing"].iterrows():
-                fn_t = str(r.get("foto_tebing", "")).strip().lower()
-                fn_u = str(r.get("foto_detail_urat", "")).strip().lower()
-                fn_g = str(r.get("foto_garmin", "")).strip().lower()
-                gagal_baris = kolom_perlu_ai(r.get("interpretasi_ai"))
-                if any(k in foto_map for k in [fn_t, fn_u, fn_g]) or not sel_kosong(r.get("interpretasi_ai")):
-                    ikon_status = "⚠️" if gagal_baris else "🧗"
-                    with st.expander(f"{ikon_status} Detail Tebing & Garmin: {r.get('id', '-')} — {r.get('strike_dip', '-')} ({r.get('tipe_alterasi', '-')})", expanded=gagal_baris):
-                        c_t1, c_t2, c_t3, c_ttxt = st.columns([1, 1, 1, 2])
-                        if fn_t in foto_map:
-                            c_t1.image(foto_map[fn_t]["pil"], caption="Singkapan Tebing", use_container_width=True)
-                        if fn_u in foto_map:
-                            c_t2.image(foto_map[fn_u]["pil"], caption="Detail Urat", use_container_width=True)
-                        if fn_g in foto_map:
-                            c_t3.image(foto_map[fn_g]["pil"], caption="Layar Garmin 76S", use_container_width=True)
-                        c_ttxt.markdown(
-                            f"**Koordinat Terbaca:** `{r.get('lat', '-')}, {r.get('lon', '-')}`\n\n"
-                            f"**Litologi:** {r.get('litologi', '-')} | **Strike/Dip:** `{r.get('strike_dip', '-')}`\n\n"
-                            f"**Analisis Struktur AI:**\n\n{r.get('interpretasi_ai', '-')}"
-                        )
-                        if c_ttxt.button(f"🔄 Coba Ulang AI untuk {r.get('id', idx_r)}", key=f"retry_t2_{idx_r}"):
-                            tabs_baru, _, _ = proses_ulang_ai_paket_tabs(tabs_ai, foto_map, target_tab="2_Singkapan_Tebing", target_idx=idx_r)
-                            st.session_state["paket_data_tabs"] = tabs_baru
-                            st.session_state.pop("docx_bytes_siap", None)
-                            st.rerun()
-        else:
-            st.info("Belum ada baris data pada Tab 2 (2_Singkapan_Tebing).")
-
-    with t3:
-        if "3_Profil_Tanah" in tabs_ai and not tabs_ai["3_Profil_Tanah"].empty:
-            tabs_ai["3_Profil_Tanah"] = st.data_editor(tabs_ai["3_Profil_Tanah"], use_container_width=True, key="web_ed_t3")
-            for idx_r, r in tabs_ai["3_Profil_Tanah"].iterrows():
-                fn_p = str(r.get("foto_profil_tanah", "")).strip().lower()
-                gagal_baris = kolom_perlu_ai(r.get("interpretasi_ai"))
-                if fn_p in foto_map or not sel_kosong(r.get("interpretasi_ai")):
-                    ikon_status = "⚠️" if gagal_baris else "🌱"
-                    with st.expander(f"{ikon_status} Detail Profil Tanah: {r.get('id', '-')} — {r.get('warna_tanah', '-')} ({r.get('tekstur', '-')})", expanded=gagal_baris):
-                        c_p1, c_ptxt = st.columns([1, 2.5])
-                        if fn_p in foto_map:
-                            c_p1.image(foto_map[fn_p]["pil"], caption=f"Profil Tanah: {fn_p}", use_container_width=True)
-                        c_ptxt.markdown(
-                            f"**Koordinat:** `{r.get('lat', '-')}, {r.get('lon', '-')}` | **Kedalaman:** `{r.get('kedalaman_cm', '-')} cm`\n\n"
-                            f"**Warna Munsell:** {r.get('warna_tanah', '-')} | **Tekstur:** {r.get('tekstur', '-')}\n\n"
-                            f"**Analisis Pedologi AI:**\n\n{r.get('interpretasi_ai', '-')}"
-                        )
-                        if c_ptxt.button(f"🔄 Coba Ulang AI untuk {r.get('id', idx_r)}", key=f"retry_t3_{idx_r}"):
-                            tabs_baru, _, _ = proses_ulang_ai_paket_tabs(tabs_ai, foto_map, target_tab="3_Profil_Tanah", target_idx=idx_r)
-                            st.session_state["paket_data_tabs"] = tabs_baru
-                            st.session_state.pop("docx_bytes_siap", None)
-                            st.rerun()
-        else:
-            st.info("Belum ada baris data pada Tab 3 (3_Profil_Tanah).")
-
-    # Simpan perubahan st.data_editor ke session_state & reset cache laporan Word jika ada editan
-    st.session_state["paket_data_tabs"] = tabs_ai
-    sig_editor = str({
-        k: tabs_ai[k].drop(columns=["foto_b64"], errors="ignore").to_dict()
-        for k in ["1_Data_Float", "2_Singkapan_Tebing", "3_Profil_Tanah"]
-        if k in tabs_ai and isinstance(tabs_ai[k], pd.DataFrame)
-    })
-    if st.session_state.get("_sig_editor_lama") != sig_editor:
-        st.session_state["_sig_editor_lama"] = sig_editor
-        st.session_state.pop("docx_bytes_siap", None)
-        st.session_state.pop("zip_semua_peta", None)
-
-    col_exp1, col_exp2, col_exp3 = st.columns([1.3, 1.3, 1])
-    with col_exp1:
-        st.download_button(
-            label="📦 Unduh Paket Lengkap (.zip + Foto)",
-            data=ekspor_paket_tabs_ke_zip(tabs_ai, foto_map),
-            file_name="Paket_Data_Lapangan_Lengkap_AI.zip",
-            mime="application/zip",
-            type="primary",
-            use_container_width=True
+        return ekstrak_lineament_hough(
+            dem_arr, ext_or_b,
+            min_panjang_km=0.6, max_panjang_km=2.5, max_garis=28,
         )
-    with col_exp2:
-        st.download_button(
-            label="📥 Unduh Excel Hasil Auto-Fill AI (.xlsx)",
-            data=ekspor_paket_tabs_ke_excel(tabs_ai),
-            file_name="Hasil_Data_Lapangan_AutoFill_AI.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True
-        )
-    with col_exp3:
-        if st.button("🗑️ Kosongkan Semua Input Data Lapangan", use_container_width=True):
-            for k_pop in ["paket_data_tabs", "paket_foto_map", "last_lapangan_zip", "docx_bytes_siap", "zip_semua_peta", "_sig_editor_lama"]:
-                st.session_state.pop(k_pop, None)
-            st.rerun()
-    st.divider()
-
-# ==============================================================================
-# SIDEBAR UI
-# ==============================================================================
-OPSI_MODE_FORM_WEB = "Input Langsung di Web (Form + Foto Satu per Satu)"
-OPSI_MODE_UPLOAD = "Upload Paket Lapangan (.zip / .xlsx / .csv / .geojson)"
-
-with st.sidebar:
-    st.header("📂 Data Proyek & Survei")
-    nama_proyek = st.text_input("Nama Blok / Proyek", value="Blok Dulupi (Acuan Awal)")
-    uploaded_zip = st.file_uploader("1. Upload Tapak_Proyek.zip (.shp)", type=["zip"])
-
-    mode_float = st.radio(
-        "2. Status Survei / Data Lapangan:",
-        [
-            "Acuan Dulupi",
-            OPSI_MODE_FORM_WEB,
-            OPSI_MODE_UPLOAD,
-            "Belum Survei (Cari Target Otomatis dari Satelit)"
-        ]
-    )
-
-    uploaded_float = None
-    if mode_float == OPSI_MODE_UPLOAD:
-        st.download_button(
-            label="📥 Unduh Template Paket 3-Tab (.zip)",
-            data=buat_template_paket_lapangan_zip(),
-            file_name="Template_Paket_Lapangan_3Tab.zip",
-            mime="application/zip",
-            use_container_width=True
-        )
-        uploaded_float = st.file_uploader(
-            "Upload Paket .zip (Excel 3-Tab + Foto + Garmin) atau File Float (.xlsx/.csv/.geojson)",
-            type=["zip", "xlsx", "xls", "csv", "geojson", "json"]
-        )
-    elif mode_float == OPSI_MODE_FORM_WEB:
-        st.info("Isi titik Float, Tebing (+ foto layar Garmin 76S), atau Profil Tanah satu per satu pada form di layar utama sebelah kanan.")
-
-    st.divider()
-    st.subheader("⚡ Pengaturan Hemat Token & Kuota AI")
-    st.toggle(
-        "Aktifkan Mode Hemat AI & Anti-503",
-        value=True,
-        key="ai_mode_hemat",
-        help="Mengompresi foto ke 768px, memakai model Flash-Lite, membatasi output padat (320 token), menyimpan cache lokal, serta retry otomatis saat server Gemini padat (503)."
-    )
-    jml_cache_ai = len(st.session_state.get("cache_respon_ai", {}))
-    if jml_cache_ai > 0:
-        st.caption(f"💾 Cache AI aktif: **{jml_cache_ai}** hasil tersimpan (0 token jika diproses ulang).")
-
-    st.divider()
-    uploaded_sungai = st.file_uploader(
-        "Opsional: Upload Sungai (.zip .shp / .geojson) dari DEMNAS / BIG",
-        type=["zip", "geojson", "json"]
-    )
-
-    st.divider()
-    layer_pilihan = st.selectbox(
-        "Layer Peta 2D & 3D",
-        [
-            "Mineral Prospectivity Index (MPI Terpadu)",
-            "Peta Geologi & Satuan Batuan Otomatis (ESDM + Satelit)",
-            "Sejarah Struktur: Hierarki Sesar Utama & Rekahan Urat",
-            "Kronologi Lahan: Batuan Tua Terdislokasi vs Penutup Muda",
-            "Struktur Tanah & Saprolit Lempung (SoilGrids)",
-            "Perubahan Bentuk Bumi & Dinamika Sesar (SAR + TPI)",
-            "Indeks Kuarsa / Silika Termal (TIRS + SWIR)",
-            "Indeks Gossan (Iron Oxide)",
-            "Jebakan Aluvial (SPI)"
-        ]
-    )
-    opasitas_2d = st.slider("Opasitas Overlay Peta 2D", 0.0, 1.0, 0.55, 0.05)
-    eksagerasi_3d = st.slider(
-        "Skala Ketinggian 3D (1.0 = Proporsional Google Earth)",
-        min_value=0.5,
-        max_value=5.0,
-        value=1.0,
-        step=0.1,
-        help="1.0x menampilkan tinggi kontur 1:1 sesuai jarak meter asli seperti Google Earth. Geser ke kanan jika ingin mempertegas relief bukit."
-    )
-
-    st.subheader("🗺️ Overlay Jaringan Sungai & Jalan")
-    tampilkan_sungai = st.checkbox("🌊 Tampilkan Sungai Utama & Anak Sungai (Lembah + Optik)", value=True)
-    tampilkan_jalan = st.checkbox("🛣️ Tampilkan Jalan Utama, Jalan Lokal & Setapak", value=True)
-
-    jalankan = st.button("🚀 Jalankan Analisis Presisi 10–15 m", type="primary", use_container_width=True)
-
-    st.divider()
-    if st.button("🚪 Keluar / Kunci Aplikasi", use_container_width=True):
-        st.session_state["terautentikasi"] = False
-        st.session_state["akses_unduh_laporan"] = False
-        st.rerun()
-
-# ==============================================================================
-# PROSES EKSTRAKSI & AUTO-FILL PAKET .ZIP ATAU RENDER FORM INPUT WEB
-# ==============================================================================
-if mode_float == OPSI_MODE_UPLOAD and uploaded_float is not None:
-    if uploaded_float.name.lower().endswith(".zip"):
-        kunci_zip_unik = f"{uploaded_float.name}_{uploaded_float.size}"
-        if st.session_state.get("last_lapangan_zip") != kunci_zip_unik:
-            tabs_ai, fotos_map = ekstrak_paket_lapangan_zip(uploaded_float.read())
-            st.session_state["paket_data_tabs"] = tabs_ai
-            st.session_state["paket_foto_map"] = fotos_map
-            st.session_state["last_lapangan_zip"] = kunci_zip_unik
-elif mode_float == OPSI_MODE_FORM_WEB:
-    render_form_input_lapangan_web()
-
-# ==============================================================================
-# TAMPILKAN HASIL DATA & AUTO-FILL AI LANGSUNG DI WEB
-# ==============================================================================
-tampilkan_panel_hasil_excel_dan_ai()
-
-# ==============================================================================
-# EKSEKUSI PIPELINE UTAMA
-# ==============================================================================
-if jalankan:
-    if uploaded_zip is None and mode_float == "Belum Survei (Cari Target Otomatis dari Satelit)":
-        st.error("Unggah file Tapak_Proyek.zip terlebih dahulu agar sistem bisa memindai geologi & sejarah struktur di dalam wilayah konsesi.")
-        st.stop()
-    if mode_float == OPSI_MODE_UPLOAD and uploaded_float is None:
-        st.error("Silakan unggah paket lapangan (.zip) atau file titik float (.xlsx, .csv, .geojson) pada panel sebelah kiri.")
-        st.stop()
-
-    with st.spinner(f"Memproses analisis resolusi tinggi (10–15 m), hidrologi Priority-Flood & menyusun data untuk {nama_proyek}..."):
-        koneksi_gee(PROJECT_ID_DEFAULT)
-
-        if mode_float == OPSI_MODE_FORM_WEB:
-            tabs_web = st.session_state.get("paket_data_tabs", {})
-            df_web_f = tabs_web.get("1_Data_Float", pd.DataFrame()).copy()
-            has_tbg_tnh = (
-                (not tabs_web.get("2_Singkapan_Tebing", pd.DataFrame()).empty)
-                or (not tabs_web.get("3_Profil_Tanah", pd.DataFrame()).empty)
-            )
-            if df_web_f.empty and not (uploaded_zip is not None and has_tbg_tnh):
-                st.error("Belum ada titik Float yang dimasukkan pada Form Web. Silakan tambahkan minimal 1 titik Float terlebih dahulu (atau unggah Tapak_Proyek.zip jika hanya memiliki data Singkapan Tebing / Profil Tanah).")
-                st.stop()
-
-            if not df_web_f.empty:
-                df_web_f["lat"] = pd.to_numeric(df_web_f["lat"], errors="coerce")
-                df_web_f["lon"] = pd.to_numeric(df_web_f["lon"], errors="coerce")
-                df_float = df_web_f.dropna(subset=["lat", "lon"]).reset_index(drop=True)
-                if df_float.empty:
-                    st.error("Koordinat Latitude/Longitude pada titik Float di Form Web tidak valid.")
-                    st.stop()
-                df_float["foto_b64"] = None
-                df_float["vis_gossan"] = df_float["vis_quartz"] = df_float["vis_sulfide"] = df_float["vis_cu_chl"] = 0.0
-                gdf_float = gpd.GeoDataFrame(
-                    df_float.drop(columns=["foto_b64"], errors="ignore"),
-                    geometry=gpd.points_from_xy(df_float["lon"], df_float["lat"]),
-                    crs="EPSG:4326"
-                )
-            else:
-                df_float = pd.DataFrame()
-                gdf_float = gpd.GeoDataFrame(geometry=[], crs="EPSG:4326")
-        else:
-            df_float, gdf_float = proses_input_float(mode_float, uploaded_float)
-
-        line_1, target_1 = buat_proyeksi_hulu(gdf_float, AZ1, JARAK_HULU)
-        line_2, target_2 = buat_proyeksi_hulu(gdf_float, AZ2, JARAK_HULU)
-
-        tmp_dir = tempfile.mkdtemp()
-        gdf_roi = None
-        if uploaded_zip is not None:
-            zip_path = os.path.join(tmp_dir, "tapak.zip")
-            with open(zip_path, "wb") as f:
-                f.write(uploaded_zip.read())
-            with zipfile.ZipFile(zip_path, "r") as z:
-                z.extractall(tmp_dir)
-            shp_list = [
-                os.path.join(root, f)
-                for root, _, files in os.walk(tmp_dir)
-                for f in files if f.lower().endswith(".shp") and not f.startswith("._")
-            ]
-            if not shp_list:
-                st.error("File .shp tidak ditemukan di dalam arsip .zip yang diunggah.")
-                st.stop()
-            gdf_roi = gpd.read_file(shp_list[0]).to_crs("EPSG:4326")
-            gdf_roi = gdf_roi[gdf_roi.geometry.notnull() & ~gdf_roi.geometry.is_empty].copy()
-            gdf_roi["geometry"] = gpd.GeoSeries.from_wkb(gdf_roi.geometry.to_wkb(output_dimension=2), crs="EPSG:4326").simplify(0.0001)
-            minx, miny, maxx, maxy = gdf_roi.total_bounds
-            roi = ee.Geometry.Rectangle([float(minx), float(miny), float(maxx), float(maxy)])
-            info_roi = f"✅ **{nama_proyek}** — Menggunakan batas poligon dari `{uploaded_zip.name}`"
-        else:
-            roi = geemap.gdf_to_ee(gdf_float).geometry().bounds().buffer(BUFFER_M)
-            info_roi = f"ℹ️ **{nama_proyek}** — Menggunakan area fokus klaster sampel (buffer {BUFFER_M} m, resolusi 10 m)."
-
-        area_km2 = roi.area(10).divide(1e6).getInfo()
-        auto_scale = 10 if area_km2 <= 45.0 else min(15, max(RESOLUSI_M, int(np.ceil(np.sqrt((area_km2 * 1e6) / 650000)))))
-
-        roi_hydro = roi.buffer(1200)
-
-        dem = ee.ImageCollection("COPERNICUS/DEM/GLO30").filterBounds(roi_hydro).select("DEM").mosaic().clip(roi_hydro).unmask(0)
-        slope = ee.Terrain.slope(dem)
-        dem_mean_nb = dem.focal_mean(radius=200, units="meters")
-        tpi_ridge = dem.subtract(dem_mean_nb).abs().rename("TPI_Morfotektonik")
-        terrain_dissection = dem.subtract(dem.focal_mean(radius=90, units="meters")).abs().add(slope.divide(45.0))
-
-        valley_concavity = dem.focal_mean(radius=180, units="meters").subtract(dem).max(0)
-        slope_inv = ee.Image(1.0).divide(slope.add(1.0))
-        spi = valley_concavity.multiply(slope_inv).add(1.0).log().rename("SPI")
-
-        s1_all = (ee.ImageCollection("COPERNICUS/S1_GRD")
-                  .filterBounds(roi)
-                  .filter(ee.Filter.eq("instrumentMode", "IW")))
-        s1_recent = s1_all.filterDate("2024-01-01", "2026-12-20").select(["VV", "VH"])
-        s1_past   = s1_all.filterDate("2018-01-01", "2021-12-31").select(["VV"])
-
-        s1_med = ee.Image(ee.Algorithms.If(
-            s1_recent.size().gt(0),
-            s1_recent.median(),
-            ee.Image.constant([-10, -16]).rename(["VV", "VH"])
-        )).clip(roi).unmask(-10)
-
-        s1_old_vv = ee.Image(ee.Algorithms.If(
-            s1_past.size().gt(0),
-            s1_past.median(),
-            s1_med.select("VV")
-        )).clip(roi).unmask(-10)
-
-        fault_major_orde1 = s1_med.select("VV").focal_mean(radius=360, units="meters").convolve(ee.Kernel.laplacian8()).abs()
-        fracture_minor_orde2 = s1_med.select("VV").focal_mean(radius=60, units="meters").convolve(ee.Kernel.laplacian8()).abs()
-        sar_change = s1_med.select("VV").subtract(s1_old_vv).abs().rename("SAR_Earth_Change")
-        sar_soil_roughness = s1_med.select("VH").subtract(s1_med.select("VV")).rename("SAR_Soil_Structure")
-
+    except TypeError:
         try:
-            sg_clay = ee.Image("projects/soilgrids-isric/clay_mean").clip(roi).unmask(0)
-            soil_clay_deep = sg_clay.select("clay_60-100cm_mean").add(sg_clay.select("clay_15-30cm_mean")).divide(2.0)
+            return ekstrak_lineament_hough(dem_arr, ext_or_b, min_panjang_km=0.9, max_garis=32)
         except Exception:
-            soil_clay_deep = ee.Image.constant(0).clip(roi)
+            return []
+    except Exception:
+        return []
 
-        def mask_s2_scl(img):
-            scl = img.select("SCL")
-            mask = scl.gte(4).And(scl.lte(7))
-            return img.updateMask(mask).divide(10000)
 
-        s2_col = (ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
-                  .filterBounds(roi_hydro)
-                  .filterDate("2024-01-01", "2026-12-20")
-                  .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", 45))
-                  .map(mask_s2_scl))
-        s2_wide = ee.Image(ee.Algorithms.If(
-            s2_col.size().gt(0),
-            s2_col.median(),
-            ee.Image.constant([0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.2, 0.2]).rename(["B2", "B3", "B4", "B8", "B8A", "B11", "B12", "SCL"])
-        )).clip(roi_hydro).unmask(0.1)
-        s2 = s2_wide.clip(roi)
+def _df_titik_valid(df, lon_col="lon", lat_col="lat", kode_cols=("kode_target", "kode", "id")):
+    if df is None or getattr(df, "empty", True):
+        return []
+    if lon_col not in df.columns or lat_col not in df.columns:
+        return []
+    kode_col = next((c for c in kode_cols if c in df.columns), None)
+    out = []
+    for idx, r in df.iterrows():
+        try:
+            lon = float(r[lon_col])
+            lat = float(r[lat_col])
+        except Exception:
+            continue
+        if not (np.isfinite(lon) and np.isfinite(lat)):
+            continue
+        kode = str(r[kode_col]) if kode_col and r[kode_col] is not None else f"ST-{idx+1}"
+        out.append((kode, lon, lat))
+    return out
 
-        mndwi_w = s2_wide.normalizedDifference(["B3", "B11"])
-        ndvi_w  = s2_wide.normalizedDifference(["B8", "B4"])
-        jrc_w   = ee.Image("JRC/GSW1_4/GlobalSurfaceWater").select("occurrence").clip(roi_hydro).unmask(0)
-        valley_w = dem_mean_nb.subtract(dem).gt(1.0).And(slope.lt(14.0))
-        water_wide = (valley_w.And(ndvi_w.lt(0.50).Or(mndwi_w.gt(-0.22)))).Or(mndwi_w.gt(-0.08)).Or(jrc_w.gt(5)).toFloat()
-        water_mask = water_wide.clip(roi).rename("WATER_MASK")
 
-        iron_oxide = s2.select("B4").divide(s2.select("B2").max(0.001)).rename("Iron_Oxide")
-        clay_index = s2.select("B11").divide(s2.select("B12").max(0.001)).rename("Clay_Argillic")
-        indeks_mafik = s2.select("B11").divide(s2.select("B8").max(0.001)).rename("Mafik_Intrusif")
-        indeks_silisik = s2.select("B12").divide(s2.select("B8A").max(0.001)).rename("Silisik_Vulkanik")
-
-        def prep_l89(img):
-            qa = img.select("QA_PIXEL")
-            mask = qa.bitwiseAnd(1 << 3).eq(0).And(qa.bitwiseAnd(1 << 4).eq(0))
-            optical = img.select(["SR_B6", "SR_B7"]).multiply(0.0000275).add(-0.2)
-            thermal = img.select(["ST_B10"]).multiply(0.00341802).add(149.0)
-            return optical.addBands(thermal).updateMask(mask)
-
-        l89_col = (ee.ImageCollection("LANDSAT/LC08/C02/T1_L2")
-                   .merge(ee.ImageCollection("LANDSAT/LC09/C02/T1_L2"))
-                   .filterBounds(roi)
-                   .filterDate("2023-01-01", "2026-12-20")
-                   .filter(ee.Filter.lt("CLOUD_COVER", 50))
-                   .map(prep_l89))
-        l89 = ee.Image(ee.Algorithms.If(
-            l89_col.size().gt(0),
-            l89_col.median(),
-            ee.Image.constant([0.2, 0.2, 298.0]).rename(["SR_B6", "SR_B7", "ST_B10"])
-        )).clip(roi).unmask(0.2)
-        silica_thermal = l89.select("SR_B7").divide(l89.select("SR_B6").max(0.001)).multiply(l89.select("ST_B10").divide(300.0)).rename("Silica_Thermal")
-
-        def norm_ee(img, region, scale=auto_scale):
-            img_clean = img.rename("val").unmask(0)
-            stats = img_clean.reduceRegion(ee.Reducer.percentile([2, 98]), region, scale, maxPixels=1e8, bestEffort=True)
-            p2 = ee.Number(ee.Algorithms.If(stats.contains("val_p2"), stats.get("val_p2"), 0))
-            p98 = ee.Number(ee.Algorithms.If(stats.contains("val_p98"), stats.get("val_p98"), 1))
-            diff = p98.subtract(p2)
-            safe_diff = ee.Number(ee.Algorithms.If(diff.abs().lt(1e-6), 1.0, diff))
-            return img_clean.subtract(p2).divide(safe_diff).clamp(0, 1)
-
-        iron_n    = norm_ee(iron_oxide, roi)
-        clay_n    = norm_ee(clay_index, roi)
-        silica_n  = norm_ee(silica_thermal, roi)
-        f1_n      = norm_ee(fault_major_orde1, roi)
-        f2_n      = norm_ee(fracture_minor_orde2, roi)
-        struct_n  = f1_n.multiply(0.45).add(f2_n.multiply(0.35)).add(f1_n.multiply(f2_n).sqrt().multiply(0.20))
-        deform_n  = norm_ee(sar_change, roi).multiply(0.6).add(norm_ee(tpi_ridge, roi).multiply(0.4))
-        soil_n    = norm_ee(soil_clay_deep, roi).multiply(0.65).add(norm_ee(sar_soil_roughness, roi).multiply(0.35))
-        history_n = norm_ee(terrain_dissection, roi).multiply(0.65).add(soil_n.multiply(0.35))
-
-        spi_n     = norm_ee(spi.clip(roi).add(water_mask.multiply(1.5)), roi)
-        mafik_n   = norm_ee(indeks_mafik, roi)
-        silisik_n = norm_ee(indeks_silisik, roi)
-
-        peta_litologi = mafik_n.lt(silisik_n).add(1).rename("Litologi").clip(roi)
-        zona_kontak = peta_litologi.convolve(ee.Kernel.laplacian8()).abs().gt(0).focal_max(radius=45, units="meters")
-        kontak_n = zona_kontak.unmask(0).toFloat()
-
-        if not gdf_float.empty:
-            ee_targets = geemap.gdf_to_ee(pd.concat([target_1, target_2]))
-            dist_target = ee_targets.distance(500).unmask(500)
-            prox_n = ee.Image(500).subtract(dist_target).divide(500).clamp(0, 1)
-            eff_w_prox = W_PROX
-        else:
-            prox_n = ee.Image.constant(0)
-            eff_w_prox = 0.0
-
-        total_w = max(W_IRON + W_CLAY + W_SILICA + W_STRUCT + W_HISTORY + W_DEFORM + W_SOIL + W_KONTAK + eff_w_prox, 0.001)
-        mpi = (iron_n.multiply(W_IRON)
-               .add(clay_n.multiply(W_CLAY))
-               .add(silica_n.multiply(W_SILICA))
-               .add(struct_n.multiply(W_STRUCT))
-               .add(history_n.multiply(W_HISTORY))
-               .add(deform_n.multiply(W_DEFORM))
-               .add(soil_n.multiply(W_SOIL))
-               .add(kontak_n.multiply(W_KONTAK))
-               .add(prox_n.multiply(eff_w_prox))).divide(total_w).rename("MPI").clip(roi)
-
-        stack = ee.Image.cat([
-            dem.clip(roi).toFloat().rename("DEM"),
-            mpi.toFloat().rename("MPI"),
-            peta_litologi.toFloat().rename("LITOLOGI"),
-            iron_n.toFloat().rename("IRON"),
-            spi_n.toFloat().rename("SPI"),
-            clay_n.toFloat().rename("CLAY"),
-            silica_n.toFloat().rename("SILICA"),
-            deform_n.toFloat().rename("DEFORM"),
-            soil_n.toFloat().rename("SOIL"),
-            struct_n.toFloat().rename("STRUCT_HIER"),
-            history_n.toFloat().rename("CHRONO_AGE"),
-            f1_n.toFloat().rename("FAULT_ORDE1"),
-            water_mask.toFloat().rename("WATER_MASK")
-        ]).unmask(0)
-
-        tif_path = os.path.join(tmp_dir, "Hasil_Prospeksi_Geologi_Presisi10m.tif")
-        geemap.ee_export_image(stack, filename=tif_path, scale=auto_scale, region=roi, file_per_band=False)
-
-        if not os.path.exists(tif_path):
-            url = stack.getDownloadURL({"scale": max(15, auto_scale), "region": roi, "format": "GEO_TIFF"})
-            urllib.request.urlretrieve(url, tif_path)
-
-        hydro_stack = ee.Image.cat([dem.toFloat().rename("DEM_W"), water_wide.toFloat().rename("WAT_W")]).unmask(0)
-        hydro_tif = os.path.join(tmp_dir, "Hydro_Buffer.tif")
-        geemap.ee_export_image(hydro_stack, filename=hydro_tif, scale=max(15, auto_scale), region=roi_hydro, file_per_band=False)
-
-        with rasterio.open(tif_path) as src:
-            dem_arr     = src.read(1)
-            mpi_arr     = src.read(2)
-            lit_arr     = src.read(3)
-            iron_arr    = src.read(4)
-            spi_arr     = src.read(5)
-            clay_arr    = src.read(6)
-            silica_arr  = src.read(7)
-            deform_arr  = src.read(8)
-            soil_arr    = src.read(9)
-            struct_arr  = src.read(10)
-            history_arr = src.read(11)
-            fault1_arr  = src.read(12)
-            water_arr   = src.read(13)
-            transform   = src.transform
-            bounds      = src.bounds
-
-        with open(tif_path, "rb") as f_tif:
-            tif_bytes = f_tif.read()
-
-        geo_grid, df_geologi_auto = ambil_geologi_otomatis_esdm_dan_satelit(
-            bounds, area_km2, lit_arr, clay_arr, silica_arr, spi_arr, history_arr
-        )
-
-        jaringan_osm = ambil_jaringan_jalan_dan_sungai_osm(bounds)
-        if os.path.exists(hydro_tif):
-            with rasterio.open(hydro_tif) as hsrc:
-                jaringan_alur_dem = ekstrak_alur_sungai_dem_halus(hsrc.read(1), hsrc.read(2), hsrc.transform, max(15, auto_scale))
-        else:
-            jaringan_alur_dem = ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, auto_scale)
-
-        if not df_float.empty:
-            df_outcrop, gdf_outcrop, jalur_lacak = lacak_singkapan_berbasis_data(
-                df_float, dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, history_arr, lit_arr, transform, auto_scale
-            )
-            df_recon, df_trap, df_all_targets, gdf_all_targets = pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), gpd.GeoDataFrame()
-        else:
-            df_outcrop, gdf_outcrop, jalur_lacak = pd.DataFrame(), gpd.GeoDataFrame(), []
-            df_recon, df_trap, df_all_targets, gdf_all_targets = deteksi_target_belum_survei(
-                dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, history_arr, spi_arr, lit_arr, transform, auto_scale
-            )
-
-        st.session_state.pop("docx_bytes_siap", None)
-        st.session_state.pop("docx_filename_siap", None)
-        st.session_state.pop("zip_semua_peta", None)
-
-        st.session_state["hasil_prospeksi"] = {
-            "nama_proyek": nama_proyek,
-            "info_roi": info_roi,
-            "gdf_roi": gdf_roi,
-            "area_km2": area_km2,
-            "auto_scale": auto_scale,
-            "dem_arr": dem_arr,
-            "mpi_arr": mpi_arr,
-            "lit_arr": lit_arr,
-            "geo_grid": geo_grid,
-            "df_geologi_auto": df_geologi_auto,
-            "iron_arr": iron_arr,
-            "spi_arr": spi_arr,
-            "clay_arr": clay_arr,
-            "silica_arr": silica_arr,
-            "deform_arr": deform_arr,
-            "soil_arr": soil_arr,
-            "struct_arr": struct_arr,
-            "history_arr": history_arr,
-            "water_arr": water_arr,
-            "jaringan_osm": jaringan_osm,
-            "jaringan_alur_pflood_v5": jaringan_alur_dem,
-            "transform": transform,
-            "bounds": bounds,
-            "df_float": df_float,
-            "gdf_float": gdf_float,
-            "df_outcrop": df_outcrop,
-            "gdf_outcrop": gdf_outcrop,
-            "jalur_lacak": jalur_lacak,
-            "df_recon": df_recon,
-            "df_trap": df_trap,
-            "df_all_targets": df_all_targets,
-            "gdf_all_targets": gdf_all_targets,
-            "tif_bytes": tif_bytes
-        }
-
-# ==============================================================================
-# TAMPILAN VISUALISASI INTERAKTIF, PIN TEBING & TANAH DI 2D/3D & EKSPOR DOKUMEN
-# ==============================================================================
-if "hasil_prospeksi" in st.session_state:
-    res = st.session_state["hasil_prospeksi"]
-    st.info(res["info_roi"])
-    st.caption(f"Luas area analisis: **{res['area_km2']:.2f} km²** | Resolusi efektif presisi tinggi: **{res['auto_scale']} m** | 13-Band Geologi Otomatis, Hidrologi Priority-Flood & Auto-Fill Vision AI + Garmin 76S")
-
-    dem_arr         = res["dem_arr"]
-    mpi_arr         = res["mpi_arr"]
-    lit_arr         = res["lit_arr"]
-    iron_arr        = res["iron_arr"]
-    spi_arr         = res["spi_arr"]
-    clay_arr        = res.get("clay_arr", np.zeros_like(dem_arr))
-    silica_arr      = res["silica_arr"]
-    deform_arr      = res["deform_arr"]
-    soil_arr        = res["soil_arr"]
-    struct_arr      = res["struct_arr"]
-    history_arr     = res["history_arr"]
-    water_arr       = res.get("water_arr", np.zeros_like(dem_arr))
-    transform       = res["transform"]
-    bounds          = res["bounds"]
-    df_float        = res["df_float"].copy()
-    gdf_float       = res["gdf_float"]
-    df_outcrop      = res["df_outcrop"].copy()
-    gdf_outcrop     = res["gdf_outcrop"]
-    jalur_lacak     = res["jalur_lacak"]
-    df_recon        = res["df_recon"].copy()
-    df_trap         = res["df_trap"].copy()
-    df_all_targets  = res["df_all_targets"].copy()
-    gdf_all_targets = res["gdf_all_targets"]
-
-    df_tebing_map = pd.DataFrame()
-    df_tanah_map = pd.DataFrame()
-    if "paket_data_tabs" in st.session_state and st.session_state["paket_data_tabs"]:
-        tabs_ai_sync = st.session_state["paket_data_tabs"]
-        if "1_Data_Float" in tabs_ai_sync and not df_float.empty and len(tabs_ai_sync["1_Data_Float"]) == len(df_float):
-            for col_sync in ["litologi", "kebulatan", "bobot", "interpretasi_ai"]:
-                if col_sync in tabs_ai_sync["1_Data_Float"].columns:
-                    df_float[col_sync] = tabs_ai_sync["1_Data_Float"][col_sync].values
-        if "2_Singkapan_Tebing" in tabs_ai_sync and not tabs_ai_sync["2_Singkapan_Tebing"].empty:
-            df_tbg_tmp = tabs_ai_sync["2_Singkapan_Tebing"].copy()
-            df_tbg_tmp["lat"] = pd.to_numeric(df_tbg_tmp["lat"], errors="coerce")
-            df_tbg_tmp["lon"] = pd.to_numeric(df_tbg_tmp["lon"], errors="coerce")
-            df_tebing_map = df_tbg_tmp.dropna(subset=["lat", "lon"]).reset_index(drop=True)
-        if "3_Profil_Tanah" in tabs_ai_sync and not tabs_ai_sync["3_Profil_Tanah"].empty:
-            df_tnh_tmp = tabs_ai_sync["3_Profil_Tanah"].copy()
-            df_tnh_tmp["lat"] = pd.to_numeric(df_tnh_tmp["lat"], errors="coerce")
-            df_tnh_tmp["lon"] = pd.to_numeric(df_tnh_tmp["lon"], errors="coerce")
-            df_tanah_map = df_tnh_tmp.dropna(subset=["lat", "lon"]).reset_index(drop=True)
-
-    jaringan_osm = res.get("jaringan_osm") or ambil_jaringan_jalan_dan_sungai_osm(bounds)
-    jaringan_alur_dem = res.get("jaringan_alur_pflood_v5") or ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, res["auto_scale"])
-    sungai_up_lon, sungai_up_lat = baca_sungai_upload(uploaded_sungai)
-
-    if "geo_grid" in res and "df_geologi_auto" in res:
-        geo_grid = res["geo_grid"]
-        df_geologi_auto = res["df_geologi_auto"]
+def _anotasi_stasiun_anti_tumpuk(ax, titik_list, bounds=None):
+    if not titik_list:
+        return
+    if bounds is not None:
+        left, right, bottom, top = _normalize_bounds(bounds)
+        span = max(right - left, top - bottom, 1e-4)
     else:
-        geo_grid, df_geologi_auto = ambil_geologi_otomatis_esdm_dan_satelit(
-            bounds, res["area_km2"], lit_arr, clay_arr, silica_arr, spi_arr, history_arr
-        )
+        xlim = ax.get_xlim()
+        ylim = ax.get_ylim()
+        span = max(abs(xlim[1] - xlim[0]), abs(ylim[1] - ylim[0]), 1e-4)
 
-    if not df_outcrop.empty:
-        df_outcrop = gabungkan_outcrop_berdekatan(df_outcrop, radius_gabung_m=40.0)
-        gdf_outcrop = gpd.GeoDataFrame(
-            df_outcrop.drop(columns=["foto_b64"], errors="ignore"),
-            geometry=gpd.points_from_xy(df_outcrop["lon_target"], df_outcrop["lat_target"]),
-            crs="EPSG:4326"
-        )
-
-    rows, cols = dem_arr.shape
-    xs = np.arange(cols) * transform.a + transform.c
-    ys = np.arange(rows) * transform.e + transform.f
-    X, Y = np.meshgrid(xs, ys)
-
-    persen_batuan_tua = float(np.mean(history_arr >= 0.52) * 100.0)
-    persen_simpul_sesar = float(np.mean(struct_arr >= 0.60) * 100.0)
-
-    if layer_pilihan == "Mineral Prospectivity Index (MPI Terpadu)":
-        color_arr, cscale, clabel = mpi_arr, "Turbo", "Skor Prospeksi Terpadu (MPI)"
-    elif layer_pilihan == "Peta Geologi & Satuan Batuan Otomatis (ESDM + Satelit)":
-        color_arr, cscale, clabel = geo_grid, [[0, "#2ecc71"], [0.33, "#e67e22"], [0.66, "#e74c3c"], [1.0, "#f1c40f"]], "1:Intrusif | 2:Vulkanik | 3:Alterasi | 4:Aluvial"
-    elif layer_pilihan == "Sejarah Struktur: Hierarki Sesar Utama & Rekahan Urat":
-        color_arr, cscale, clabel = struct_arr, "Inferno", "Intensitas Sesar Orde-1 & Orde-2"
-    elif layer_pilihan == "Kronologi Lahan: Batuan Tua Terdislokasi vs Penutup Muda":
-        color_arr, cscale, clabel = history_arr, "Viridis", "Indeks Umur Dislokasi Batuan"
-    elif layer_pilihan == "Struktur Tanah & Saprolit Lempung (SoilGrids)":
-        color_arr, cscale, clabel = soil_arr, "YlOrBr", "Indeks Saprolit / Lempung Tanah"
-    elif layer_pilihan == "Perubahan Bentuk Bumi & Dinamika Sesar (SAR + TPI)":
-        color_arr, cscale, clabel = deform_arr, "Magma", "Anomali Perubahan Bentuk Bumi & Sesar"
-    elif layer_pilihan == "Indeks Kuarsa / Silika Termal (TIRS + SWIR)":
-        color_arr, cscale, clabel = silica_arr, "Plasma", "Indeks Silika / Kuarsa Dalam"
-    elif layer_pilihan == "Indeks Gossan (Iron Oxide)":
-        color_arr, cscale, clabel = iron_arr, "YlOrRd", "Indeks Gossan"
-    else:
-        color_arr, cscale, clabel = spi_arr, "Blues", "Indeks Jebakan Aluvial (SPI)"
-
-    def ambil_elevasi_murni(lons, lats):
-        z_vals = []
-        for lo, la in zip(lons, lats):
-            if lo is None or la is None:
-                z_vals.append(None)
-                continue
-            c = int(np.clip((lo - transform.c) / transform.a, 0, cols - 1))
-            r = int(np.clip((la - transform.f) / transform.e, 0, rows - 1))
-            z_vals.append(float(dem_arr[r, c]))
-        return z_vals
-
-    has_float = not df_float.empty
-    if has_float:
-        if "kebulatan" not in df_float.columns:
-            df_float["kebulatan"] = [standarisasi_kebulatan(None, l) for l in df_float["litologi"]]
-        df_float["elev_dem"] = ambil_elevasi_murni(df_float["lon"], df_float["lat"])
-        df_float["elev_z"] = df_float["elev_dem"] + 4.0
-        df_outcrop["elev_z"] = df_outcrop["elev_target"] + 4.0
-        center_lat = float(df_float["lat"].mean())
-        center_lon = float(df_float["lon"].mean())
-        mineral_dominan = df_outcrop["tipe_endapan"].mode()[0] if not df_outcrop.empty else "-"
-    else:
-        center_lat = float((bounds.top + bounds.bottom) / 2.0)
-        center_lon = float((bounds.left + bounds.right) / 2.0)
-        mineral_dominan = df_recon["tipe_endapan"].mode()[0] if not df_recon.empty else "Anomali Satelit"
-
-    if not df_tebing_map.empty:
-        df_tebing_map["elev_dem"] = ambil_elevasi_murni(df_tebing_map["lon"], df_tebing_map["lat"])
-    if not df_tanah_map.empty:
-        df_tanah_map["elev_dem"] = ambil_elevasi_murni(df_tanah_map["lon"], df_tanah_map["lat"])
-
-    titik_sorot_tabel = None
-    if has_float and "tabel_target_outcrop" in st.session_state:
-        sel_rows = st.session_state["tabel_target_outcrop"].get("selection", {}).get("rows", [])
-        if sel_rows and sel_rows[0] < len(df_outcrop):
-            r_sel = df_outcrop.iloc[sel_rows[0]]
-            titik_sorot_tabel = {
-                "kode": str(r_sel["kode_target"]),
-                "lat": float(r_sel["lat_target"]),
-                "lon": float(r_sel["lon_target"]),
-                "elev": float(r_sel["elev_target"]),
-                "ket": f"{r_sel['mineral_target']} (dari {r_sel['sumber_float']})"
-            }
-    elif (not has_float) and "tabel_target_recon" in st.session_state:
-        sel_rows = st.session_state["tabel_target_recon"].get("selection", {}).get("rows", [])
-        if sel_rows and sel_rows[0] < len(df_all_targets):
-            r_sel = df_all_targets.iloc[sel_rows[0]]
-            titik_sorot_tabel = {
-                "kode": str(r_sel["kode_target"]),
-                "lat": float(r_sel["lat"]),
-                "lon": float(r_sel["lon"]),
-                "elev": float(r_sel["elevasi_mdpl"]),
-                "ket": f"{r_sel['jenis_titik']} — {r_sel['potensi_mineral']}"
-            }
-
-    if titik_sorot_tabel is not None:
-        st.success(
-            f"📍 **Titik Terpilih dari Tabel:** **{titik_sorot_tabel['kode']}** | "
-            f"Koordinat: `{titik_sorot_tabel['lat']:.6f}, {titik_sorot_tabel['lon']:.6f}` | "
-            f"Elevasi: **{titik_sorot_tabel['elev']:.1f} mdpl** — {titik_sorot_tabel['ket']} "
-            f"*(Ditandai ⭐ kuning terang pada Peta 2D & Model 3D di bawah)*"
-        )
-
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Batuan Tua Terdislokasi (Terbuka)", f"{persen_batuan_tua:.1f} % Area")
-    m2.metric("Zona Simpul Sesar Orde-1 & Orde-2", f"{persen_simpul_sesar:.1f} % Area")
-    m3.metric("Luas Zona Prioritas (MPI > 0.60)", f"{float(np.mean(mpi_arr > 0.60) * res['area_km2']):.2f} km²")
-    m4.metric("Tipe Mineralisasi Dominan", mineral_dominan)
-
-    st.subheader("📐 Penampang Melintang (Cross-Section) & Alat Ukur Jarak / Kedalaman (Meter)")
-
-    opsi_fokus = {}
-    meta_fokus = {}
-    if has_float:
-        for kl in df_float["klaster"].dropna().unique().tolist():
-            sub_k = df_float[df_float["klaster"] == kl]
-            sub_o = df_outcrop[df_outcrop["klaster"] == kl]
-            label_opsi = f"Klaster: {kl} ({len(sub_k)} float, {len(sub_o)} singkapan unik)"
-            opsi_fokus[label_opsi] = (float(sub_k["lat"].mean()), float(sub_k["lon"].mean()))
-            meta_fokus[label_opsi] = {"tipe": "klaster", "nilai": kl}
-        for _, r_oc in df_outcrop.iterrows():
-            label_opsi = f"Target Singkapan: {r_oc['kode_target']} (dari {r_oc['sumber_float']})"
-            opsi_fokus[label_opsi] = (float(r_oc["lat_target"]), float(r_oc["lon_target"]))
-            meta_fokus[label_opsi] = {"tipe": "outcrop", "nilai": r_oc["kode_target"], "klaster": r_oc["klaster"]}
-    else:
-        for _, r_rc in df_recon.iterrows():
-            label_opsi = f"{r_rc['kode_target']} — {r_rc['klaster_zona']}"
-            opsi_fokus[label_opsi] = (float(r_rc["lat"]), float(r_rc["lon"]))
-            meta_fokus[label_opsi] = {"tipe": "recon", "nilai": r_rc["kode_target"]}
-        for _, r_tr in df_trap.iterrows():
-            label_opsi = f"{r_tr['kode_target']} — {r_tr['klaster_zona']}"
-            opsi_fokus[label_opsi] = (float(r_tr["lat"]), float(r_tr["lon"]))
-            meta_fokus[label_opsi] = {"tipe": "trap", "nilai": r_tr["kode_target"]}
-
-    opsi_fokus["Geser Garis Sayatan Bebas (Manual Slider)"] = (center_lat, center_lon)
-    meta_fokus["Geser Garis Sayatan Bebas (Manual Slider)"] = {"tipe": "semua", "nilai": None}
-
-    col_cs1, col_cs2, col_cs3 = st.columns([1.8, 1.3, 1.1])
-    with col_cs1:
-        pilihan_sayatan = st.selectbox(
-            "Pilih Klaster / Titik Target untuk Disayat:",
-            list(opsi_fokus.keys())
-        )
-    with col_cs2:
-        arah_sayatan = st.radio(
-            "Mode Garis Sayatan:",
-            ["Sayatan Langsung Titik A ➡️ Titik B (Akurat Morfologi)", "Barat ↔ Timur (Potong Latitude)", "Selatan ↔ Utara (Potong Longitude)"]
-        )
-    with col_cs3:
-        mode_zoom_cs = st.radio(
-            "🔍 Fokus Zoom:",
-            ["Zoom Detail ke Titik Terpilih", "Seluruh Panjang Tapak"]
-        )
-
-    lat_fokus, lon_fokus = opsi_fokus[pilihan_sayatan]
-    info_pilihan = meta_fokus[pilihan_sayatan]
-
-    if pilihan_sayatan == "Geser Garis Sayatan Bebas (Manual Slider)" and arah_sayatan != "Sayatan Langsung Titik A ➡️ Titik B (Akurat Morfologi)":
-        if arah_sayatan == "Barat ↔ Timur (Potong Latitude)":
-            lat_fokus = st.slider(
-                "Geser Posisi Garis Sayatan (Selatan ↔ Utara):",
-                float(bounds.bottom), float(bounds.top), center_lat, format="%.5f"
-            )
-        else:
-            lon_fokus = st.slider(
-                "Geser Posisi Garis Sayatan (Barat ↔ Timur):",
-                float(bounds.left), float(bounds.right), center_lon, format="%.5f"
-            )
-
-    meter_per_deg_lat = 111132.0
-    meter_per_deg_lon = 111320.0 * float(np.cos(np.radians(lat_fokus)))
-
-    semua_titik_ukur = {}
-    if has_float:
-        if info_pilihan["tipe"] == "klaster":
-            df_flt_plot = df_float[df_float["klaster"] == info_pilihan["nilai"]].copy()
-            df_out_plot = df_outcrop[df_outcrop["klaster"] == info_pilihan["nilai"]].copy()
-        elif info_pilihan["tipe"] == "outcrop":
-            df_flt_plot = df_float[df_float["klaster"] == info_pilihan["klaster"]].copy()
-            df_out_plot = df_outcrop[df_outcrop["klaster"] == info_pilihan["klaster"]].copy()
-        else:
-            df_flt_plot = df_float.copy()
-            df_out_plot = df_outcrop.copy()
-
-        for _, rf in df_flt_plot.iterrows():
-            c_idx = int(np.clip((rf["lon"] - transform.c) / transform.a, 0, cols - 1))
-            r_idx = int(np.clip((rf["lat"] - transform.f) / transform.e, 0, rows - 1))
-            elev_pt = float(dem_arr[r_idx, c_idx])
-            soil_pt = float(soil_arr[r_idx, c_idx])
-            mpi_pt  = float(mpi_arr[r_idx, c_idx])
-            semua_titik_ukur[f"🔴 {rf['id']} ({rf['kebulatan']} — {elev_pt:.1f} mdpl)"] = {
-                "kode": rf["id"],
-                "jenis": "Float",
-                "lat": float(rf["lat"]),
-                "lon": float(rf["lon"]),
-                "elev_dem": elev_pt,
-                "sap_m": round(4.0 + soil_pt * 12.0, 1),
-                "bed_m": round(18.0 + (1.0 - mpi_pt) * 35.0, 1)
-            }
-        for _, ro in df_out_plot.iterrows():
-            c_idx = int(np.clip((ro["lon_target"] - transform.c) / transform.a, 0, cols - 1))
-            r_idx = int(np.clip((ro["lat_target"] - transform.f) / transform.e, 0, rows - 1))
-            elev_pt = float(dem_arr[r_idx, c_idx])
-            soil_pt = float(soil_arr[r_idx, c_idx])
-            mpi_pt  = float(mpi_arr[r_idx, c_idx])
-            semua_titik_ukur[f"🎯 {ro['kode_target']} (Singkapan {elev_pt:.1f} mdpl — dari {ro['sumber_float']})"] = {
-                "kode": ro["kode_target"],
-                "jenis": "Singkapan",
-                "lat": float(ro["lat_target"]),
-                "lon": float(ro["lon_target"]),
-                "elev_dem": elev_pt,
-                "sap_m": round(4.0 + soil_pt * 12.0, 1),
-                "bed_m": round(18.0 + (1.0 - mpi_pt) * 35.0, 1)
-            }
-    else:
-        if info_pilihan["tipe"] == "recon" and not df_recon.empty:
-            df_tgt_plot = df_recon[df_recon["kode_target"] == info_pilihan["nilai"]].copy()
-        elif info_pilihan["tipe"] == "trap" and not df_trap.empty:
-            df_tgt_plot = df_trap[df_trap["kode_target"] == info_pilihan["nilai"]].copy()
-        else:
-            df_tgt_plot = df_all_targets.copy()
-
-        for _, rtg in df_tgt_plot.iterrows():
-            c_idx = int(np.clip((rtg["lon"] - transform.c) / transform.a, 0, cols - 1))
-            r_idx = int(np.clip((rtg["lat"] - transform.f) / transform.e, 0, rows - 1))
-            elev_pt = float(dem_arr[r_idx, c_idx])
-            soil_pt = float(soil_arr[r_idx, c_idx])
-            mpi_pt  = float(mpi_arr[r_idx, c_idx])
-            semua_titik_ukur[f"🎯 {rtg['kode_target']} ({elev_pt:.1f} mdpl)"] = {
-                "kode": rtg["kode_target"],
-                "jenis": "Target Survei",
-                "lat": float(rtg["lat"]),
-                "lon": float(rtg["lon"]),
-                "elev_dem": elev_pt,
-                "sap_m": round(4.0 + soil_pt * 12.0, 1),
-                "bed_m": round(18.0 + (1.0 - mpi_pt) * 35.0, 1)
-            }
-
-    daftar_label_titik = list(semua_titik_ukur.keys())
-    hasil_ukur_bebas = None
-    if len(daftar_label_titik) >= 2:
-        col_u1, col_u2 = st.columns(2)
-        with col_u1:
-            titik_a_label = st.selectbox("📏 Ukur Dari Titik Awal (A):", daftar_label_titik, index=0)
-        with col_u2:
-            default_idx_b = min(len(daftar_label_titik) - 1, len(df_flt_plot) if has_float and len(df_flt_plot) < len(daftar_label_titik) else 1)
-            titik_b_label = st.selectbox("📏 Hingga Titik Tujuan (B):", daftar_label_titik, index=default_idx_b)
-
-        pt_a = semua_titik_ukur[titik_a_label]
-        pt_b = semua_titik_ukur[titik_b_label]
-
-        d_lat_m = (pt_b["lat"] - pt_a["lat"]) * meter_per_deg_lat
-        d_lon_m = (pt_b["lon"] - pt_a["lon"]) * meter_per_deg_lon
-        jarak_peta_m = float(np.hypot(d_lat_m, d_lon_m))
-        dz_elev_m = pt_b["elev_dem"] - pt_a["elev_dem"]
-        jarak_3d_m = float(np.hypot(jarak_peta_m, dz_elev_m))
-        sudut_kemiringan = float(np.degrees(np.arctan2(dz_elev_m, max(jarak_peta_m, 0.1))))
-
-        hasil_ukur_bebas = {
-            "pt_a": pt_a,
-            "pt_b": pt_b,
-            "jarak_peta_m": jarak_peta_m,
-            "dz_elev_m": dz_elev_m,
-            "jarak_3d_m": jarak_3d_m,
-            "sudut_kemiringan": sudut_kemiringan
-        }
-
-    if arah_sayatan == "Sayatan Langsung Titik A ➡️ Titik B (Akurat Morfologi)" and hasil_ukur_bebas is not None:
-        pa, pb = hasil_ukur_bebas["pt_a"], hasil_ukur_bebas["pt_b"]
-        dlat = pb["lat"] - pa["lat"]
-        dlon = pb["lon"] - pa["lon"]
-        norm_deg = max(float(np.hypot(dlat, dlon)), 1e-7)
-        ux, uy = dlon / norm_deg, dlat / norm_deg
-
-        pad_deg = 250.0 / 111132.0
-        lon_start, lat_start = pa["lon"] - ux * pad_deg, pa["lat"] - uy * pad_deg
-        lon_end, lat_end     = pb["lon"] + ux * pad_deg, pb["lat"] + uy * pad_deg
-
-        n_steps = 160
-        lons_line = np.linspace(lon_start, lon_end, n_steps)
-        lats_line = np.linspace(lat_start, lat_end, n_steps)
-
-        profil_sumbu_m = np.hypot((lons_line - lon_start) * meter_per_deg_lon, (lats_line - lat_start) * meter_per_deg_lat)
-        profil_elev, profil_mpi, profil_soil = [], [], []
-        for lo, la in zip(lons_line, lats_line):
-            ci = int(np.clip((lo - transform.c) / transform.a, 0, cols - 1))
-            ri = int(np.clip((la - transform.f) / transform.e, 0, rows - 1))
-            profil_elev.append(float(dem_arr[ri, ci]))
-            profil_mpi.append(float(mpi_arr[ri, ci]))
-            profil_soil.append(float(soil_arr[ri, ci]))
-
-        profil_elev = np.array(profil_elev)
-        profil_mpi  = np.array(profil_mpi)
-        profil_soil = np.array(profil_soil)
-
-        label_sumbu_x = f"Jarak Penampang Miring {pa['kode']} ➡️ {pb['kode']} (meter)"
-        sayatan_lons = [lon_start, lon_end]
-        sayatan_lats = [lat_start, lat_end]
-
-        def proyeksi_titik_ke_sayatan_m(lat_p, lon_p):
-            vx = (lon_p - lon_start) * meter_per_deg_lon
-            vy = (lat_p - lat_start) * meter_per_deg_lat
-            dx_ab = (pb["lon"] - pa["lon"]) * meter_per_deg_lon
-            dy_ab = (pb["lat"] - pa["lat"]) * meter_per_deg_lat
-            len_ab = max(float(np.hypot(dx_ab, dy_ab)), 1e-5)
-            return float((vx * dx_ab + vy * dy_ab) / len_ab)
-
-    elif arah_sayatan == "Barat ↔ Timur (Potong Latitude)":
-        row_idx = int(np.clip((lat_fokus - transform.f) / transform.e, 0, rows - 1))
-        profil_deg = xs
-        deg_asal = float(xs.min())
-        skala_m = meter_per_deg_lon
-        profil_sumbu_m = (profil_deg - deg_asal) * skala_m
-        profil_elev = dem_arr[row_idx, :]
-        profil_mpi = mpi_arr[row_idx, :]
-        profil_soil = soil_arr[row_idx, :]
-        label_sumbu_x = f"Jarak Sayatan Barat ➡️ Timur (meter) | Latitude {lat_fokus:.5f}°"
-        sayatan_lons = [float(bounds.left), float(bounds.right)]
-        sayatan_lats = [lat_fokus, lat_fokus]
-
-        def proyeksi_titik_ke_sayatan_m(lat_p, lon_p):
-            return float((lon_p - deg_asal) * skala_m)
-    else:
-        col_idx = int(np.clip((lon_fokus - transform.c) / transform.a, 0, cols - 1))
-        profil_deg = ys[::-1] if ys[0] > ys[-1] else ys
-        deg_asal = float(profil_deg.min())
-        skala_m = meter_per_deg_lat
-        profil_sumbu_m = (profil_deg - deg_asal) * skala_m
-        profil_elev = dem_arr[::-1, col_idx] if ys[0] > ys[-1] else dem_arr[:, col_idx]
-        profil_mpi = mpi_arr[::-1, col_idx] if ys[0] > ys[-1] else mpi_arr[:, col_idx]
-        profil_soil = soil_arr[::-1, col_idx] if ys[0] > ys[-1] else soil_arr[:, col_idx]
-        label_sumbu_x = f"Jarak Sayatan Selatan ➡️ Utara (meter) | Longitude {lon_fokus:.5f}°"
-        sayatan_lons = [lon_fokus, lon_fokus]
-        sayatan_lats = [float(bounds.bottom), float(bounds.top)]
-
-        def proyeksi_titik_ke_sayatan_m(lat_p, lon_p):
-            return float((lat_p - deg_asal) * skala_m)
-
-    batas_kiri_m, batas_kanan_m = float(profil_sumbu_m.min()), float(profil_sumbu_m.max())
-    batas_saprolit = profil_elev - (4.0 + profil_soil * 12.0)
-    estimasi_zona_bawah = profil_elev - (18.0 + (1.0 - profil_mpi) * 35.0)
-
-    fig_cs = go.Figure()
-    fig_cs.add_trace(go.Scatter(
-        x=profil_sumbu_m, y=profil_elev, fill="tozeroy",
-        name="Permukaan Topografi (mdpl)",
-        line=dict(color="#2c3e50", width=3),
-        hovertemplate="Jarak: %{x:.1f} m<br>Elevasi: %{y:.1f} mdpl<extra></extra>"
-    ))
-    fig_cs.add_trace(go.Scatter(
-        x=profil_sumbu_m, y=batas_saprolit,
-        name="Dasar Tanah / Saprolit (SoilGrids)",
-        line=dict(color="#d35400", width=2, dash="dash"),
-        hovertemplate="Jarak: %{x:.1f} m<br>Dasar Saprolit: %{y:.1f} mdpl<extra></extra>"
-    ))
-    fig_cs.add_trace(go.Scatter(
-        x=profil_sumbu_m, y=estimasi_zona_bawah,
-        name="Zona Target Bedrock Termineralisasi",
-        line=dict(color="#e74c3c", width=2, dash="dot"),
-        hovertemplate="Jarak: %{x:.1f} m<br>Zona Bedrock: %{y:.1f} mdpl<extra></extra>"
-    ))
-
-    kumpulan_x_m = []
-
-    if has_float:
-        if not df_flt_plot.empty:
-            x_flt_m = [proyeksi_titik_ke_sayatan_m(r["lat"], r["lon"]) for _, r in df_flt_plot.iterrows()]
-            y_flt = df_flt_plot["elev_dem"].tolist()
-            kumpulan_x_m.extend(x_flt_m)
-            fig_cs.add_trace(go.Scatter(
-                x=x_flt_m,
-                y=y_flt,
-                mode="markers+text",
-                text=df_flt_plot["id"],
-                textposition="bottom center",
-                textfont=dict(color="#ff5252", size=11),
-                marker=dict(size=10, color="#ff3b30", symbol="circle", line=dict(color="white", width=1.5)),
-                customdata=np.stack((df_flt_plot["klaster"], df_flt_plot["litologi"], df_flt_plot["kebulatan"]), axis=-1),
-                hovertemplate=(
-                    "<b>🔴 Sampel Float: %{text}</b> (%{customdata[2]})<br>"
-                    "<b>Klaster:</b> %{customdata[0]}<br>"
-                    "<b>Litologi:</b> %{customdata[1]}<br>"
-                    "<b>Jarak:</b> %{x:.1f} m | Elevasi DEM: %{y:.1f} mdpl<extra></extra>"
-                ),
-                name="🔴 Titik Float Terpilih"
-            ))
-
-        if not df_out_plot.empty:
-            x_out_m = [proyeksi_titik_ke_sayatan_m(r["lat_target"], r["lon_target"]) for _, r in df_out_plot.iterrows()]
-            y_out = df_out_plot["elev_target"].tolist()
-            kumpulan_x_m.extend(x_out_m)
-            fig_cs.add_trace(go.Scatter(
-                x=x_out_m,
-                y=y_out,
-                mode="markers+text",
-                text=df_out_plot["kode_target"],
-                textposition="top center",
-                textfont=dict(color="#00ff88", size=11),
-                marker=dict(size=11, color="#00ff88", symbol="diamond", line=dict(color="black", width=1)),
-                customdata=np.stack((df_out_plot["sumber_float"], df_out_plot["mineral_target"]), axis=-1),
-                hovertemplate=(
-                    "<b>🎯 Target Singkapan: %{text}</b> (dari %{customdata[0]})<br>"
-                    "<b>Potensi Mineral:</b> %{customdata[1]}<br>"
-                    "<b>Jarak:</b> %{x:.1f} m | Elevasi DEM: %{y:.1f} mdpl<extra></extra>"
-                ),
-                name="🎯 Target Singkapan (Grid 10–15 m)"
-            ))
-    else:
-        if not df_tgt_plot.empty:
-            x_tgt_m = [proyeksi_titik_ke_sayatan_m(r["lat"], r["lon"]) for _, r in df_tgt_plot.iterrows()]
-            y_tgt = df_tgt_plot["elevasi_mdpl"].tolist()
-            kumpulan_x_m.extend(x_tgt_m)
-            fig_cs.add_trace(go.Scatter(
-                x=x_tgt_m,
-                y=y_tgt,
-                mode="markers+text",
-                text=df_tgt_plot["kode_target"],
-                textposition="top center",
-                textfont=dict(color="#00ff88", size=11),
-                marker=dict(size=11, color="#00ff88", symbol="diamond", line=dict(color="black", width=1)),
-                customdata=np.stack((df_tgt_plot["klaster_zona"], df_tgt_plot["potensi_mineral"]), axis=-1),
-                hovertemplate=(
-                    "<b>🎯 Target Survei: %{text}</b><br>"
-                    "<b>Zona:</b> %{customdata[0]}<br>"
-                    "<b>Jarak:</b> %{x:.1f} m | Elevasi: %{y:.1f} mdpl<extra></extra>"
-                ),
-                name="🎯 Titik Target Terpilih"
-            ))
-
-    if hasil_ukur_bebas is not None:
-        pa, pb = hasil_ukur_bebas["pt_a"], hasil_ukur_bebas["pt_b"]
-        xa_m = proyeksi_titik_ke_sayatan_m(pa["lat"], pa["lon"])
-        xb_m = proyeksi_titik_ke_sayatan_m(pb["lat"], pb["lon"])
-        ya_m = pa["elev_dem"]
-        yb_m = pb["elev_dem"]
-        dx_sayatan_m = abs(xb_m - xa_m)
-
-        fig_cs.add_trace(go.Scatter(
-            x=[xa_m, xb_m],
-            y=[ya_m, yb_m],
-            mode="lines",
-            line=dict(color="#00e5ff", width=2.8, dash="dashdot"),
-            name=f"📏 Garis Ukur {pa['kode']} ➡️ {pb['kode']} ({hasil_ukur_bebas['jarak_peta_m']:.1f} m)",
-            hovertemplate=(
-                f"<b>{pa['kode']} ➡️ {pb['kode']}</b><br>"
-                f"Jarak Mendatar Peta: {hasil_ukur_bebas['jarak_peta_m']:.1f} m<br>"
-                f"Jarak Miring 3D: {hasil_ukur_bebas['jarak_3d_m']:.1f} m<br>"
-                f"Beda Tinggi (ΔZ): {hasil_ukur_bebas['dz_elev_m']:+.1f} m ({hasil_ukur_bebas['sudut_kemiringan']:+.1f}°)<extra></extra>"
-            )
-        ))
-        fig_cs.add_trace(go.Scatter(
-            x=[xa_m, xb_m, xb_m],
-            y=[ya_m, ya_m, yb_m],
-            mode="lines",
-            line=dict(color="rgba(255,255,255,0.45)", width=1.5, dash="dot"),
-            name=f"📐 Proyeksi ΔX={dx_sayatan_m:.1f}m | ΔZ={hasil_ukur_bebas['dz_elev_m']:+.1f}m"
-        ))
-        y_bed_b = yb_m - pb["bed_m"]
-        fig_cs.add_trace(go.Scatter(
-            x=[xb_m, xb_m],
-            y=[yb_m, y_bed_b],
-            mode="lines+markers",
-            marker=dict(size=7, color="#ffd600", symbol="triangle-down"),
-            line=dict(color="#ffd600", width=2.5),
-            name=f"⬇️ Kedalaman di {pb['kode']}: Saprolit {pb['sap_m']:.1f}m | Bedrock {pb['bed_m']:.1f}m"
-        ))
-
-        fig_cs.add_annotation(
-            x=(xa_m + xb_m) / 2.0,
-            y=max(ya_m, yb_m) + 7.0,
-            text=f"📏 {pa['kode']} ➡️ {pb['kode']}: Jarak {hasil_ukur_bebas['jarak_peta_m']:.1f} m | 3D: {hasil_ukur_bebas['jarak_3d_m']:.1f} m | ΔZ: {hasil_ukur_bebas['dz_elev_m']:+.1f} m",
-            showarrow=False,
-            font=dict(color="#00e5ff", size=11),
-            bgcolor="rgba(0,0,0,0.75)"
-        )
-        fig_cs.add_annotation(
-            x=xb_m,
-            y=(yb_m + y_bed_b) / 2.0,
-            xshift=78,
-            text=f"⬇️ Saprolit: {pb['sap_m']:.1f} m<br>⬇️ Bedrock: {pb['bed_m']:.1f} m",
-            showarrow=True,
-            arrowhead=2,
-            arrowcolor="#ffd600",
-            font=dict(color="#ffd600", size=11),
-            bgcolor="rgba(0,0,0,0.75)"
-        )
-
-    elev_max_full = max(float(np.max(profil_elev)), max([pt["elev_dem"] for pt in semua_titik_ukur.values()]) if semua_titik_ukur else 50.0) * 1.18
-
-    if mode_zoom_cs == "Zoom Detail ke Titik Terpilih":
-        if kumpulan_x_m:
-            x_min_pt, x_max_pt = float(np.min(kumpulan_x_m)), float(np.max(kumpulan_x_m))
-            span_pt = max(x_max_pt - x_min_pt, 180.0)
-            pad_x = span_pt * 0.9
-            x_range_zoom = [max(batas_kiri_m, x_min_pt - pad_x), min(batas_kanan_m, x_max_pt + pad_x)]
-        else:
-            x_range_zoom = [batas_kiri_m, batas_kanan_m]
-    else:
-        x_range_zoom = [batas_kiri_m, batas_kanan_m]
-
-    fig_cs.update_layout(
-        height=460,
-        xaxis=dict(
-            title=label_sumbu_x,
-            range=x_range_zoom,
-            ticksuffix=" m",
-            rangeslider=dict(visible=True, thickness=0.06)
-        ),
-        yaxis=dict(
-            title="Elevasi (mdpl)",
-            range=[0, elev_max_full],
-            ticksuffix=" m",
-            fixedrange=False
-        ),
-        newshape=dict(line=dict(color="#00e5ff", width=2)),
-        dragmode="zoom",
-        hovermode="closest"
-    )
-    st.plotly_chart(
-        fig_cs,
-        use_container_width=True,
-        config={
-            "scrollZoom": True,
-            "displayModeBar": True,
-            "modeBarButtonsToAdd": ["drawline", "eraseshape"]
-        }
-    )
-
-    if hasil_ukur_bebas is not None:
-        pa, pb = hasil_ukur_bebas["pt_a"], hasil_ukur_bebas["pt_b"]
-        u1, u2, u3, u4 = st.columns(4)
-        u1.metric(f"Jarak Datar ({pa['kode']} ➡️ {pb['kode']})", f"{hasil_ukur_bebas['jarak_peta_m']:.1f} m", f"Jarak 3D: {hasil_ukur_bebas['jarak_3d_m']:.1f} m")
-        u2.metric(f"Beda Tinggi ({pa['kode']} ➡️ {pb['kode']})", f"{hasil_ukur_bebas['dz_elev_m']:+.1f} m", f"Lereng: {hasil_ukur_bebas['sudut_kemiringan']:+.1f}°")
-        u3.metric(f"Tebal Saprolit di {pb['kode']}", f"{pb['sap_m']:.1f} m", f"Di {pa['kode']}: {pa['sap_m']:.1f} m")
-        u4.metric(f"Kedalaman Bedrock di {pb['kode']}", f"{pb['bed_m']:.1f} m", f"Di {pa['kode']}: {pa['bed_m']:.1f} m")
-
-    # 1. PETA 2D INTERAKTIF BASEMAP SATELIT
-    st.subheader(f"🛰️ Peta 2D Citra Satelit & Analisis Geologi — {layer_pilihan}")
-    img_b64 = raster_ke_base64_png(color_arr, layer_pilihan)
-    koordinat_sudut = [
-        [bounds.left, bounds.top],
-        [bounds.right, bounds.top],
-        [bounds.right, bounds.bottom],
-        [bounds.left, bounds.bottom]
+    min_dist = span * 0.08
+    offsets = [
+        (10, 10), (10, -14), (-54, 10), (-54, -14),
+        (14, 0), (-60, 0), (0, 14), (0, -18),
     ]
+    terpakai = []
+    for idx, (kode, lon, lat) in enumerate(titik_list):
+        chosen = offsets[idx % len(offsets)]
+        for cand in offsets:
+            pos_uji = (lon + cand[0] * span * 0.0014, lat + cand[1] * span * 0.0014)
+            if all(np.hypot(pos_uji[0] - p[0], pos_uji[1] - p[1]) > min_dist for p in terpakai):
+                chosen = cand
+                terpakai.append(pos_uji)
+                break
+        ax.annotate(
+            str(kode), xy=(lon, lat), xytext=chosen, textcoords="offset points",
+            fontsize=6.8, fontweight="bold", clip_on=True,
+            bbox=dict(boxstyle="round,pad=0.15", fc="white", ec="#1f2937", alpha=0.92, lw=0.55),
+            arrowprops=dict(arrowstyle="-", color="#374151", lw=0.6, shrinkA=0, shrinkB=2),
+            zorder=15,
+        )
 
-    fig2d = go.Figure()
 
-    if res.get("gdf_roi") is not None:
-        shown_legend = False
-        for geom in res["gdf_roi"].geometry:
-            polys = [geom] if geom.geom_type == "Polygon" else list(geom.geoms)
-            for poly in polys:
-                px, py = poly.exterior.xy
-                fig2d.add_trace(go.Scattermap(
-                    lon=list(px), lat=list(py),
-                    mode="lines",
-                    line=dict(color="#FFD600", width=2.8),
-                    name="📐 Batas Poligon Tapak Proyek (SHP)",
-                    showlegend=(not shown_legend)
-                ))
-                shown_legend = True
+def _plot_lineaments_clip(ax, lineaments, color="#1f2421", label_first=None, zorder=12):
+    for idx, seg in enumerate(lineaments or []):
+        ax.plot(
+            seg["lon"], seg["lat"],
+            color=color, linestyle=(0, (4, 2)), linewidth=1.35, alpha=0.88,
+            clip_on=True,
+            label=(label_first if idx == 0 else None),
+            zorder=zorder,
+        )
 
-    if tampilkan_sungai:
-        if jaringan_alur_dem["alur_kecil_lon"]:
-            fig2d.add_trace(go.Scattermap(
-                lon=jaringan_alur_dem["alur_kecil_lon"],
-                lat=jaringan_alur_dem["alur_kecil_lat"],
-                mode="lines",
-                line=dict(color="rgba(129, 212, 250, 0.72)", width=1.1),
-                name="💧 Anak Sungai Kecil / Alur Lembah"
-            ))
-        if jaringan_alur_dem["alur_besar_lon"]:
-            fig2d.add_trace(go.Scattermap(
-                lon=jaringan_alur_dem["alur_besar_lon"],
-                lat=jaringan_alur_dem["alur_besar_lat"],
-                mode="lines",
-                line=dict(color="rgba(41, 182, 246, 0.94)", width=2.6),
-                name="🌊 Sungai Utama (Priority-Flood + Spektral)"
-            ))
-        if jaringan_osm["sungai_osm_lon"]:
-            fig2d.add_trace(go.Scattermap(
-                lon=jaringan_osm["sungai_osm_lon"],
-                lat=jaringan_osm["sungai_osm_lat"],
-                mode="lines",
-                line=dict(color="rgba(0, 229, 255, 0.88)", width=2.0),
-                name="🌊 Sungai Terpetakan (OSM)"
-            ))
-        if sungai_up_lon:
-            fig2d.add_trace(go.Scattermap(
-                lon=sungai_up_lon,
-                lat=sungai_up_lat,
-                mode="lines",
-                line=dict(color="rgba(0, 255, 255, 0.95)", width=2.8),
-                name="🌊 Sungai DEMNAS / BIG Upload"
-            ))
 
-    if tampilkan_jalan:
-        if jaringan_osm["jalan_lokal_lon"]:
-            fig2d.add_trace(go.Scattermap(
-                lon=jaringan_osm["jalan_lokal_lon"],
-                lat=jaringan_osm["jalan_lokal_lat"],
-                mode="lines",
-                line=dict(color="rgba(255, 171, 64, 0.85)", width=1.5),
-                name="🛤️ Jalan Lokal / Jalan Kebun / Setapak"
-            ))
-        if jaringan_osm["jalan_utama_lon"]:
-            fig2d.add_trace(go.Scattermap(
-                lon=jaringan_osm["jalan_utama_lon"],
-                lat=jaringan_osm["jalan_utama_lat"],
-                mode="lines",
-                line=dict(color="rgba(255, 214, 0, 0.92)", width=2.6),
-                name="🛣️ Jalan Utama / Kolektor"
-            ))
+def _plot_overlay_target(
+    ax, gdf_roi=None, df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
+    tampilkan_target=True, mode_bintang=False, bounds=None
+):
+    if gdf_roi is not None and not getattr(gdf_roi, "empty", True):
+        gdf_roi.boundary.plot(ax=ax, edgecolor="#111827", linewidth=1.6, zorder=8)
+    if not tampilkan_target:
+        return
 
-    fig2d.add_trace(go.Scattermap(
-        lon=sayatan_lons, lat=sayatan_lats,
-        mode="lines",
-        line=dict(color="#ffff00", width=2),
-        name="✂️ Garis Sayatan Penampang Aktif"
-    ))
+    has_float = df_float is not None and not getattr(df_float, "empty", True)
+    if mode_bintang:
+        pts = (
+            _df_titik_valid(df_outcrop, "lon_target", "lat_target")
+            if (has_float and df_outcrop is not None and not getattr(df_outcrop, "empty", True))
+            else _df_titik_valid(df_recon, "lon", "lat")
+        )
+        if pts:
+            ax.scatter(
+                [p[1] for p in pts], [p[2] for p in pts],
+                marker="*", s=150, color="#111827", edgecolor="white", linewidth=0.55, zorder=14
+            )
+        return
 
-    if hasil_ukur_bebas is not None:
-        pa, pb = hasil_ukur_bebas["pt_a"], hasil_ukur_bebas["pt_b"]
-        fig2d.add_trace(go.Scattermap(
-            lon=[pa["lon"], pb["lon"]],
-            lat=[pa["lat"], pb["lat"]],
-            mode="lines",
-            line=dict(color="#00e5ff", width=3.5),
-            name=f"📏 Garis Ukur {pa['kode']} ➡️ {pb['kode']} ({hasil_ukur_bebas['jarak_peta_m']:.1f} m)"
-        ))
-
+    semua_label = []
     if has_float:
-        for idx_j, tr in enumerate(jalur_lacak):
-            fig2d.add_trace(go.Scattermap(
-                lon=tr["lons"], lat=tr["lats"],
-                mode="lines",
-                line=dict(color="#ff00ff", width=3),
-                name="Jalur Pelacakan Anomali (Float ➡️ Singkapan)",
-                showlegend=(idx_j == 0)
-            ))
-
-        fig2d.add_trace(go.Scattermap(
-            lon=df_float["lon"], lat=df_float["lat"],
-            mode="markers+text",
-            text=df_float["id"],
-            textposition="bottom center",
-            textfont=dict(color="white", size=10),
-            marker=dict(size=9, color="#ff3b30"),
-            customdata=np.stack((df_float["klaster"], df_float["litologi"], df_float["kebulatan"], df_float["elev_dem"].round(1)), axis=-1),
-            hovertemplate="<b>Float: %{text}</b> (%{customdata[2]})<br>%{customdata[0]}<br>Litologi: %{customdata[1]}<br>Elevasi: %{customdata[3]} mdpl<extra></extra>",
-            name="Sampel Float Lapangan"
-        ))
-
-        fig2d.add_trace(go.Scattermap(
-            lon=df_outcrop["lon_target"], lat=df_outcrop["lat_target"],
-            mode="markers+text",
-            text=df_outcrop["kode_target"],
-            textposition="top center",
-            textfont=dict(color="#00ff88", size=11),
-            marker=dict(size=13, color="#00ff88"),
-            customdata=np.stack((
-                df_outcrop["sumber_float"],
-                df_outcrop["kebulatan_float"],
-                df_outcrop["tipe_endapan"],
-                df_outcrop["mineral_target"],
-                df_outcrop["skor_mpi"],
-                df_outcrop["elev_target"]
-            ), axis=-1),
-            hovertemplate=(
-                "<b>🎯 Target Singkapan: %{text}</b> (dari %{customdata[0]})<br>"
-                "<b>Bentuk Batu:</b> %{customdata[1]}<br>"
-                "<b>Model Endapan:</b> %{customdata[2]}<br>"
-                "<b>Potensi Mineral:</b> %{customdata[3]}<br>"
-                "<b>Skor MPI:</b> %{customdata[4]} | Elevasi: %{customdata[5]} mdpl<extra></extra>"
-            ),
-            name="🎯 Target Singkapan Unik (Grid 10–15 m)"
-        ))
+        pts_fl = _df_titik_valid(df_float, "lon", "lat", ("id", "kode"))
+        if pts_fl:
+            ax.scatter([p[1] for p in pts_fl], [p[2] for p in pts_fl], c="#00e5ff", edgecolors="black", s=45, zorder=11)
+        pts_oc = _df_titik_valid(df_outcrop, "lon_target", "lat_target")
+        if pts_oc:
+            ax.scatter([p[1] for p in pts_oc], [p[2] for p in pts_oc], c="#ff1744", edgecolors="white", marker="^", s=85, zorder=14)
+            semua_label.extend(pts_oc)
     else:
-        if not df_recon.empty:
-            fig2d.add_trace(go.Scattermap(
-                lon=df_recon["lon"], lat=df_recon["lat"],
-                mode="markers+text",
-                text=df_recon["kode_target"],
-                textposition="top center",
-                textfont=dict(color="#00ff88", size=11),
-                marker=dict(size=14, color="#00ff88"),
-                customdata=np.stack((df_recon["klaster_zona"], df_recon["tipe_endapan"], df_recon["potensi_mineral"], df_recon["skor_mpi"], df_recon["elevasi_mdpl"]), axis=-1),
-                hovertemplate=(
-                    "<b>🎯 Target Singkapan: %{text}</b><br>"
-                    "<b>Zona:</b> %{customdata[0]}<br>"
-                    "<b>Model Endapan:</b> %{customdata[1]}<br>"
-                    "<b>Potensi Mineral:</b> %{customdata[2]}<br>"
-                    "<b>Skor MPI:</b> %{customdata[3]} | Elevasi: %{customdata[4]} mdpl<extra></extra>"
-                ),
-                name="🎯 Target Singkapan & Simpul Struktur (Prioritas Cek)"
-            ))
-        if not df_trap.empty:
-            fig2d.add_trace(go.Scattermap(
-                lon=df_trap["lon"], lat=df_trap["lat"],
-                mode="markers+text",
-                text=df_trap["kode_target"],
-                textposition="bottom center",
-                textfont=dict(color="#00e5ff", size=10),
-                marker=dict(size=12, color="#00e5ff"),
-                customdata=np.stack((df_trap["klaster_zona"], df_trap["potensi_mineral"], df_trap["elevasi_mdpl"]), axis=-1),
-                hovertemplate=(
-                    "<b>🌊 Jebakan Sungai: %{text}</b><br>"
-                    "<b>Lokasi:</b> %{customdata[0]}<br>"
-                    "<b>Target Survei:</b> %{customdata[1]}<br>"
-                    "<b>Elevasi:</b> %{customdata[2]} mdpl<extra></extra>"
-                ),
-                name="🌊 Titik Sungai / Jebakan Float & Pendulangan"
-            ))
+        pts_rc = _df_titik_valid(df_recon, "lon", "lat")
+        if pts_rc:
+            ax.scatter([p[1] for p in pts_rc], [p[2] for p in pts_rc], c="#ff1744", edgecolors="white", marker="^", s=85, zorder=14)
+            semua_label.extend(pts_rc)
+        pts_tr = _df_titik_valid(df_trap, "lon", "lat")
+        if pts_tr:
+            ax.scatter([p[1] for p in pts_tr], [p[2] for p in pts_tr], c="#00e5ff", edgecolors="black", marker="o", s=50, zorder=12)
 
-    if not df_tebing_map.empty:
-        fig2d.add_trace(go.Scattermap(
-            lon=df_tebing_map["lon"], lat=df_tebing_map["lat"],
-            mode="markers+text",
-            text=df_tebing_map["id"],
-            textposition="top right",
-            textfont=dict(color="#ff9100", size=11),
-            marker=dict(size=13, color="#ff9100"),
-            customdata=np.stack((df_tebing_map["litologi"].fillna("-"), df_tebing_map["strike_dip"].fillna("-"), df_tebing_map["tipe_alterasi"].fillna("-")), axis=-1),
-            hovertemplate="<b>🧗 Singkapan Tebing: %{text}</b><br>Litologi: %{customdata[0]}<br>Strike/Dip: %{customdata[1]}<br>Alterasi: %{customdata[2]}<extra></extra>",
-            name="🧗 Singkapan Tebing & Garmin 76S"
-        ))
+    if semua_label:
+        _anotasi_stasiun_anti_tumpuk(ax, semua_label, bounds=bounds)
 
-    if not df_tanah_map.empty:
-        fig2d.add_trace(go.Scattermap(
-            lon=df_tanah_map["lon"], lat=df_tanah_map["lat"],
-            mode="markers+text",
-            text=df_tanah_map["id"],
-            textposition="bottom right",
-            textfont=dict(color="#d7ccc8", size=10),
-            marker=dict(size=11, color="#8d6e63"),
-            customdata=np.stack((df_tanah_map["warna_tanah"].fillna("-"), df_tanah_map["tekstur"].fillna("-")), axis=-1),
-            hovertemplate="<b>🌱 Profil Tanah: %{text}</b><br>Munsell: %{customdata[0]}<br>Tekstur: %{customdata[1]}<extra></extra>",
-            name="🌱 Titik Profil Tanah (Munsell)"
-        ))
 
-    if titik_sorot_tabel is not None:
-        fig2d.add_trace(go.Scattermap(
-            lon=[titik_sorot_tabel["lon"]],
-            lat=[titik_sorot_tabel["lat"]],
-            mode="markers+text",
-            text=[f"⭐ {titik_sorot_tabel['kode']}"],
-            textposition="top center",
-            textfont=dict(color="#ffff00", size=13),
-            marker=dict(size=20, color="#ffd600"),
-            name=f"⭐ Titik Terpilih Tabel ({titik_sorot_tabel['kode']})"
-        ))
-        map_center_lat, map_center_lon, map_zoom = titik_sorot_tabel["lat"], titik_sorot_tabel["lon"], 15.8
-    else:
-        map_center_lat, map_center_lon, map_zoom = center_lat, center_lon, 13.8
+def _format_graticule_main(ax, view_bounds, label_right=True, fontsize=6.8):
+    vx0, vx1, vy0, vy1 = _normalize_bounds(view_bounds)
+    ax.set_xlim(vx0, vx1)
+    ax.set_ylim(vy0, vy1)
 
-    fig2d.update_layout(
-        map=dict(
-            style="white-bg",
-            center=dict(lat=map_center_lat, lon=map_center_lon),
-            zoom=map_zoom,
-            layers=[
-                dict(
-                    below="traces",
-                    sourcetype="raster",
-                    source=["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"]
-                ),
-                dict(
-                    below="traces",
-                    sourcetype="image",
-                    source=img_b64,
-                    coordinates=koordinat_sudut,
-                    opacity=opasitas_2d
-                )
-            ]
-        ),
-        margin=dict(l=0, r=0, t=0, b=0),
-        height=620,
-        legend=dict(yanchor="top", y=0.99, xanchor="left", x=0.01, bgcolor="rgba(0,0,0,0.68)", font=dict(color="white"))
+    xticks = np.linspace(vx0, vx1, 7)[1:-1]
+    yticks = np.linspace(vy0, vy1, 6)[1:-1]
+    ax.set_xticks(xticks)
+    ax.set_yticks(yticks)
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: format_dms(x, is_lat=False, include_sec=True)))
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda y, _: format_dms(y, is_lat=True, include_sec=True)))
+    ax.tick_params(
+        axis="x", labelsize=fontsize,
+        top=True, bottom=True, labeltop=True, labelbottom=True,
+        direction="out", length=4.0, width=0.9, pad=4.2
     )
-    st.plotly_chart(fig2d, use_container_width=True, config={"scrollZoom": True})
-
-    # ==========================================================================
-    # PUSAT UNDUH PETA KARTOGRAFI (12 PILIHAN PETA: PNG 300 DPI, PDF & ZIP)
-    # ==========================================================================
-    with st.expander("🗺️ Pusat Unduh Peta Kartografi (Pilih Jenis Peta, Format PNG 300 DPI / PDF, atau Semua Peta ZIP)", expanded=False):
-        importlib.reload(peta_kartografi)
-        col_p1, col_p2, col_p3 = st.columns([2.4, 1, 1])
-        with col_p1:
-            pilihan_peta_dl = st.selectbox(
-                "Pilih Jenis Peta yang Ingin Ditampilkan & Diunduh:",
-                options=peta_kartografi.DAFTAR_PILIHAN_PETA,
-                key="pilih_peta_kartografi_dl"
-            )
-        with col_p2:
-            format_peta_dl = st.selectbox(
-                "Format File:",
-                options=["png", "pdf"],
-                format_func=lambda x: "PNG (300 DPI)" if x == "png" else "PDF (Vektor Cetak)",
-                key="format_peta_dl"
-            )
-        with col_p3:
-            st.markdown("<br>", unsafe_allow_html=True)
-            tampil_titik_dl = st.checkbox("Tampilkan Titik Target", value=True, key="chk_titik_peta_dl")
-
-        rasters_dict = {
-            "mpi": mpi_arr,
-            "geo": geo_grid,
-            "struct": struct_arr,
-            "history": history_arr,
-            "iron": iron_arr,
-            "clay": clay_arr,
-            "silica": silica_arr,
-            "soil": soil_arr,
-            "spi": spi_arr,
-            "dem": dem_arr,
-        }
-
-        preview_bytes = peta_kartografi.render_peta_pilihan(
-            pilihan_peta_dl, res["nama_proyek"], bounds, rasters_dict,
-            df_float=df_float if has_float else None,
-            df_outcrop=df_outcrop if has_float else None,
-            df_recon=df_recon if not has_float else None,
-            df_trap=df_trap if not has_float else None,
-            jaringan_alur_dem=jaringan_alur_dem,
-            jaringan_osm=jaringan_osm,
-            jalur_lacak=jalur_lacak if has_float else None,
-            gdf_roi=res.get("gdf_roi"),
-            tampilkan_target=tampil_titik_dl,
-            format_file="png",
-            dpi=150
-        )
-        st.image(preview_bytes, caption=f"Pratinjau: {pilihan_peta_dl}", use_container_width=True)
-
-        col_btn1, col_btn2 = st.columns(2)
-        with col_btn1:
-            file_unduh_bytes = peta_kartografi.render_peta_pilihan(
-                pilihan_peta_dl, res["nama_proyek"], bounds, rasters_dict,
-                df_float=df_float if has_float else None,
-                df_outcrop=df_outcrop if has_float else None,
-                df_recon=df_recon if not has_float else None,
-                df_trap=df_trap if not has_float else None,
-                jaringan_alur_dem=jaringan_alur_dem,
-                jaringan_osm=jaringan_osm,
-                jalur_lacak=jalur_lacak if has_float else None,
-                gdf_roi=res.get("gdf_roi"),
-                tampilkan_target=tampil_titik_dl,
-                format_file=format_peta_dl,
-                dpi=300
-            )
-            slug_nama = pilihan_peta_dl.split("(")[0].strip().replace(".", "").replace(" ", "_")
-            st.download_button(
-                label=f"📥 Unduh Peta Terpilih ({format_peta_dl.upper()} 300 DPI)",
-                data=file_unduh_bytes,
-                file_name=f"{res['nama_proyek'].replace(' ', '_')}_{slug_nama}.{format_peta_dl}",
-                mime="application/pdf" if format_peta_dl == "pdf" else "image/png",
-                use_container_width=True
-            )
-        with col_btn2:
-            if st.button("📦 Siapkan Paket Semua 12 Peta (.ZIP)", use_container_width=True, key="btn_siapkan_zip_peta"):
-                with st.spinner("Merender seluruh 12 peta resolusi 300 DPI ke dalam ZIP..."):
-                    st.session_state["zip_semua_peta"] = peta_kartografi.ekspor_semua_peta_zip(
-                        res["nama_proyek"], bounds, rasters_dict,
-                        df_float=df_float if has_float else None,
-                        df_outcrop=df_outcrop if has_float else None,
-                        df_recon=df_recon if not has_float else None,
-                        df_trap=df_trap if not has_float else None,
-                        jaringan_alur_dem=jaringan_alur_dem,
-                        jaringan_osm=jaringan_osm,
-                        jalur_lacak=jalur_lacak if has_float else None,
-                        gdf_roi=res.get("gdf_roi"),
-                        tampilkan_target=tampil_titik_dl,
-                        dpi=300
-                    )
-            if "zip_semua_peta" in st.session_state:
-                st.download_button(
-                    label="⬇️ Download Semua 12 Peta (.ZIP)",
-                    data=st.session_state["zip_semua_peta"],
-                    file_name=f"Semua_Peta_Kartografi_{res['nama_proyek'].replace(' ', '_')}.zip",
-                    mime="application/zip",
-                    type="primary",
-                    use_container_width=True
-                )
-
-    # 2. MODEL 3D TOPOGRAFI INTERAKTIF (PROPORSIONAL 1:1 SEPERTI GOOGLE EARTH)
-    st.subheader(f"🏔️ Model Medan 3D Interaktif — {layer_pilihan} (Skala {eksagerasi_3d:.1f}x)")
-    fig3d = go.Figure()
-    fig3d.add_trace(go.Surface(
-        x=X, y=Y, z=dem_arr,
-        surfacecolor=color_arr,
-        colorscale=cscale,
-        colorbar=dict(title=clabel, len=0.7),
-        opacity=0.96,
-        hovertemplate="Lon: %{x:.5f}<br>Lat: %{y:.5f}<br>Elevasi: %{z:.1f} m<br>Nilai: %{surfacecolor:.2f}<extra></extra>"
-    ))
-
-    if tampilkan_sungai:
-        ak_lon, ak_lat = potong_garis_ke_bounds(jaringan_alur_dem["alur_kecil_lon"], jaringan_alur_dem["alur_kecil_lat"], bounds)
-        if ak_lon:
-            fig3d.add_trace(go.Scatter3d(
-                x=ak_lon,
-                y=ak_lat,
-                z=[z + 1.8 if z is not None else None for z in ambil_elevasi_murni(ak_lon, ak_lat)],
-                mode="lines",
-                line=dict(color="#81d4fa", width=2),
-                name="💧 Anak Sungai Kecil"
-            ))
-        ab_lon, ab_lat = potong_garis_ke_bounds(jaringan_alur_dem["alur_besar_lon"], jaringan_alur_dem["alur_besar_lat"], bounds)
-        if ab_lon:
-            fig3d.add_trace(go.Scatter3d(
-                x=ab_lon,
-                y=ab_lat,
-                z=[z + 2.5 if z is not None else None for z in ambil_elevasi_murni(ab_lon, ab_lat)],
-                mode="lines",
-                line=dict(color="#00b0ff", width=5),
-                name="🌊 Sungai Utama"
-            ))
-        so_lon, so_lat = potong_garis_ke_bounds(jaringan_osm["sungai_osm_lon"], jaringan_osm["sungai_osm_lat"], bounds)
-        if so_lon:
-            fig3d.add_trace(go.Scatter3d(
-                x=so_lon,
-                y=so_lat,
-                z=[z + 2.2 if z is not None else None for z in ambil_elevasi_murni(so_lon, so_lat)],
-                mode="lines",
-                line=dict(color="#00e5ff", width=4),
-                name="🌊 Sungai OSM"
-            ))
-        if sungai_up_lon:
-            su_lon, su_lat = potong_garis_ke_bounds(sungai_up_lon, sungai_up_lat, bounds)
-            if su_lon:
-                fig3d.add_trace(go.Scatter3d(
-                    x=su_lon,
-                    y=su_lat,
-                    z=[z + 2.8 if z is not None else None for z in ambil_elevasi_murni(su_lon, su_lat)],
-                    mode="lines",
-                    line=dict(color="#00ffff", width=5),
-                    name="🌊 Sungai DEMNAS / BIG Upload"
-                ))
-
-    if tampilkan_jalan:
-        jl_lon, jl_lat = potong_garis_ke_bounds(jaringan_osm["jalan_lokal_lon"], jaringan_osm["jalan_lokal_lat"], bounds)
-        if jl_lon:
-            fig3d.add_trace(go.Scatter3d(
-                x=jl_lon,
-                y=jl_lat,
-                z=[z + 2.8 if z is not None else None for z in ambil_elevasi_murni(jl_lon, jl_lat)],
-                mode="lines",
-                line=dict(color="#ffab40", width=3),
-                name="🛤️ Jalan Lokal / Setapak"
-            ))
-        ju_lon, ju_lat = potong_garis_ke_bounds(jaringan_osm["jalan_utama_lon"], jaringan_osm["jalan_utama_lat"], bounds)
-        if ju_lon:
-            fig3d.add_trace(go.Scatter3d(
-                x=ju_lon,
-                y=ju_lat,
-                z=[z + 3.2 if z is not None else None for z in ambil_elevasi_murni(ju_lon, ju_lat)],
-                mode="lines",
-                line=dict(color="#ffd600", width=5),
-                name="🛣️ Jalan Utama"
-            ))
-
-    z_sayatan = [z + 4.5 if z is not None else None for z in ambil_elevasi_murni(sayatan_lons, sayatan_lats)]
-    fig3d.add_trace(go.Scatter3d(
-        x=sayatan_lons, y=sayatan_lats, z=z_sayatan,
-        mode="lines",
-        line=dict(color="#ffff00", width=4),
-        name="✂️ Garis Sayatan Penampang"
-    ))
-
-    if hasil_ukur_bebas is not None:
-        pa, pb = hasil_ukur_bebas["pt_a"], hasil_ukur_bebas["pt_b"]
-        fig3d.add_trace(go.Scatter3d(
-            x=[pa["lon"], pb["lon"]],
-            y=[pa["lat"], pb["lat"]],
-            z=[pa["elev_dem"] + 6.5, pb["elev_dem"] + 6.5],
-            mode="lines",
-            line=dict(color="#00e5ff", width=6),
-            name=f"📏 Garis Ukur 3D ({hasil_ukur_bebas['jarak_3d_m']:.1f} m)"
-        ))
-
-    if has_float:
-        for idx_j, tr in enumerate(jalur_lacak):
-            tr_z = [z + 3.5 for z in ambil_elevasi_murni(tr["lons"], tr["lats"])]
-            fig3d.add_trace(go.Scatter3d(
-                x=tr["lons"], y=tr["lats"], z=tr_z,
-                mode="lines",
-                line=dict(color="#ff00ff", width=5),
-                name="Jalur Pelacakan Anomali",
-                showlegend=(idx_j == 0)
-            ))
-
-        fig3d.add_trace(go.Scatter3d(
-            x=df_float["lon"], y=df_float["lat"], z=df_float["elev_z"],
-            mode="markers+text", text=df_float["id"],
-            textposition="bottom center",
-            marker=dict(size=6, color="#ff3b30"),
-            name="Sampel Float"
-        ))
-        fig3d.add_trace(go.Scatter3d(
-            x=df_outcrop["lon_target"], y=df_outcrop["lat_target"], z=df_outcrop["elev_z"],
-            mode="markers+text", text=df_outcrop["kode_target"],
-            textposition="top center",
-            marker=dict(size=9, color="#00ff88", symbol="diamond"),
-            name="🎯 Target Singkapan Unik (Grid 10–15 m)"
-        ))
-    else:
-        if not df_recon.empty:
-            fig3d.add_trace(go.Scatter3d(
-                x=df_recon["lon"], y=df_recon["lat"], z=df_recon["elevasi_mdpl"] + 4.0,
-                mode="markers+text", text=df_recon["kode_target"],
-                textposition="top center",
-                marker=dict(size=9, color="#00ff88", symbol="diamond"),
-                name="🎯 Target Singkapan & Simpul Struktur"
-            ))
-        if not df_trap.empty:
-            fig3d.add_trace(go.Scatter3d(
-                x=df_trap["lon"], y=df_trap["lat"], z=df_trap["elevasi_mdpl"] + 4.0,
-                mode="markers+text", text=df_trap["kode_target"],
-                textposition="bottom center",
-                marker=dict(size=7, color="#00e5ff", symbol="circle"),
-                name="🌊 Titik Sungai / Jebakan Float"
-            ))
-
-    if not df_tebing_map.empty:
-        fig3d.add_trace(go.Scatter3d(
-            x=df_tebing_map["lon"], y=df_tebing_map["lat"], z=df_tebing_map["elev_dem"] + 5.0,
-            mode="markers+text", text=df_tebing_map["id"],
-            textposition="top center",
-            marker=dict(size=8, color="#ff9100", symbol="square"),
-            name="🧗 Singkapan Tebing & Garmin 76S"
-        ))
-
-    if not df_tanah_map.empty:
-        fig3d.add_trace(go.Scatter3d(
-            x=df_tanah_map["lon"], y=df_tanah_map["lat"], z=df_tanah_map["elev_dem"] + 4.5,
-            mode="markers+text", text=df_tanah_map["id"],
-            textposition="bottom center",
-            marker=dict(size=7, color="#8d6e63", symbol="circle"),
-            name="🌱 Profil Tanah (Munsell)"
-        ))
-
-    if titik_sorot_tabel is not None:
-        fig3d.add_trace(go.Scatter3d(
-            x=[titik_sorot_tabel["lon"]],
-            y=[titik_sorot_tabel["lat"]],
-            z=[titik_sorot_tabel["elev"] + 12.0],
-            mode="markers+text",
-            text=[f"⭐ {titik_sorot_tabel['kode']}"],
-            textposition="top center",
-            marker=dict(size=13, color="#ffd600", symbol="diamond"),
-            name=f"⭐ Titik Terpilih Tabel ({titik_sorot_tabel['kode']})"
-        ))
-
-    # Hitung rasio aspek 3D sejati dalam satuan meter (1:1 seperti Google Earth)
-    lat_tengah_3d = float((bounds.top + bounds.bottom) / 2.0)
-    lebar_x_m = max(float((bounds.right - bounds.left) * 111320.0 * np.cos(np.radians(lat_tengah_3d))), 1.0)
-    panjang_y_m = max(float((bounds.top - bounds.bottom) * 111132.0), 1.0)
-    tinggi_z_m = max(float(np.nanmax(dem_arr) - np.nanmin(dem_arr)), 1.0)
-
-    rasio_y_3d = panjang_y_m / lebar_x_m
-    rasio_z_3d = max((tinggi_z_m / lebar_x_m) * float(eksagerasi_3d), 0.035)
-
-    fig3d.update_layout(
-        scene=dict(
-            xaxis_title="Longitude",
-            yaxis_title="Latitude",
-            zaxis_title="Elevasi (mdpl)",
-            aspectmode="manual",
-            aspectratio=dict(x=1.0, y=rasio_y_3d, z=rasio_z_3d),
-            camera=dict(
-                eye=dict(x=1.45, y=-1.45, z=0.85)
-            )
-        ),
-        margin=dict(l=0, r=0, t=20, b=0),
-        height=650
+    ax.tick_params(
+        axis="y", labelsize=fontsize,
+        left=True, right=label_right, labelleft=True, labelright=label_right,
+        direction="out", length=4.0, width=0.9, pad=4.2
     )
-    st.plotly_chart(fig3d, use_container_width=True, config={"scrollZoom": True})
+    for lbl in ax.get_yticklabels():
+        lbl.set_rotation(90)
+        lbl.set_va("center")
+    ax.set_xlabel("")
+    ax.set_ylabel("")
+    ax.set_aspect("auto")
+    ax.grid(True, linestyle="-", linewidth=0.5, alpha=0.36, color="#111827")
+    for sp in ax.spines.values():
+        sp.set_linewidth(1.5)
+        sp.set_color("#111827")
 
-    # 3. TABEL GEOLOGI & REKOMENDASI TITIK TARGET
-    st.subheader("🪨 Komposisi Satuan Batuan & Formasi Geologi Otomatis (ESDM + Multi-Satelit)")
-    st.dataframe(df_geologi_auto, use_container_width=True)
 
-    st.subheader("🎯 Rekomendasi Titik Target Lapangan & Potensi Mineral (Klik Baris untuk Sorot di Peta)")
-    if has_float:
-        st.caption("💡 **Tips Interaktif:** Klik salah satu kotak centang di sebelah kiri baris tabel untuk langsung menyorot posisi titik target tersebut (⭐) pada Peta 2D dan Model 3D di atas.")
-        cols_tampil = [c for c in df_outcrop.columns if c != "elev_z"]
-        col_cfg = {}
-        if "foto_b64" in cols_tampil:
-            col_cfg["foto_b64"] = st.column_config.ImageColumn("Foto Sampel Batuan", help="Foto batuan dari Excel", width="medium")
+def _style_panel_box(ax, lw=1.3):
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.set_xlabel("")
+    ax.set_ylabel("")
+    ax.set_facecolor("#ffffff")
+    for sp in ax.spines.values():
+        sp.set_linewidth(lw)
+        sp.set_color("#111827")
 
-        st.dataframe(
-            df_outcrop[cols_tampil],
-            column_config=col_cfg,
-            use_container_width=True,
-            on_select="rerun",
-            selection_mode="single-row",
-            key="tabel_target_outcrop"
-        )
 
-        c1, c2, c3, c4 = st.columns(4)
-        c1.download_button("📥 Unduh Target Singkapan (.csv)", df_outcrop.drop(columns=["elev_z", "foto_b64"], errors="ignore").to_csv(index=False), "Target_Singkapan_Terlacak.csv")
-        c2.download_button("📥 Unduh GIS Singkapan (.geojson)", gdf_outcrop.to_json(), "Target_Singkapan_Terlacak.geojson")
-        c3.download_button("📥 Unduh GeoTIFF 13-Band (10–15 m)", res["tif_bytes"], "Hasil_Prospeksi_Geologi_Presisi10m.tif")
-    else:
-        st.caption("💡 **Tips Interaktif:** Klik salah satu baris tabel di bawah untuk menyorot titik target survei awal (⭐) pada Peta 2D dan Model 3D.")
-        st.dataframe(
-            df_all_targets,
-            use_container_width=True,
-            on_select="rerun",
-            selection_mode="single-row",
-            key="tabel_target_recon"
-        )
-        c1, c2, c3, c4 = st.columns(4)
-        c1.download_button("📥 Unduh Target Survei Awal (.csv)", df_all_targets.to_csv(index=False), "Target_Survei_Otomatis_Satelit.csv")
-        c2.download_button("📥 Unduh GIS Target Survei (.geojson)", gdf_all_targets.to_json(), "Target_Survei_Otomatis_Satelit.geojson")
-        c3.download_button("📥 Unduh GeoTIFF 13-Band (10–15 m)", res["tif_bytes"], "Hasil_Prospeksi_Geologi_Presisi10m.tif")
+def _gambar_legenda_manual(ax, legend_items):
+    _style_panel_box(ax, lw=1.3)
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.text(0.05, 0.94, "Keterangan", fontsize=8.0, fontweight="bold", va="top", ha="left", color="#111827")
 
-    # ==========================================================================
-    # PEMBUATAN & UNDUHAN LAPORAN WORD (.DOCX) DENGAN KUNCI PASSWORD DOKUMEN
-    # ==========================================================================
-    st.divider()
-    st.subheader("📄 Laporan Teknis Geologi & Kartografi Lengkap (.docx)")
-    col_doc1, col_doc2 = st.columns([1.2, 2])
-    with col_doc1:
-        buat_ulang_word = st.button("🔄 Buat / Perbarui Laporan Word (.docx)", type="primary", use_container_width=True)
-
-    if buat_ulang_word or "docx_bytes_siap" not in st.session_state:
-        with st.spinner("Menyusun Peta Kartografi Resolusi Tinggi (Inset Gorontalo Akurat) & Laporan Teknis Word (.docx)..."):
-            importlib.reload(laporan_word)
-            gambar_laporan = laporan_word.buat_gambar_peta_dan_grafik_laporan(
-                res["nama_proyek"], bounds, dem_arr, mpi_arr, geo_grid, iron_arr, clay_arr, silica_arr,
-                struct_arr, jaringan_alur_dem, jaringan_osm, jalur_lacak, df_float, df_outcrop, df_recon, df_trap,
-                profil_sumbu_m, profil_elev, batas_saprolit, estimasi_zona_bawah, label_sumbu_x,
-                sayatan_lons, sayatan_lats, proyeksi_titik_ke_sayatan_m,
-                gdf_aoi=res.get("gdf_roi")
-            )
-            st.session_state["docx_bytes_siap"] = laporan_word.buat_dokumen_word_lengkap(
-                res["nama_proyek"], res["area_km2"], res["auto_scale"], bounds, dem_arr, mpi_arr, lit_arr,
-                iron_arr, clay_arr, silica_arr, struct_arr, history_arr, soil_arr, spi_arr,
-                df_geologi_auto, df_float, df_outcrop, df_recon, df_trap, gambar_laporan,
-                paket_data_tabs=st.session_state.get("paket_data_tabs"),
-                paket_foto_map=st.session_state.get("paket_foto_map"),
-                gdf_aoi=res.get("gdf_roi")
-            )
-            st.session_state["docx_filename_siap"] = f"Laporan_Kajian_Geologi_Prospeksi_{res['nama_proyek'].replace(' ', '_')}.docx"
-
-    with col_doc2:
-        if not st.session_state.get("akses_unduh_laporan", False):
-            with st.form("form_password_laporan"):
-                pw_laporan = st.text_input(
-                    "🔐 Masukkan Password Dokumen untuk Membuka Unduhan Laporan (.docx):",
-                    type="password",
-                    placeholder="Password khusus unduh laporan..."
-                )
-                buka_laporan = st.form_submit_button("🔓 Buka Kunci Unduhan Laporan", use_container_width=True)
-
-            if buka_laporan:
-                target_pw_doc = st.secrets.get("DOC_PASSWORD", "laporan2026")
-                if hmac.compare_digest(pw_laporan, target_pw_doc):
-                    st.session_state["akses_unduh_laporan"] = True
-                    st.rerun()
-                else:
-                    st.error("❌ Password dokumen salah. Unduhan laporan tetap terkunci.")
+    items = list(legend_items or [])
+    if not items:
+        return
+    top_y = 0.80
+    step = min(0.122, 0.72 / max(len(items), 1))
+    for i, item in enumerate(items[:7]):
+        y = top_y - i * step
+        kind = item.get("kind", "patch")
+        color = item.get("color", "#3b78b8")
+        label = str(item.get("label", ""))
+        if kind == "star":
+            ax.scatter([0.12], [y], marker="*", s=100, facecolor=color, edgecolor="black", lw=0.6, zorder=5)
+        elif kind == "line":
+            ls = item.get("linestyle", "-")
+            ax.plot([0.05, 0.19], [y, y], color=color, lw=1.8, linestyle=ls, zorder=5)
+        elif kind == "marker":
+            ax.scatter([0.12], [y], marker=item.get("marker", "^"), s=52, facecolor=color, edgecolor="white", lw=0.6, zorder=5)
         else:
-            c_dl, c_lock = st.columns([3, 1])
-            with c_dl:
-                st.download_button(
-                    label="📥 Unduh Laporan Teknis Lengkap (.docx)",
-                    data=st.session_state["docx_bytes_siap"],
-                    file_name=st.session_state["docx_filename_siap"],
-                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    use_container_width=True
-                )
-            with c_lock:
-                if st.button("🔒 Kunci Lagi", use_container_width=True):
-                    st.session_state["akses_unduh_laporan"] = False
-                    st.rerun()
+            ax.add_patch(Rectangle((0.05, y - 0.033), 0.14, 0.066, facecolor=color, edgecolor="#111827", lw=0.6))
+        wrapped = "\n".join(textwrap.wrap(label, width=28))
+        ax.text(0.23, y, wrapped, fontsize=6.4, va="center", ha="left", color="#111827", linespacing=1.15)
+
+
+def _gambar_mini_map_pdf_style(ax, bounds, gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None):
+    left, right, bottom, top = _normalize_bounds(bounds)
+    cx, cy = 0.5 * (left + right), 0.5 * (bottom + top)
+
+    if gdf_inset is not None and not getattr(gdf_inset, "empty", True):
+        gdf_inset.plot(ax=ax, facecolor="#c8dfb8", edgecolor="#334155", linewidth=0.65, zorder=2)
+        if inset_extent is not None and len(inset_extent) == 4:
+            ix0, ix1, iy0, iy1 = [float(v) for v in inset_extent]
+        else:
+            b_in = gdf_inset.total_bounds
+            ix0, iy0, ix1, iy1 = float(b_in[0]), float(b_in[1]), float(b_in[2]), float(b_in[3])
+    else:
+        ix0, ix1 = 122.05, 123.55
+        iy0, iy1 = 0.32, 0.96
+        land_coords = np.array([
+            [122.05, 0.72], [122.28, 0.65], [122.52, 0.62], [122.78, 0.64],
+            [123.02, 0.68], [123.28, 0.63], [123.55, 0.60], [123.55, 0.96],
+            [122.05, 0.96],
+        ])
+        ax.add_patch(Polygon(land_coords, closed=True, facecolor="#cfe3c2", edgecolor="#334155", linewidth=0.8, zorder=2))
+
+        sekat_garis = [
+            ([122.36, 122.36], [0.50, 0.96]),
+            ([122.66, 122.58], [0.49, 0.96]),
+            ([122.98, 122.92], [0.53, 0.96]),
+            ([122.05, 123.55], [0.78, 0.78]),
+        ]
+        for gx, gy in sekat_garis:
+            ax.plot(gx, gy, color="#52606d", linewidth=0.55, linestyle="--", zorder=3)
+
+        pantai_x = [122.05, 122.28, 122.48, 122.64, 122.82, 123.06, 123.32, 123.55]
+        pantai_y = [0.52, 0.46, 0.50, 0.45, 0.49, 0.53, 0.48, 0.47]
+        ax.plot(pantai_x, pantai_y, color="#1b4965", linewidth=1.0, zorder=4)
+
+        default_labels = [
+            (122.22, 0.62, "DULUPI"),
+            (122.52, 0.60, "TILAMUTA"),
+            (122.82, 0.62, "KAB. GTLO"),
+            (123.16, 0.61, "KOTA GTLO"),
+            (122.82, 0.39, "TELUK TOMINI"),
+        ]
+        for lx, ly, lbl in default_labels:
+            ax.text(
+                lx, ly, lbl, fontsize=4.5, fontweight="bold",
+                color=("#0f3d5e" if "TOMINI" in lbl else "#1e293b"),
+                style=("italic" if "TOMINI" in lbl else "normal"),
+                ha="center", va="center", zorder=6, clip_on=True,
+            )
+
+    if gdf_roi is not None and not getattr(gdf_roi, "empty", True):
+        gdf_roi.boundary.plot(ax=ax, edgecolor="#111827", linewidth=0.75, zorder=7)
+
+    for item in (inset_labels or []):
+        try:
+            lx, ly, lbl = float(item[0]), float(item[1]), str(item[2])
+            if ix0 <= lx <= ix1 and iy0 <= ly <= iy1:
+                ax.text(lx, ly, lbl, fontsize=4.4, color="#0f172a", ha="center", va="center", zorder=8, clip_on=True)
+        except Exception:
+            continue
+
+    box_w = max(right - left, (ix1 - ix0) * 0.13)
+    box_h = max(top - bottom, (iy1 - iy0) * 0.16)
+    ax.add_patch(Rectangle(
+        (cx - box_w * 0.5, cy - box_h * 0.5), box_w, box_h,
+        fill=False, edgecolor="#dc2626", linewidth=1.5, zorder=10, clip_on=True
+    ))
+
+    ax.set_xlim(ix0, ix1)
+    ax.set_ylim(iy0, iy1)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.set_xlabel("")
+    ax.set_ylabel("")
+    ax.set_aspect("auto")
+    for sp in ax.spines.values():
+        sp.set_linewidth(0.9)
+        sp.set_color("#111827")
+
+
+def _susun_layout_svg_style(
+    fig, bounds, judul_lembar, subjudul_lembar,
+    plot_main_fn, legend_items, gdf_roi=None,
+    gdf_inset=None, inset_extent=None, inset_labels=None,
+    sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
+    digambar_oleh="Tim Geologi / Sistem Otomatis",
+):
+    """Layout atlas gaya PDF: raster analisis GEE mengisi penuh 100% bingkai sampai margin koordinat."""
+    view_bounds = _normalize_bounds(bounds)
+    fig_w, fig_h = fig.get_size_inches()
+
+    fig.patches.append(Rectangle(
+        (0.015, 0.020), 0.970, 0.960,
+        transform=fig.transFigure, fill=False, edgecolor="#111827", linewidth=2.0, zorder=100
+    ))
+
+    main_rect = [0.072, 0.062, 0.702, 0.876]
+    ax_main = fig.add_axes(main_rect)
+    plot_main_fn(ax_main, view_bounds)
+    _format_graticule_main(ax_main, view_bounds, label_right=True, fontsize=6.8)
+
+    rx, rw = 0.798, 0.172
+
+    ax_title = fig.add_axes([rx, 0.818, rw, 0.137])
+    _style_panel_box(ax_title, lw=1.3)
+    ax_title.text(
+        0.5, 0.69, "\n".join(textwrap.wrap(judul_lembar.upper(), width=25)),
+        ha="center", va="center", fontsize=8.3, fontweight="bold", color="#111827", clip_on=True
+    )
+    ax_title.text(
+        0.5, 0.24, "\n".join(textwrap.wrap(subjudul_lembar, width=32)),
+        ha="center", va="center", fontsize=6.4, color="#374151", clip_on=True
+    )
+
+    ax_scale = fig.add_axes([rx, 0.680, rw, 0.138])
+    _style_panel_box(ax_scale, lw=1.3)
+    ax_scale.set_xlim(0, 1)
+    ax_scale.set_ylim(0, 1)
+    ax_scale.annotate(
+        "N", xy=(0.5, 0.94), xytext=(0.5, 0.65),
+        ha="center", va="bottom", fontsize=8.8, fontweight="bold",
+        arrowprops=dict(arrowstyle="-|>", color="#111827", lw=1.25, mutation_scale=11)
+    )
+    vx0, vx1, vy0, vy1 = view_bounds
+    lat_mid = 0.5 * (vy0 + vy1)
+    km_per_deg = max(111.32 * np.cos(np.radians(lat_mid)), 1e-5)
+    lebar_km = (vx1 - vx0) * km_per_deg
+    skala_km = min([0.2, 0.5, 1, 2, 5, 10, 20], key=lambda k: abs(k - lebar_km * 0.35))
+    x0, w_bar, y_bar, h_bar = 0.10, 0.80, 0.31, 0.11
+    for i in range(4):
+        ax_scale.add_patch(Rectangle(
+            (x0 + i * w_bar / 4, y_bar), w_bar / 4, h_bar,
+            facecolor=("black" if i % 2 == 0 else "white"), edgecolor="black", lw=0.75
+        ))
+    ax_scale.text(x0, y_bar + h_bar + 0.04, "0", ha="center", fontsize=6.4)
+    ax_scale.text(x0 + w_bar / 2, y_bar + h_bar + 0.04, fmt_id(skala_km / 2, 1 if (skala_km % 2 != 0) else 0), ha="center", fontsize=6.4)
+    ax_scale.text(x0 + w_bar, y_bar + h_bar + 0.04, f"{fmt_id(skala_km, 1 if skala_km < 1 else 0)} km", ha="center", fontsize=6.4, fontweight="bold")
+    rasio_str = _hitung_skala_rasio(view_bounds, main_rect[2] * fig_w)
+    ax_scale.text(0.5, 0.12, f"Skala: {rasio_str}", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#111827")
+
+    ax_inset_frame = fig.add_axes([rx, 0.450, rw, 0.230])
+    _style_panel_box(ax_inset_frame, lw=1.3)
+    ax_inset_frame.text(0.5, 0.955, "Mini Map", ha="center", va="top", fontsize=7.4, fontweight="bold", color="#111827")
+
+    ax_inset = fig.add_axes([rx + 0.012, 0.466, rw - 0.024, 0.176])
+    ax_inset.set_facecolor("#dceef8")
+    _gambar_mini_map_pdf_style(
+        ax_inset, view_bounds, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
+        inset_extent=inset_extent, inset_labels=inset_labels
+    )
+
+    ax_leg = fig.add_axes([rx, 0.215, rw, 0.235])
+    _gambar_legenda_manual(ax_leg, legend_items)
+
+    ax_src = fig.add_axes([rx, 0.105, rw, 0.110])
+    _style_panel_box(ax_src, lw=1.3)
+    ax_src.text(0.05, 0.86, "SUMBER PETA:", fontsize=6.3, fontweight="bold", style="italic", va="top", clip_on=True)
+    ax_src.text(0.05, 0.60, sumber_peta, fontsize=5.9, va="top", linespacing=1.25, clip_on=True)
+
+    ax_foot = fig.add_axes([rx, 0.045, rw, 0.060])
+    _style_panel_box(ax_foot, lw=1.3)
+    ax_foot.text(0.05, 0.50, f"Digambar Oleh: {digambar_oleh}", fontsize=6.8, fontweight="bold", va="center", clip_on=True)
+
+
+def render_peta_pilihan(
+    pilihan_peta, nama_proyek, bounds, rasters,
+    df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
+    jaringan_alur_dem=None, jaringan_osm=None, jalur_lacak=None,
+    gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None,
+    sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
+    digambar_oleh="Tim Geologi / Sistem Otomatis",
+    tampilkan_target=True, format_file="png", dpi=300,
+    teks_wilayah=None, mode_layout="svg"
+):
+    left, right, bottom, top = _normalize_bounds(bounds)
+    extent = [left, right, bottom, top]
+    mpi_raw = _as_float_2d(rasters.get("mpi"))
+    dem_raw = _as_float_2d(rasters.get("dem"), shape_fallback=mpi_raw.shape)
+    struct_raw = (
+        _as_float_2d(rasters.get("struct"), shape_fallback=mpi_raw.shape)
+        if rasters.get("struct") is not None else None
+    )
+    lineaments = _ekstrak_lineaments_aman(dem_raw, bounds, struct_arr=struct_raw)
+
+    info_mpi = hitung_ambang_zonasi_mpi(mpi_raw)
+    t_low, t_mod, t_high = info_mpi["t_low"], info_mpi["t_mod"], info_mpi["t_high"]
+    vmin_k = max(0.0, float(info_mpi.get("mpi_min", 0.0)))
+    vmax_k = max(vmin_k + 1e-3, float(info_mpi.get("mpi_max", 1.0)))
+
+    kode = pilihan_peta.split()[0].rstrip(".")
+    subjudul = teks_wilayah or f"Blok {nama_proyek} — Sistem Kartografi Standar"
+
+    if kode == "4":
+        fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
+        fig.patches.append(Rectangle(
+            (0.015, 0.020), 0.970, 0.960,
+            transform=fig.transFigure, fill=False, edgecolor="#111827", linewidth=2.0, zorder=100
+        ))
+        fig.text(0.5, 0.952, f"{pilihan_peta.upper()} — {nama_proyek}", ha="center", va="center", fontsize=11.5, fontweight="bold")
+        fig.text(0.5, 0.925, subjudul, ha="center", va="center", fontsize=8.5, color="#374151")
+
+        panels = [
+            ("(a) Hierarki Sesar & Kelurusan (SAR)", rasters.get("struct"), "inferno", [0.075, 0.525, 0.370, 0.340]),
+            ("(b) Indeks Gossan / Oksida Besi", rasters.get("iron"), "YlOrRd", [0.545, 0.525, 0.370, 0.340]),
+            ("(c) Alterasi Argilik / Lempung", rasters.get("clay"), "YlOrBr", [0.075, 0.105, 0.370, 0.340]),
+            ("(d) Indeks Kuarsa / Silika Termal (OLI-TIRS)", rasters.get("silica"), "plasma", [0.545, 0.105, 0.370, 0.340]),
+        ]
+        for judul_p, arr_p, cmap_p, rect in panels:
+            ax_p = fig.add_axes(rect)
+            arr_2d = _as_float_2d(arr_p, shape_fallback=mpi_raw.shape)
+            _gambar_raster_penuh_main(ax_p, arr_2d, bounds, cmap_p, zorder=1)
+            _plot_overlay_target(ax_p, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=bounds)
+            _format_graticule_main(ax_p, bounds, label_right=False, fontsize=6.5)
+            ax_p.set_title(judul_p, fontsize=8.8, fontweight="bold", pad=22)
+            m_p, cm_p = _siapkan_raster_transparan(arr_2d, cmap_p)
+            im_p = ax_p.imshow(m_p, extent=extent, cmap=cm_p, origin="upper", alpha=0.0)
+            cax = fig.add_axes([rect[0] + rect[2] + 0.008, rect[1], 0.012, rect[3]])
+            plt.colorbar(im_p, cax=cax)
+            cax.tick_params(labelsize=6.5)
+
+        fig.text(0.025, 0.033, f"Sumber: {sumber_peta.replace(chr(10), ' | ')}", fontsize=7.2, color="#374151")
+        fig.text(0.975, 0.033, f"Digambar Oleh: {digambar_oleh}", ha="right", fontsize=7.5, fontweight="bold", color="#111827")
+    else:
+        fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
+
+        if kode in ("1a", "1"):
+            kelas_mpi = np.full_like(mpi_raw, np.nan)
+            valid_m = np.isfinite(mpi_raw)
+            kelas_mpi[valid_m & (mpi_raw < t_low)] = 0
+            kelas_mpi[valid_m & (mpi_raw >= t_low) & (mpi_raw < t_mod)] = 1
+            kelas_mpi[valid_m & (mpi_raw >= t_mod) & (mpi_raw < t_high)] = 2
+            kelas_mpi[valid_m & (mpi_raw >= t_high)] = 3
+            cm_4 = ListedColormap(["#3b78b8", "#8ec657", "#f4e842", "#d73027"])
+
+            def _plot_1a(ax, v_bounds):
+                _gambar_raster_penuh_main(ax, kelas_mpi, v_bounds, cm_4, vmin=0, vmax=3, zorder=1)
+                _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=v_bounds)
+
+            items_1a = [
+                {"kind": "star", "color": "#111827", "label": "Gold Mineralisation"},
+                {"kind": "patch", "color": "#3b78b8", "label": f"Very Low (< {fmt_id(t_low, 3)})"},
+                {"kind": "patch", "color": "#8ec657", "label": f"Low ({fmt_id(t_low, 3)}–{fmt_id(t_mod, 3)})"},
+                {"kind": "patch", "color": "#f4e842", "label": f"High ({fmt_id(t_mod, 3)}–{fmt_id(t_high, 3)})"},
+                {"kind": "patch", "color": "#d73027", "label": f"Very High (≥ {fmt_id(t_high, 3)})"},
+            ]
+            _susun_layout_svg_style(
+                fig, bounds, f"Lembar (a) Potensi Emas 4 Kelas — {nama_proyek}", subjudul,
+                _plot_1a, items_1a, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
+                inset_extent=inset_extent, inset_labels=inset_labels,
+                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
+            )
+
+        elif kode == "1b":
+            cmap_kontinu = LinearSegmentedColormap.from_list("gold_pot", ["#2c7bb6", "#7fbc41", "#ffffbf", "#fdae61", "#d7191c"])
+
+            def _plot_1b(ax, v_bounds):
+                _gambar_raster_penuh_main(ax, mpi_raw, v_bounds, cmap_kontinu, vmin=vmin_k, vmax=vmax_k, zorder=1)
+                _plot_lineaments_clip(ax, lineaments, color="#1f2421", label_first="Lineaments / Struktur", zorder=12)
+                _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=v_bounds)
+
+            items_1b = [
+                {"kind": "star", "color": "#111827", "label": "Gold Mineralisation"},
+                {"kind": "line", "color": "#1f2421", "linestyle": (0, (4, 2)), "label": "Lineaments / Struktur"},
+                {"kind": "patch", "color": "#d7191c", "label": f"High ({fmt_id(vmax_k, 3)})"},
+                {"kind": "patch", "color": "#2c7bb6", "label": f"Low ({fmt_id(vmin_k, 3)})"},
+            ]
+            _susun_layout_svg_style(
+                fig, bounds, f"Lembar (b) Potensi Emas + Lineaments — {nama_proyek}", subjudul,
+                _plot_1b, items_1b, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
+                inset_extent=inset_extent, inset_labels=inset_labels,
+                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
+            )
+
+        else:
+            key_map = {
+                "2": "mpi", "3": "geo", "5": "struct", "6": "history",
+                "7": "iron", "8": "clay", "9": "silica", "10": "soil", "11": "spi", "12": "dem"
+            }
+            cmap_map = {
+                "2": "turbo", "3": "Set2", "5": "inferno", "6": "viridis",
+                "7": "YlOrRd", "8": "YlOrBr", "9": "plasma", "10": "YlOrBr", "11": "Blues", "12": "terrain"
+            }
+            r_key = key_map.get(kode, "mpi")
+            arr_l = _as_float_2d(rasters.get(r_key, mpi_raw), shape_fallback=mpi_raw.shape)
+            cmap_l = cmap_map.get(kode, "turbo")
+
+            def _plot_lain(ax, v_bounds):
+                _gambar_raster_penuh_main(ax, arr_l, v_bounds, cmap_l, zorder=1)
+                if kode == "12" and np.isfinite(dem_raw).any():
+                    dem_c = np.nan_to_num(dem_raw, nan=_nanmedian_aman(dem_raw))
+                    ax.contour(
+                        np.linspace(left, right, dem_c.shape[1]),
+                        np.linspace(top, bottom, dem_c.shape[0]),
+                        dem_c, levels=14, colors="black", linewidths=0.5, alpha=0.45, zorder=5
+                    )
+                if kode in ("2", "3", "5"):
+                    _plot_lineaments_clip(ax, lineaments, color="#111111", zorder=12)
+                if jaringan_alur_dem and jaringan_alur_dem.get("alur_besar_lon"):
+                    ax.plot(jaringan_alur_dem["alur_besar_lon"], jaringan_alur_dem["alur_besar_lat"], color="#0277bd", lw=1.5, clip_on=True, zorder=9)
+                if jaringan_osm and jaringan_osm.get("jalan_utama_lon"):
+                    ax.plot(jaringan_osm["jalan_utama_lon"], jaringan_osm["jalan_utama_lat"], color="#ffd600", lw=1.4, clip_on=True, zorder=9)
+                if jalur_lacak:
+                    for tr in jalur_lacak:
+                        ax.plot(tr["lons"], tr["lats"], color="#e040fb", lw=1.7, clip_on=True, zorder=10)
+                _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=False, bounds=v_bounds)
+
+            items_lain = [
+                {"kind": "patch", "color": "#d73027", "label": "Anomali Tinggi / Prioritas"},
+                {"kind": "patch", "color": "#3b78b8", "label": "Nilai Rendah / Dasar"},
+                {"kind": "line", "color": "#111111", "linestyle": (0, (4, 2)), "label": "Lineaments / Struktur"},
+                {"kind": "marker", "marker": "^", "color": "#ff1744", "label": "Target Primer"},
+            ]
+            _susun_layout_svg_style(
+                fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul,
+                _plot_lain, items_lain, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
+                inset_extent=inset_extent, inset_labels=inset_labels,
+                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
+            )
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format=format_file, dpi=dpi, facecolor="white")
+    plt.close(fig)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def filter_stasiun_ke_penampang(stasiun_list, p_awal, p_akhir, sektor_target=None, max_koridor_deg=0.0045):
+    x1, y1 = p_awal
+    x2, y2 = p_akhir
+    dx, dy = x2 - x1, y2 - y1
+    panjang_sq = dx * dx + dy * dy
+    if panjang_sq == 0:
+        return []
+
+    terproyeksi = []
+    for st in stasiun_list or []:
+        if sektor_target and st.get("sektor") and st.get("sektor") != sektor_target:
+            continue
+        try:
+            px, py = float(st["lon"]), float(st["lat"])
+        except Exception:
+            continue
+        t = ((px - x1) * dx + (py - y1) * dy) / panjang_sq
+        if not (-0.02 <= t <= 1.02):
+            continue
+        proj_x = x1 + t * dx
+        proj_y = y1 + t * dy
+        if np.hypot(px - proj_x, py - proj_y) <= max_koridor_deg:
+            st_proj = dict(st)
+            st_proj["jarak_profil_km"] = t * np.hypot(dx, dy) * 111.32
+            terproyeksi.append(st_proj)
+    return sorted(terproyeksi, key=lambda s: s["jarak_profil_km"])
+
+
+def plot_penampang_melintang_terkoreksi(ax, jarak_dem_km, elev_dem_m, stasiun_terfilter, judul_lintasan):
+    ax.plot(jarak_dem_km, elev_dem_m, color="#3E2723", linewidth=1.8, label="Profil Topografi DEM")
+    ax.fill_between(jarak_dem_km, elev_dem_m, np.min(elev_dem_m) - 25, color="#D7CCC8", alpha=0.45)
+
+    stasiun_urut = sorted(stasiun_terfilter or [], key=lambda s: s["jarak_profil_km"])
+    tangga_offset_y = [22, 44, 66, 28, 52]
+
+    for idx, st in enumerate(stasiun_urut):
+        kode = st.get("kode_target") or st.get("kode", "ST")
+        x_pos = float(st["jarak_profil_km"])
+        y_pos = float(np.interp(x_pos, jarak_dem_km, elev_dem_m))
+        is_trap = str(kode).startswith("TRAP")
+        warna_titik = "#1565C0" if is_trap else "#C62828"
+        bentuk_titik = "v" if is_trap else "^"
+        ax.scatter([x_pos], [y_pos], color=warna_titik, marker=bentuk_titik, s=75, edgecolor="black", zorder=12)
+        y_off = tangga_offset_y[idx % len(tangga_offset_y)]
+        ax.annotate(
+            f"{kode}\n({fmt_id(y_pos, 1)} mdpl)",
+            xy=(x_pos, y_pos), xytext=(0, y_off), textcoords="offset points",
+            ha="center", va="bottom", fontsize=7.4, fontweight="bold",
+            bbox=dict(boxstyle="round,pad=0.22", fc="white", ec=warna_titik, lw=0.9, alpha=0.92),
+            arrowprops=dict(arrowstyle="-|>", color=warna_titik, lw=0.8, shrinkA=0, shrinkB=3),
+            zorder=15,
+        )
+
+    ax.set_ylim(np.min(elev_dem_m) - 20, np.max(elev_dem_m) + 90)
+    ax.set_xlabel("Jarak Sepanjang Lintasan (km)", fontsize=8.5)
+    ax.set_ylabel("Elevasi (mdpl)", fontsize=8.5)
+    ax.set_title(judul_lintasan, fontsize=9.5, fontweight="bold")
+    ax.grid(True, linestyle="--", alpha=0.35)
+
+
+def buat_gambar_log_komposit(stasiun_list, tipe_grup="RECON", dpi=300):
+    grup = [s for s in (stasiun_list or []) if str(s.get("kode_target") or s.get("kode", "")).startswith(tipe_grup)]
+    if not grup:
+        return None
+
+    ncols = 3 if tipe_grup == "RECON" else 2
+    nrows = int(np.ceil(len(grup) / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(4.3 * ncols, 5.2 * nrows), dpi=dpi, facecolor="white")
+    axes = np.atleast_1d(axes).flatten()
+
+    for idx, ax in enumerate(axes):
+        if idx >= len(grup):
+            ax.axis("off")
+            continue
+        st = grup[idx]
+        kode = st.get("kode_target") or st.get("kode", f"{tipe_grup}-{idx+1:02d}")
+        elev_val = st.get("elevasi_mdpl") or st.get("elevasi_m", 0.0)
+        saprolit_m = float(st.get("ketebalan_saprolit_m", 6.5))
+        sap_str = fmt_id(saprolit_m, 2)
+
+        if tipe_grup == "RECON":
+            batas_urat = round(min(34.0, saprolit_m + 14.5), 1)
+            urat_str = fmt_id(batas_urat, 1)
+            lapisan = [
+                (0.0, 1.5, "#8D6E63", "Tanah Penutup / Laterit (0–1,5 m)"),
+                (1.5, saprolit_m, "#D7CCC8", f"Zona Saprolit Teralterasi (1,5–{sap_str} m)"),
+                (saprolit_m, batas_urat, "#FFE082", f"Zona Urat Kuarsa-Sulfida Au-Cu ({sap_str}–{urat_str} m)"),
+                (batas_urat, 50.0, "#90A4AE", f"Batuan Dasar Vulkanik-Intrusi ({urat_str}–50,0 m)"),
+            ]
+        else:
+            lapisan = [
+                (0.0, 3.0, "#A1887F", "Lanau-Lempung Permukaan / Overburden (0–3,0 m)"),
+                (3.0, 12.0, "#FFF59D", "Pasir Kerikilan & Mineral Berat — Qal (3,0–12,0 m)"),
+                (12.0, 16.0, "#FFB74D", "Kerakal Basal / Paleochannel — Qal (12,0–16,0 m)"),
+                (16.0, 50.0, "#78909C", "Batuan Dasar Formasi Gunungapi/Intrusi (Bedrock)"),
+            ]
+
+        for z_top, z_bot, warna, label in lapisan:
+            ax.bar(0.5, z_bot - z_top, bottom=z_top, width=0.62, color=warna, edgecolor="black", linewidth=0.8)
+            ax.text(0.5, 0.5 * (z_top + z_bot), textwrap.fill(label, width=26), ha="center", va="center", fontsize=6.2, fontweight="bold")
+
+        ax.set_ylim(50, 0)
+        ax.set_xlim(0, 1)
+        ax.set_xticks([])
+        ax.set_ylabel("Kedalaman (m)", fontsize=8)
+        ax.set_title(f"{kode} (Elev. {fmt_id(elev_val, 1)} mdpl)", fontsize=9, fontweight="bold")
+
+    kode_pertama = grup[0].get("kode_target") or grup[0].get("kode", f"{tipe_grup}-01")
+    kode_terakhir = grup[-1].get("kode_target") or grup[-1].get("kode", f"{tipe_grup}-{len(grup):02d}")
+    judul_utama = (
+        f"Komposit Log Konseptual 1D Zona Primer & Alterasi ({kode_pertama} s/d {kode_terakhir})"
+        if tipe_grup == "RECON"
+        else f"Komposit Log Konseptual 1D Endapan Aluvial & Batuan Dasar ({kode_pertama} s/d {kode_terakhir})"
+    )
+    fig.suptitle(judul_utama, fontsize=11, fontweight="bold", y=0.97)
+    fig.subplots_adjust(left=0.08, right=0.97, top=0.90, bottom=0.07, wspace=0.28, hspace=0.30)
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=dpi, facecolor="white")
+    plt.close(fig)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def ekspor_semua_peta_zip(
+    nama_proyek, bounds, rasters,
+    df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
+    jaringan_alur_dem=None, jaringan_osm=None, jalur_lacak=None,
+    gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None,
+    sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
+    digambar_oleh="Tim Geologi / Sistem Otomatis",
+    tampilkan_target=True, dpi=300, teks_wilayah=None
+):
+    zip_buf = io.BytesIO()
+    prefix_proyek = nama_proyek.replace(" ", "_")
+    with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for item_peta in DAFTAR_PILIHAN_PETA:
+            png_bytes = render_peta_pilihan(
+                item_peta, nama_proyek, bounds, rasters,
+                df_float=df_float, df_outcrop=df_outcrop, df_recon=df_recon, df_trap=df_trap,
+                jaringan_alur_dem=jaringan_alur_dem, jaringan_osm=jaringan_osm, jalur_lacak=jalur_lacak,
+                gdf_roi=gdf_roi, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels,
+                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
+                tampilkan_target=tampilkan_target, format_file="png", dpi=dpi,
+                teks_wilayah=teks_wilayah, mode_layout="svg",
+            )
+            slug = item_peta.split(".")[0].strip().replace(" ", "_").replace("/", "-")
+            zf.writestr(f"{prefix_proyek}_{slug}.png", png_bytes)
+    zip_buf.seek(0)
+    return zip_buf.getvalue()
