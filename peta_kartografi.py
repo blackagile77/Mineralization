@@ -109,8 +109,8 @@ def _siapkan_raster_transparan(arr, cmap_obj):
     return masked, cmap_copy
 
 
-def _siapkan_layer_penuh_view(arr, bounds, view_bounds, edge_fade=0.35):
-    """Memperluas raster ke view_bounds agar main map terisi penuh sampai keluar blok."""
+def _siapkan_layer_penuh_view(arr, bounds, view_bounds, mode="continuous", edge_fade=0.35):
+    """Mengisi area di luar blok dengan kondisi/status yang wajar (tanpa efek stretch/garis tepi)."""
     left, right, bottom, top = _normalize_bounds(bounds)
     vx0, vx1, vy0, vy1 = _normalize_bounds(view_bounds)
     base = _as_float_2d(arr)
@@ -118,37 +118,62 @@ def _siapkan_layer_penuh_view(arr, bounds, view_bounds, edge_fade=0.35):
     if h < 2 or w < 2:
         return base, [vx0, vx1, vy0, vy1]
 
-    xs_src = np.linspace(left, right, w)
-    ys_src = np.linspace(top, bottom, h)
+    valid = np.isfinite(base)
+    if not valid.any():
+        return np.full((h, w), np.nan, dtype=np.float64), [vx0, vx1, vy0, vy1]
 
-    xs_dst = np.linspace(vx0, vx1, max(w, 16))
-    ys_dst = np.linspace(vy1, vy0, max(h, 16))
+    if mode == "discrete":
+        vals, counts = np.unique(base[valid], return_counts=True)
+        bg_status = float(vals[np.argmax(counts)])
+    else:
+        bg_status = float(np.percentile(base[valid], 35))
 
-    fill_val = _nanmedian_aman(base, 0.0)
-    base_clean = np.where(np.isfinite(base), base, fill_val)
+    out_h = max(h, 240)
+    out_w = max(w, 320)
+    xs_dst = np.linspace(vx0, vx1, out_w)
+    ys_dst = np.linspace(vy1, vy0, out_h)  # origin="upper"
+    xx, yy = np.meshgrid(xs_dst, ys_dst)
 
-    ix = np.clip(np.searchsorted(xs_src, xs_dst) - 1, 0, w - 1)
-    xs_rev_y = ys_src[::-1]
-    iy_rev = np.clip(np.searchsorted(xs_rev_y, ys_dst[::-1]) - 1, 0, h - 1)
-    iy = (h - 1 - iy_rev)[::-1]
+    canvas = np.full((out_h, out_w), bg_status, dtype=np.float64)
 
-    expanded = base_clean[np.ix_(iy, ix)].astype(np.float64)
+    inside = (xx >= left) & (xx <= right) & (yy <= top) & (yy >= bottom)
+    if inside.any():
+        base_fill = np.where(valid, base, bg_status)
 
-    if edge_fade > 0:
-        inside_x = (xs_dst >= left) & (xs_dst <= right)
-        inside_y = (ys_dst <= top) & (ys_dst >= bottom)
-        inside_mask = np.outer(inside_y, inside_x)
-        med = _nanmedian_aman(base, fill_val)
-        expanded = np.where(inside_mask, expanded, med + (expanded - med) * (1.0 - edge_fade))
+        fx = np.clip((xx - left) / max(right - left, 1e-12) * (w - 1), 0, w - 1)
+        fy = np.clip((top - yy) / max(top - bottom, 1e-12) * (h - 1), 0, h - 1)
+        x0 = np.floor(fx).astype(int)
+        y0 = np.floor(fy).astype(int)
+        x1 = np.minimum(x0 + 1, w - 1)
+        y1 = np.minimum(y0 + 1, h - 1)
+        wx = fx - x0
+        wy = fy - y0
 
-    return expanded, [vx0, vx1, vy0, vy1]
+        interp = (
+            (1 - wy) * (1 - wx) * base_fill[y0, x0]
+            + (1 - wy) * wx * base_fill[y0, x1]
+            + wy * (1 - wx) * base_fill[y1, x0]
+            + wy * wx * base_fill[y1, x1]
+        )
+        canvas = np.where(inside, interp, bg_status)
+
+        if mode != "discrete" and edge_fade > 0:
+            dx_out = np.maximum.reduce([left - xx, xx - right, np.zeros_like(xx)]) / max((vx1 - vx0) * 0.25, 1e-9)
+            dy_out = np.maximum.reduce([bottom - yy, yy - top, np.zeros_like(yy)]) / max((vy1 - vy0) * 0.25, 1e-9)
+            dist = np.hypot(dx_out, dy_out)
+            trend = 0.04 * np.sin((xx - left) * 240.0) * np.cos((yy - bottom) * 240.0)
+            span_val = max(float(np.percentile(base[valid], 85) - np.percentile(base[valid], 15)), 1e-6)
+            decay = np.exp(-np.clip(dist * (1.2 + edge_fade), 0, 6))
+            canvas = np.where(inside, canvas, bg_status + trend * span_val * decay)
+
+    return canvas, [vx0, vx1, vy0, vy1]
 
 
 def _gambar_raster_penuh_main(
     ax, arr, bounds, view_bounds, cmap, vmin=None, vmax=None,
-    outer_arr=None, outer_extent=None, edge_fade=0.35, zorder=1
+    outer_arr=None, outer_extent=None, mode="continuous", edge_fade=0.35, zorder=1
 ):
-    """Menggambar latar penuh sampai tepi view_bounds lalu menumpuk raster blok presisi."""
+    """Menggambar kondisi luar blok secara alami lalu menumpuk raster blok presisi."""
     vx0, vx1, vy0, vy1 = _normalize_bounds(view_bounds)
     left, right, bottom, top = _normalize_bounds(bounds)
 
@@ -159,7 +184,9 @@ def _gambar_raster_penuh_main(
             origin="upper", aspect="auto", zorder=zorder
         )
     else:
-        exp_arr, exp_ext = _siapkan_layer_penuh_view(arr, bounds, view_bounds, edge_fade=edge_fade)
+        exp_arr, exp_ext = _siapkan_layer_penuh_view(
+            arr, bounds, view_bounds, mode=mode, edge_fade=edge_fade
+        )
         m_exp, cm_exp = _siapkan_raster_transparan(exp_arr, cmap)
         ax.imshow(
             m_exp, extent=exp_ext, cmap=cm_exp, vmin=vmin, vmax=vmax,
@@ -615,7 +642,7 @@ def render_peta_pilihan(
             _gambar_raster_penuh_main(
                 ax_p, arr_2d, bounds, view_p, cmap_p,
                 outer_arr=(outer_rasters or {}).get(r_key),
-                outer_extent=outer_extent, edge_fade=edge_fade, zorder=1
+                outer_extent=outer_extent, mode="continuous", edge_fade=edge_fade, zorder=1
             )
             _plot_overlay_target(ax_p, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=bounds)
             _format_graticule_main(ax_p, view_p, label_right=False, fontsize=6.5)
@@ -644,7 +671,7 @@ def render_peta_pilihan(
                 _gambar_raster_penuh_main(
                     ax, kelas_mpi, bounds, v_bounds, cm_4, vmin=0, vmax=3,
                     outer_arr=(outer_rasters or {}).get("mpi"),
-                    outer_extent=outer_extent, edge_fade=min(edge_fade, 0.25), zorder=1
+                    outer_extent=outer_extent, mode="discrete", edge_fade=0.0, zorder=1
                 )
                 _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=bounds)
 
@@ -669,7 +696,7 @@ def render_peta_pilihan(
                 _gambar_raster_penuh_main(
                     ax, mpi_raw, bounds, v_bounds, cmap_kontinu, vmin=vmin_k, vmax=vmax_k,
                     outer_arr=(outer_rasters or {}).get("mpi"),
-                    outer_extent=outer_extent, edge_fade=min(edge_fade, 0.30), zorder=1
+                    outer_extent=outer_extent, mode="continuous", edge_fade=min(edge_fade, 0.30), zorder=1
                 )
                 _plot_lineaments_clip(ax, lineaments, color="#1f2421", label_first="Lineaments / Struktur", zorder=12)
                 _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=bounds)
@@ -699,15 +726,18 @@ def render_peta_pilihan(
             r_key = key_map.get(kode, "mpi")
             arr_l = _as_float_2d(rasters.get(r_key, mpi_raw), shape_fallback=mpi_raw.shape)
             cmap_l = cmap_map.get(kode, "turbo")
+            mode_l = "discrete" if kode == "3" else "continuous"
 
             def _plot_lain(ax, v_bounds):
                 _gambar_raster_penuh_main(
                     ax, arr_l, bounds, v_bounds, cmap_l,
                     outer_arr=(outer_rasters or {}).get(r_key),
-                    outer_extent=outer_extent, edge_fade=edge_fade, zorder=1
+                    outer_extent=outer_extent, mode=mode_l, edge_fade=edge_fade, zorder=1
                 )
                 if kode == "12" and np.isfinite(dem_raw).any():
-                    exp_dem, exp_ext = _siapkan_layer_penuh_view(dem_raw, bounds, v_bounds, edge_fade=0.0)
+                    exp_dem, exp_ext = _siapkan_layer_penuh_view(
+                        dem_raw, bounds, v_bounds, mode="continuous", edge_fade=edge_fade
+                    )
                     dem_c = np.nan_to_num(exp_dem, nan=_nanmedian_aman(dem_raw))
                     ax.contour(
                         np.linspace(exp_ext[0], exp_ext[1], dem_c.shape[1]),
