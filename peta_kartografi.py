@@ -1,6 +1,9 @@
 import io
+import json
 import zipfile
 import textwrap
+import urllib.parse
+import urllib.request
 import numpy as np
 import matplotlib
 
@@ -28,6 +31,8 @@ DAFTAR_PILIHAN_PETA = [
     "11. Peta Potensi Jebakan Aluvial Sungai (SPI)",
     "12. Peta Topografi & Kontur Elevasi (DEM)",
 ]
+
+_CACHE_ALAMAT_SHP = {}
 
 
 def _normalize_bounds(bounds):
@@ -62,6 +67,146 @@ def format_dms(val, is_lat=True, include_sec=True):
     if include_sec:
         return f"{deg}°{mnt}'{sec}\"{arah}"
     return f"{deg}°{mnt}'{arah}"
+
+
+def _format_alamat_ala_gmaps(addr: dict, display_name: str = "") -> str:
+    if not isinstance(addr, dict):
+        return " ".join(str(display_name or "").split()).strip()
+    desa = (
+        addr.get("village")
+        or addr.get("hamlet")
+        or addr.get("suburb")
+        or addr.get("neighbourhood")
+        or ""
+    )
+    kec = (
+        addr.get("district")
+        or addr.get("subdistrict")
+        or addr.get("city_district")
+        or addr.get("county")
+        or ""
+    )
+    kab = addr.get("city") or addr.get("regency") or addr.get("state_district") or ""
+    prov = addr.get("state") or ""
+    negara = addr.get("country") or "Indonesia"
+
+    parts = []
+    if desa:
+        parts.append(str(desa).strip())
+    if kec:
+        k_str = str(kec).strip()
+        parts.append(k_str if k_str.lower().startswith(("kec.", "kecamatan")) else f"Kec. {k_str}")
+    if kab:
+        parts.append(str(kab).strip())
+    if prov:
+        parts.append(str(prov).strip())
+    if negara:
+        parts.append(str(negara).strip())
+
+    hasil = ", ".join(dict.fromkeys(p for p in parts if p))
+    return hasil or " ".join(str(display_name or "").split()).strip()
+
+
+def _ambil_alamat_atribut_shp(gdf_roi):
+    if gdf_roi is None or getattr(gdf_roi, "empty", True):
+        return ""
+    kandidat = [
+        "desa", "kelurahan", "desa_kel", "kecamatan", "distrik",
+        "kabupaten", "kab_kota", "kota", "provinsi", "propinsi", "alamat", "lokasi",
+    ]
+    cols_map = {str(c).lower(): c for c in gdf_roi.columns}
+    bagian = []
+    for k in kandidat:
+        if k in cols_map:
+            vals = gdf_roi[cols_map[k]].dropna().astype(str).str.strip()
+            vals = [v for v in vals.unique() if v and v.lower() not in ("nan", "none", "-")]
+            if vals:
+                bagian.append(", ".join(vals[:2]))
+    return ", ".join(dict.fromkeys(bagian))
+
+
+def _resolve_alamat_otomatis_shp(nama_proyek, bounds, gdf_roi=None, alamat_lengkap=None):
+    explicit = " ".join(str(alamat_lengkap or "").split()).strip()
+    if explicit:
+        return explicit
+
+    atribut = _ambil_alamat_atribut_shp(gdf_roi)
+    if atribut:
+        return atribut
+
+    left, right, bottom, top = _normalize_bounds(bounds)
+    titik = []
+    if gdf_roi is not None and not getattr(gdf_roi, "empty", True):
+        try:
+            geom = gdf_roi.geometry.unary_union
+            for pt in (geom.representative_point(), geom.centroid):
+                if pt is not None and np.isfinite(pt.x) and np.isfinite(pt.y):
+                    titik.append((float(pt.x), float(pt.y)))
+        except Exception:
+            pass
+    titik.append((0.5 * (left + right), 0.5 * (bottom + top)))
+
+    for lon_c, lat_c in titik:
+        key = f"{round(lat_c, 3)}_{round(lon_c, 3)}"
+        if key in _CACHE_ALAMAT_SHP:
+            return _CACHE_ALAMAT_SHP[key]
+
+        # 1) Nominatim reverse (format ala Google Maps)
+        try:
+            url_nom = (
+                "https://nominatim.openstreetmap.org/reverse?"
+                + urllib.parse.urlencode({
+                    "lat": round(lat_c, 4),
+                    "lon": round(lon_c, 4),
+                    "format": "jsonv2",
+                    "zoom": 10,
+                    "addressdetails": 1,
+                    "accept-language": "id",
+                })
+            )
+            req = urllib.request.Request(
+                url_nom,
+                headers={"User-Agent": "GeoProspectKartografi/1.0 (contact@example.com)"},
+            )
+            with urllib.request.urlopen(req, timeout=3.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            alamat = _format_alamat_ala_gmaps(data.get("address") or {}, data.get("display_name") or "")
+            if alamat:
+                _CACHE_ALAMAT_SHP[key] = alamat
+                return alamat
+        except Exception:
+            pass
+
+        # 2) Photon reverse fallback
+        try:
+            url_pho = (
+                "https://photon.komoot.io/reverse?"
+                + urllib.parse.urlencode({"lat": round(lat_c, 4), "lon": round(lon_c, 4)})
+            )
+            req = urllib.request.Request(url_pho, headers={"User-Agent": "GeoProspectKartografi/1.0"})
+            with urllib.request.urlopen(req, timeout=3.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            feats = data.get("features") or []
+            if feats:
+                props = (feats[0] or {}).get("properties") or {}
+                addr_p = {
+                    "village": props.get("name") or props.get("locality"),
+                    "district": props.get("district"),
+                    "city": props.get("city") or props.get("county"),
+                    "state": props.get("state"),
+                    "country": props.get("country") or "Indonesia",
+                }
+                alamat = _format_alamat_ala_gmaps(addr_p)
+                if alamat:
+                    _CACHE_ALAMAT_SHP[key] = alamat
+                    return alamat
+        except Exception:
+            pass
+
+    lon_u, lat_u = titik[0]
+    fallback = f"Blok {nama_proyek} ({format_dms(lat_u, True, False)}, {format_dms(lon_u, False, False)})"
+    _CACHE_ALAMAT_SHP[f"{round(lat_u, 3)}_{round(lon_u, 3)}"] = fallback
+    return fallback
 
 
 def _as_float_2d(arr, shape_fallback=(10, 10)):
@@ -112,15 +257,15 @@ def _hitung_skala_rasio(view_bounds, axes_width_inch):
 
 
 def _get_renderer(fig):
-    fig.canvas.draw()
     if hasattr(fig.canvas, "get_renderer"):
         return fig.canvas.get_renderer()
-    return None
+    fig.canvas.draw()
+    return fig.canvas.get_renderer() if hasattr(fig.canvas, "get_renderer") else None
 
 
 def _fit_text_in_box(
     fig, ax, text, x, y, box_w_axes, box_h_axes,
-    max_fontsize=8.2, min_fontsize=4.6, max_lines=4,
+    max_fontsize=8.2, min_fontsize=4.2, max_lines=4,
     fontweight="normal", color="#111827", ha="center", va="center",
     linespacing=1.12, uppercase=False, pad_ratio=0.92
 ):
@@ -140,9 +285,10 @@ def _fit_text_in_box(
     best_lines = [raw]
     best_fs = min_fontsize
 
-    for fs in np.linspace(max_fontsize, min_fontsize, int(max((max_fontsize - min_fontsize) * 4 + 1, 2))):
-        avg_char_px = max(fs * fig.dpi / 72.0 * (0.62 if uppercase else 0.54), 2.5)
-        wrap_width = max(int(box_w_px / avg_char_px), 10)
+    steps = int(max((max_fontsize - min_fontsize) * 4 + 1, 2))
+    for fs in np.linspace(max_fontsize, min_fontsize, steps):
+        avg_char_px = max(fs * fig.dpi / 72.0 * (0.60 if uppercase else 0.52), 2.4)
+        wrap_width = max(int(box_w_px / avg_char_px), 12)
         lines = textwrap.wrap(raw, width=wrap_width) or [raw]
         if len(lines) > max_lines:
             lines = lines[:max_lines]
@@ -174,6 +320,51 @@ def _fit_text_in_box(
         fontsize=best_fs, fontweight=fontweight, color=color,
         ha=ha, va=va, linespacing=linespacing, clip_on=True
     )
+
+
+def _render_metadata_blocks(fig, ax, blocks, pad_x=0.04, top_y=0.96, bot_y=0.04, gap=0.025):
+    """Menyusun beberapa blok (label + nilai) secara proporsional dengan auto-fit per blok."""
+    valid_blocks = [
+        (str(lbl), " ".join(str(val or "").split()).strip(), opts)
+        for lbl, val, opts in blocks
+        if " ".join(str(val or "").split()).strip()
+    ]
+    if not valid_blocks:
+        return
+
+    avail_h = max(top_y - bot_y, 0.1)
+    n = len(valid_blocks)
+    total_gap = gap * max(n - 1, 0)
+    base_h = (avail_h - total_gap) / n
+
+    cur_y = top_y
+    for idx, (lbl, val, opts) in enumerate(valid_blocks):
+        y_bot = cur_y - base_h
+        y_mid = 0.5 * (cur_y + y_bot)
+        if idx > 0:
+            ax.plot([pad_x, 1.0 - pad_x], [cur_y + gap * 0.5, cur_y + gap * 0.5], color="#cbd5e1", lw=0.6)
+
+        lbl_h = min(0.065, base_h * 0.30)
+        val_h = max(base_h - lbl_h, 0.04)
+        ax.text(
+            pad_x, cur_y - 0.01, lbl,
+            fontsize=4.9, fontweight="bold", color="#64748b", ha="left", va="top", clip_on=True
+        )
+        _fit_text_in_box(
+            fig, ax, val,
+            x=0.5, y=y_bot + val_h * 0.52,
+            box_w_axes=(1.0 - 2.0 * pad_x),
+            box_h_axes=val_h * 0.92,
+            max_fontsize=opts.get("max_fs", 7.2),
+            min_fontsize=opts.get("min_fs", 4.1),
+            max_lines=opts.get("max_lines", 3),
+            fontweight=opts.get("weight", "normal"),
+            color=opts.get("color", "#111827"),
+            ha="center", va="center",
+            linespacing=1.08,
+            uppercase=opts.get("upper", False),
+        )
+        cur_y = y_bot - gap
 
 
 def _ekstrak_lineaments_aman(dem_arr, bounds, struct_arr=None):
@@ -487,46 +678,30 @@ def _susun_layout_svg_style(
 
     rx, rw = 0.798, 0.172
 
-    # Kotak identitas proyek & peta (auto-fit + multi-baris agar tidak pernah terpotong)
-    title_h = 0.172
-    ax_title = fig.add_axes([rx, 0.783, rw, title_h])
+    # Kotak metadata kanan: Nama Project, Judul Project, Nama Peta, Alamat Lengkap
+    title_h = 0.215
+    ax_title = fig.add_axes([rx, 0.740, rw, title_h])
     _style_panel_box(ax_title, lw=1.3)
     ax_title.set_xlim(0, 1)
     ax_title.set_ylim(0, 1)
 
-    proj_lbl = nama_project or judul_lembar
-    judul_lbl = judul_project or ""
-    peta_lbl = nama_peta or judul_lembar
-    alamat_lbl = alamat_lengkap or subjudul_lembar
+    proj_val = nama_project or judul_lembar
+    judul_val = judul_project or f"Blok {proj_val} — Sistem Kartografi Standar"
+    peta_val = nama_peta or judul_lembar
+    alamat_val = _resolve_alamat_otomatis_shp(proj_val, bounds, gdf_roi=gdf_roi, alamat_lengkap=alamat_lengkap or subjudul_lembar)
 
-    if judul_lbl:
-        _fit_text_in_box(
-            fig, ax_title, f"PROYEK: {proj_lbl}", 0.5, 0.89, 0.94, 0.16,
-            max_fontsize=7.3, min_fontsize=4.6, max_lines=2, fontweight="bold", uppercase=True
-        )
-        _fit_text_in_box(
-            fig, ax_title, judul_lbl, 0.5, 0.67, 0.94, 0.20,
-            max_fontsize=6.8, min_fontsize=4.5, max_lines=2, fontweight="bold", color="#1f2937"
-        )
-        _fit_text_in_box(
-            fig, ax_title, peta_lbl, 0.5, 0.43, 0.94, 0.22,
-            max_fontsize=6.6, min_fontsize=4.5, max_lines=2, color="#111827"
-        )
-        _fit_text_in_box(
-            fig, ax_title, alamat_lbl, 0.5, 0.17, 0.94, 0.24,
-            max_fontsize=5.9, min_fontsize=4.3, max_lines=3, color="#374151"
-        )
-    else:
-        _fit_text_in_box(
-            fig, ax_title, proj_lbl, 0.5, 0.69, 0.94, 0.42,
-            max_fontsize=8.1, min_fontsize=5.0, max_lines=3, fontweight="bold", uppercase=True
-        )
-        _fit_text_in_box(
-            fig, ax_title, alamat_lbl, 0.5, 0.26, 0.94, 0.42,
-            max_fontsize=6.3, min_fontsize=4.4, max_lines=4, color="#374151"
-        )
+    _render_metadata_blocks(
+        fig, ax_title,
+        [
+            ("NAMA PROJECT", proj_val, {"max_fs": 7.4, "min_fs": 4.4, "max_lines": 2, "weight": "bold", "upper": True}),
+            ("JUDUL PROJECT", judul_val, {"max_fs": 6.6, "min_fs": 4.2, "max_lines": 2, "weight": "bold", "color": "#1f2937"}),
+            ("NAMA PETA", peta_val, {"max_fs": 6.5, "min_fs": 4.2, "max_lines": 2, "color": "#111827"}),
+            ("ALAMAT LENGKAP", alamat_val, {"max_fs": 5.8, "min_fs": 4.0, "max_lines": 3, "color": "#374151"}),
+        ],
+        pad_x=0.045, top_y=0.96, bot_y=0.04, gap=0.025,
+    )
 
-    ax_scale = fig.add_axes([rx, 0.653, rw, 0.130])
+    ax_scale = fig.add_axes([rx, 0.618, rw, 0.122])
     _style_panel_box(ax_scale, lw=1.3)
     ax_scale.set_xlim(0, 1)
     ax_scale.set_ylim(0, 1)
@@ -552,28 +727,28 @@ def _susun_layout_svg_style(
     rasio_str = _hitung_skala_rasio(view_bounds, main_rect[2] * fig_w)
     ax_scale.text(0.5, 0.12, f"Skala: {rasio_str}", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#111827")
 
-    ax_inset_frame = fig.add_axes([rx, 0.438, rw, 0.215])
+    ax_inset_frame = fig.add_axes([rx, 0.423, rw, 0.195])
     _style_panel_box(ax_inset_frame, lw=1.3)
     ax_inset_frame.text(0.5, 0.955, "Mini Map", ha="center", va="top", fontsize=7.4, fontweight="bold", color="#111827")
 
-    ax_inset = fig.add_axes([rx + 0.012, 0.453, rw - 0.024, 0.163])
+    ax_inset = fig.add_axes([rx + 0.012, 0.437, rw - 0.024, 0.146])
     ax_inset.set_facecolor("#dceef8")
     _gambar_mini_map_pdf_style(
         ax_inset, view_bounds, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
         inset_extent=inset_extent, inset_labels=inset_labels
     )
 
-    ax_leg = fig.add_axes([rx, 0.212, rw, 0.226])
+    ax_leg = fig.add_axes([rx, 0.210, rw, 0.213])
     _gambar_legenda_manual(ax_leg, legend_items)
 
-    ax_src = fig.add_axes([rx, 0.104, rw, 0.108])
+    ax_src = fig.add_axes([rx, 0.104, rw, 0.106])
     _style_panel_box(ax_src, lw=1.3)
     ax_src.set_xlim(0, 1)
     ax_src.set_ylim(0, 1)
     ax_src.text(0.05, 0.88, "SUMBER PETA:", fontsize=6.1, fontweight="bold", style="italic", va="top", clip_on=True)
     _fit_text_in_box(
         fig, ax_src, sumber_peta, 0.05, 0.66, 0.90, 0.64,
-        max_fontsize=5.8, min_fontsize=4.2, max_lines=4, ha="left", va="top", linespacing=1.18
+        max_fontsize=5.8, min_fontsize=4.1, max_lines=4, ha="left", va="top", linespacing=1.18
     )
 
     ax_foot = fig.add_axes([rx, 0.045, rw, 0.059])
@@ -582,7 +757,7 @@ def _susun_layout_svg_style(
     ax_foot.set_ylim(0, 1)
     _fit_text_in_box(
         fig, ax_foot, f"Digambar Oleh: {digambar_oleh}", 0.05, 0.50, 0.90, 0.84,
-        max_fontsize=6.6, min_fontsize=4.4, max_lines=2, fontweight="bold", ha="left", va="center"
+        max_fontsize=6.6, min_fontsize=4.2, max_lines=2, fontweight="bold", ha="left", va="center"
     )
 
 
@@ -613,7 +788,10 @@ def render_peta_pilihan(
     vmax_k = max(vmin_k + 1e-3, float(info_mpi.get("mpi_max", 1.0)))
 
     kode = pilihan_peta.split()[0].rstrip(".")
-    subjudul = alamat_lengkap or teks_wilayah or f"Blok {nama_proyek} — Sistem Kartografi Standar"
+    alamat_final = _resolve_alamat_otomatis_shp(
+        nama_proyek, bounds, gdf_roi=gdf_roi, alamat_lengkap=alamat_lengkap or teks_wilayah
+    )
+    subjudul = judul_project or alamat_final
     nama_peta_final = nama_peta or pilihan_peta
 
     if kode == "4":
@@ -622,15 +800,15 @@ def render_peta_pilihan(
             (0.015, 0.020), 0.970, 0.960,
             transform=fig.transFigure, fill=False, edgecolor="#111827", linewidth=2.0, zorder=100
         ))
-        ax_hdr = fig.add_axes([0.04, 0.905, 0.92, 0.072])
+        ax_hdr = fig.add_axes([0.04, 0.900, 0.92, 0.078])
         ax_hdr.axis("off")
         _fit_text_in_box(
-            fig, ax_hdr, f"{nama_peta_final} — {nama_proyek}", 0.5, 0.68, 0.98, 0.50,
-            max_fontsize=11.5, min_fontsize=7.2, max_lines=2, fontweight="bold", uppercase=True
+            fig, ax_hdr, f"{nama_peta_final} — {nama_proyek}", 0.5, 0.70, 0.98, 0.48,
+            max_fontsize=11.5, min_fontsize=7.0, max_lines=2, fontweight="bold", uppercase=True
         )
         _fit_text_in_box(
-            fig, ax_hdr, subjudul, 0.5, 0.24, 0.98, 0.42,
-            max_fontsize=8.3, min_fontsize=5.6, max_lines=2, color="#374151"
+            fig, ax_hdr, f"{subjudul} | {alamat_final}", 0.5, 0.24, 0.98, 0.42,
+            max_fontsize=8.1, min_fontsize=5.4, max_lines=2, color="#374151"
         )
 
         panels = [
@@ -683,7 +861,7 @@ def render_peta_pilihan(
                 inset_extent=inset_extent, inset_labels=inset_labels,
                 sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
                 nama_project=nama_proyek, judul_project=judul_project,
-                nama_peta=nama_peta_final, alamat_lengkap=alamat_lengkap,
+                nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
             )
 
         elif kode == "1b":
@@ -706,7 +884,7 @@ def render_peta_pilihan(
                 inset_extent=inset_extent, inset_labels=inset_labels,
                 sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
                 nama_project=nama_proyek, judul_project=judul_project,
-                nama_peta=nama_peta_final, alamat_lengkap=alamat_lengkap,
+                nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
             )
 
         else:
@@ -754,7 +932,7 @@ def render_peta_pilihan(
                 inset_extent=inset_extent, inset_labels=inset_labels,
                 sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
                 nama_project=nama_proyek, judul_project=judul_project,
-                nama_peta=nama_peta_final, alamat_lengkap=alamat_lengkap,
+                nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
             )
 
     buf = io.BytesIO()
@@ -898,6 +1076,9 @@ def ekspor_semua_peta_zip(
     tampilkan_target=True, dpi=300, teks_wilayah=None,
     judul_project=None, nama_peta=None, alamat_lengkap=None,
 ):
+    alamat_zip = _resolve_alamat_otomatis_shp(
+        nama_proyek, bounds, gdf_roi=gdf_roi, alamat_lengkap=alamat_lengkap or teks_wilayah
+    )
     zip_buf = io.BytesIO()
     prefix_proyek = nama_proyek.replace(" ", "_")
     with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -911,7 +1092,7 @@ def ekspor_semua_peta_zip(
                 tampilkan_target=tampilkan_target, format_file="png", dpi=dpi,
                 teks_wilayah=teks_wilayah, mode_layout="svg",
                 judul_project=judul_project, nama_peta=item_peta if nama_peta is None else nama_peta,
-                alamat_lengkap=alamat_lengkap,
+                alamat_lengkap=alamat_zip,
             )
             slug = item_peta.split(".")[0].strip().replace(" ", "_").replace("/", "-")
             zf.writestr(f"{prefix_proyek}_{slug}.png", png_bytes)
