@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import geopandas as gpd
 from shapely.geometry import Point, LineString
+from scipy.ndimage import maximum_filter
 import matplotlib
 from matplotlib.colors import ListedColormap
 from PIL import Image
@@ -1131,9 +1132,74 @@ def buat_proyeksi_hulu(gdf, azimuth_deg, jarak_m=200):
     return gdf_lines, gdf_targets
 
 
+def pilih_puncak_mpi_nms(
+    mpi_c: np.ndarray,
+    dem_c: np.ndarray,
+    transform,
+    resolusi_m: float,
+    max_titik: int = 6,
+    min_jarak_m: float = 350.0,
+    skor_minimum_absolut: float = 0.0,
+    persentil_prioritas: float = 90.0,
+    sertakan_kontrol_jika_kurang: bool = False,
+):
+    """Memilih puncak lokal MPI tertinggi secara terurut lalu menyaring jarak minimum (NMS)."""
+    rows, cols = dem_c.shape
+    min_jarak_px = max(4, int(min_jarak_m / max(resolusi_m, 10)))
+    valid_aoi = np.isfinite(mpi_c) & np.isfinite(dem_c) & (mpi_c > 0)
+    if not np.any(valid_aoi):
+        return [], 0.0
+
+    valid_vals = mpi_c[valid_aoi]
+    mpi_max_valid = float(np.max(valid_vals))
+    p_thresh = float(np.nanpercentile(valid_vals, persentil_prioritas))
+    ambang_aktif = max(float(skor_minimum_absolut), min(p_thresh, mpi_max_valid * 0.90))
+
+    skor_grid = np.where(valid_aoi, mpi_c, -np.inf).copy()
+    skor_grid[:2, :] = -np.inf
+    skor_grid[-2:, :] = -np.inf
+    skor_grid[:, :2] = -np.inf
+    skor_grid[:, -2:] = -np.inf
+
+    footprint = max(3, min_jarak_px * 2 + 1)
+    lokal_max = (skor_grid == maximum_filter(skor_grid, size=footprint, mode="nearest")) & np.isfinite(skor_grid)
+    r_idx, c_idx = np.where(lokal_max)
+
+    kandidat = sorted(
+        [(float(mpi_c[r, c]), int(r), int(c)) for r, c in zip(r_idx, c_idx) if float(mpi_c[r, c]) > 0.1],
+        key=lambda x: (-x[0], x[1], x[2]),
+    )
+
+    terpilih = []
+    for skor_v, r_v, c_v in kandidat:
+        if all(np.hypot(r_v - tr, c_v - tc) >= min_jarak_px for _, tr, tc in terpilih):
+            terpilih.append((skor_v, r_v, c_v))
+            if len(terpilih) >= max_titik * 2:
+                break
+
+    prioritas = [t for t in terpilih if t[0] >= ambang_aktif][:max_titik]
+    if not prioritas and terpilih:
+        prioritas = [terpilih[0]]
+
+    hasil = [(skor_v, r_v, c_v, "Prioritas Tinggi (Sesuai Ambang)") for skor_v, r_v, c_v in prioritas]
+    if sertakan_kontrol_jika_kurang and len(hasil) < max_titik:
+        prior_set = {(r, c) for _, r, c, _ in hasil}
+        for skor_v, r_v, c_v in terpilih:
+            if (r_v, c_v) not in prior_set:
+                hasil.append((skor_v, r_v, c_v, "Kontrol / Latar Belakang"))
+                if len(hasil) >= max_titik:
+                    break
+
+    return hasil, round(ambang_aktif, 3)
+
+
 def deteksi_target_belum_survei(
     dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, hist_arr, spi_arr, lit_arr,
-    transform, resolusi_m, soil_arr=None
+    transform, resolusi_m, soil_arr=None,
+    skor_minimum_absolut: float = 0.0,
+    persentil_prioritas: float = 90.0,
+    sertakan_kontrol_jika_kurang: bool = False,
+    df_observasi: pd.DataFrame | None = None,
 ):
     _, (dem_c, mpi_c, iron_c, clay_c, silica_c, struct_c, hist_c, spi_c, lit_c, soil_c) = _validasi_grid_dan_transform(
         dem_arr, transform, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, hist_arr, spi_arr, lit_arr, soil_arr
@@ -1142,17 +1208,20 @@ def deteksi_target_belum_survei(
     min_jarak_px = max(4, int(350 / max(resolusi_m, 10)))
     slope_arr = hitung_slope_derajat_dari_dem(dem_c, resolusi_m=resolusi_m)
 
-    valid_aoi = np.isfinite(mpi_c) & np.isfinite(dem_c)
-    skor_grid = np.where(valid_aoi, mpi_c, -1.0).copy()
-    skor_grid[:2, :] = -1.0; skor_grid[-2:, :] = -1.0
-    skor_grid[:, :2] = -1.0; skor_grid[:, -2:] = -1.0
+    puncak_terpilih, _ = pilih_puncak_mpi_nms(
+        mpi_c=mpi_c,
+        dem_c=dem_c,
+        transform=transform,
+        resolusi_m=resolusi_m,
+        max_titik=6,
+        min_jarak_m=350.0,
+        skor_minimum_absolut=skor_minimum_absolut,
+        persentil_prioritas=persentil_prioritas,
+        sertakan_kontrol_jika_kurang=sertakan_kontrol_jika_kurang,
+    )
 
     recon_rows, koordinat_terpakai = [], []
-    for i in range(6):
-        max_val = float(np.max(skor_grid))
-        if max_val <= 0.1:
-            break
-        r_best, c_best = np.unravel_index(np.argmax(skor_grid), skor_grid.shape)
+    for i, (max_val, r_best, c_best, kelas_prioritas) in enumerate(puncak_terpilih):
         koordinat_terpakai.append((r_best, c_best))
         lon_pt, lat_pt = indeks_ke_lonlat_pusat(transform, r_best, c_best)
         elev_pt = float(dem_c[r_best, c_best])
@@ -1172,10 +1241,11 @@ def deteksi_target_belum_survei(
             satuan_batuan,
         )
 
+        is_ctrl = kelas_prioritas.startswith("Kontrol")
         recon_rows.append({
-            "kode_target": f"RECON-{i+1:02d}",
+            "kode_target": f"CTRL-{i+1:02d}" if is_ctrl else f"RECON-{i+1:02d}",
             "klaster_zona": f"Zona Prospek {i+1} ({satuan_batuan.split('/')[0].strip()})",
-            "jenis_titik": "Target Singkapan / Simpul Struktur (Prioritas Cek)",
+            "jenis_titik": kelas_prioritas,
             "lat": round(lat_pt, 6),
             "lon": round(lon_pt, 6),
             "elevasi_mdpl": round(elev_pt, 1),
@@ -1191,10 +1261,6 @@ def deteksi_target_belum_survei(
             "tipe_endapan": tipe_endapan,
             "potensi_mineral": mineral_target,
         })
-
-        r0, r1 = max(0, r_best - min_jarak_px), min(rows, r_best + min_jarak_px + 1)
-        c0, c1 = max(0, c_best - min_jarak_px), min(cols, c_best + min_jarak_px + 1)
-        skor_grid[r0:r1, c0:c1] = -1.0
 
     # Mask NaN terpisah agar piksel sungai valid (spi_c finite) tidak terbuang bila mpi_c NaN
     valid_trap = np.isfinite(spi_c) & np.isfinite(dem_c)
@@ -1242,9 +1308,41 @@ def deteksi_target_belum_survei(
         c0, c1 = max(0, ct - min_jarak_px), min(cols, ct + min_jarak_px + 1)
         skor_trap[r0:r1, c0:c1] = -1.0
 
+    # Anchor titik observasi lapangan (jika ada) tanpa menimpa daftar RECON/TRAP
+    obs_rows = []
+    if df_observasi is not None and not df_observasi.empty and {"lat", "lon"}.issubset(df_observasi.columns):
+        for idx, row_o in df_observasi.iterrows():
+            lat_o = pd.to_numeric(row_o.get("lat"), errors="coerce")
+            lon_o = pd.to_numeric(row_o.get("lon"), errors="coerce")
+            if not (np.isfinite(lat_o) and np.isfinite(lon_o)):
+                continue
+            ro, co = lonlat_ke_indeks_pusat(transform, float(lon_o), float(lat_o), rows, cols)
+            elev_o = float(dem_c[ro, co]) if np.isfinite(dem_c[ro, co]) else 0.0
+            slope_o = float(slope_arr[ro, co]) if np.isfinite(slope_arr[ro, co]) else 12.0
+            mpi_o = float(mpi_c[ro, co]) if np.isfinite(mpi_c[ro, co]) else 0.0
+            obs_rows.append({
+                "kode_target": str(row_o.get("id", f"OBS-{idx+1:02d}")),
+                "klaster_zona": str(row_o.get("klaster", "Observasi Lapangan")),
+                "jenis_titik": "Observasi Lapangan (Terukur)",
+                "lat": round(float(lat_o), 6),
+                "lon": round(float(lon_o), 6),
+                "elevasi_mdpl": round(elev_o, 1),
+                "lereng_deg": round(slope_o, 1),
+                "ketebalan_saprolit_m": 0.0,
+                "skor_mpi": round(mpi_o, 3),
+                "kontrol_struktur": round(float(np.nan_to_num(struct_c[ro, co], nan=0.0)), 3),
+                "indeks_gossan": round(float(np.nan_to_num(iron_c[ro, co], nan=0.0)), 3),
+                "indeks_argilik": round(float(np.nan_to_num(clay_c[ro, co], nan=0.0)), 3),
+                "indeks_silika": round(float(np.nan_to_num(silica_c[ro, co], nan=0.0)), 3),
+                "kronologi_lahan": "Terverifikasi GPS Lapangan",
+                "litologi_lokal": str(row_o.get("litologi", "Sampel Lapangan")),
+                "tipe_endapan": "Observasi Lapangan",
+                "potensi_mineral": "Verifikasi Langsung Lapangan",
+            })
+
     df_recon = pd.DataFrame(recon_rows)
     df_trap = pd.DataFrame(trap_rows)
-    df_all_targets = pd.concat([df_recon, df_trap], ignore_index=True)
+    df_all_targets = pd.concat([pd.DataFrame(obs_rows), df_recon, df_trap], ignore_index=True)
     if df_all_targets.empty:
         return df_recon, df_trap, df_all_targets, gpd.GeoDataFrame()
     gdf_all_targets = gpd.GeoDataFrame(
@@ -1362,7 +1460,6 @@ def lacak_singkapan_berbasis_data(df_float, dem_arr, mpi_arr, iron_arr, clay_arr
             if skor_step > best_score + 1e-6:
                 best_score, best_r, best_c = skor_step, r_curr, c_curr
 
-        # Audit puncak lokal dalam radius geodetik: hanya berpindah bila kenaikannya signifikan & tercatat
         r_min, r_max = max(0, r0 - radius_px), min(rows, r0 + radius_px + 1)
         c_min, c_max = max(0, c0 - radius_px), min(cols, c0 + radius_px + 1)
         best_cand = (best_score, -jarak_geodesik_m(lat_asal, lon_asal, *indeks_ke_lonlat_pusat(transform, best_r, best_c)), -best_r, -best_c, best_r, best_c)
