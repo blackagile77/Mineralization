@@ -38,13 +38,6 @@ def _normalize_bounds(bounds):
     return left, right, bottom, top
 
 
-def _padded_bounds(bounds, pad_frac=0.14):
-    left, right, bottom, top = _normalize_bounds(bounds)
-    dx = max((right - left) * pad_frac, 1e-4)
-    dy = max((top - bottom) * pad_frac, 1e-4)
-    return left - dx, right + dx, bottom - dy, top + dy
-
-
 def fmt_id(val, dec=2):
     """Formatter angka standar Indonesia: titik ribuan, koma desimal."""
     if val is None or (isinstance(val, (float, np.floating)) and np.isnan(val)):
@@ -242,13 +235,12 @@ def _plot_overlay_target(
         _anotasi_stasiun_anti_tumpuk(ax, semua_label, bounds=bounds)
 
 
-def _format_graticule_main(ax, bounds, label_right=False, fontsize=7.2, pad_frac=0.14):
+def _format_graticule_main(ax, bounds, label_right=True, fontsize=7.0, aspect_mode="auto"):
     left, right, bottom, top = _normalize_bounds(bounds)
-    vx0, vx1, vy0, vy1 = _padded_bounds(bounds, pad_frac=pad_frac) if pad_frac > 0 else (left, right, bottom, top)
-    ax.set_xlim(vx0, vx1)
-    ax.set_ylim(vy0, vy1)
-    xticks = np.linspace(vx0, vx1, 5)
-    yticks = np.linspace(vy0, vy1, 5)
+    ax.set_xlim(left, right)
+    ax.set_ylim(bottom, top)
+    xticks = np.linspace(left, right, 6)
+    yticks = np.linspace(bottom, top, 5)
     ax.set_xticks(xticks)
     ax.set_yticks(yticks)
     ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: format_dms(x, is_lat=False, include_sec=True)))
@@ -256,19 +248,20 @@ def _format_graticule_main(ax, bounds, label_right=False, fontsize=7.2, pad_frac
     ax.tick_params(
         axis="x", labelsize=fontsize,
         top=True, bottom=True, labeltop=True, labelbottom=True,
-        direction="out", length=3.8, width=0.9, pad=2.5
+        direction="out", length=4.0, width=0.9, pad=3.5
     )
     ax.tick_params(
         axis="y", labelsize=fontsize,
         left=True, right=label_right, labelleft=True, labelright=label_right,
-        direction="out", length=3.8, width=0.9, pad=2.5
+        direction="out", length=4.0, width=0.9, pad=3.5
     )
     for lbl in ax.get_yticklabels():
         lbl.set_rotation(90)
         lbl.set_va("center")
-    lat_mid = 0.5 * (vy0 + vy1)
-    ax.set_aspect(1.0 / max(np.cos(np.radians(lat_mid)), 1e-3), adjustable="box")
-    ax.grid(True, linestyle=":", linewidth=0.5, alpha=0.40, color="#1f2937")
+    ax.set_xlabel("")
+    ax.set_ylabel("")
+    ax.set_aspect(aspect_mode)
+    ax.grid(True, linestyle="-", linewidth=0.55, alpha=0.45, color="#111827")
     for sp in ax.spines.values():
         sp.set_linewidth(1.5)
         sp.set_color("#111827")
@@ -277,6 +270,8 @@ def _format_graticule_main(ax, bounds, label_right=False, fontsize=7.2, pad_frac
 def _style_panel_box(ax, lw=1.3):
     ax.set_xticks([])
     ax.set_yticks([])
+    ax.set_xlabel("")
+    ax.set_ylabel("")
     ax.set_facecolor("#ffffff")
     for sp in ax.spines.values():
         sp.set_linewidth(lw)
@@ -285,55 +280,97 @@ def _style_panel_box(ax, lw=1.3):
 
 def _gambar_legenda_manual(ax, legend_items):
     """Menggambar legenda secara eksplisit di dalam kotak panel kanan (bebas overflow)."""
-    _style_panel_box(ax, lw=1.4)
+    _style_panel_box(ax, lw=1.3)
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
-    ax.text(0.06, 0.94, "Keterangan", fontsize=8.2, fontweight="bold", va="top", ha="left", color="#111827")
+    ax.text(0.05, 0.94, "Keterangan", fontsize=8.0, fontweight="bold", va="top", ha="left", color="#111827")
 
     items = list(legend_items or [])
     if not items:
         return
-    top_y = 0.82
-    step = min(0.118, 0.74 / max(len(items), 1))
+    top_y = 0.80
+    step = min(0.122, 0.72 / max(len(items), 1))
     for i, item in enumerate(items[:7]):
         y = top_y - i * step
         kind = item.get("kind", "patch")
         color = item.get("color", "#3b78b8")
         label = str(item.get("label", ""))
         if kind == "star":
-            ax.scatter([0.13], [y], marker="*", s=105, facecolor=color, edgecolor="black", lw=0.6, zorder=5)
+            ax.scatter([0.12], [y], marker="*", s=100, facecolor=color, edgecolor="black", lw=0.6, zorder=5)
         elif kind == "line":
             ls = item.get("linestyle", "-")
-            ax.plot([0.06, 0.20], [y, y], color=color, lw=1.8, linestyle=ls, zorder=5)
+            ax.plot([0.05, 0.19], [y, y], color=color, lw=1.8, linestyle=ls, zorder=5)
         elif kind == "marker":
-            ax.scatter([0.13], [y], marker=item.get("marker", "^"), s=55, facecolor=color, edgecolor="white", lw=0.6, zorder=5)
+            ax.scatter([0.12], [y], marker=item.get("marker", "^"), s=52, facecolor=color, edgecolor="white", lw=0.6, zorder=5)
         else:
-            ax.add_patch(Rectangle((0.06, y - 0.032), 0.14, 0.064, facecolor=color, edgecolor="#111827", lw=0.6))
+            ax.add_patch(Rectangle((0.05, y - 0.033), 0.14, 0.066, facecolor=color, edgecolor="#111827", lw=0.6))
         wrapped = "\n".join(textwrap.wrap(label, width=28))
-        ax.text(0.24, y, wrapped, fontsize=6.6, va="center", ha="left", color="#111827", linespacing=1.15)
+        ax.text(0.23, y, wrapped, fontsize=6.4, va="center", ha="left", color="#111827", linespacing=1.15)
 
 
-def _gambar_mini_map_fallback(ax, bounds, gdf_roi=None):
-    """Fallback konteks geografis saat gdf_inset tidak tersedia agar mini map tidak kosong."""
+def _gambar_mini_map_pdf_style(ax, bounds, gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None):
+    """Mini map bergaya PDF: peta wilayah/kecamatan, label kecil di dalam, kotak merah AOI, tanpa axis label."""
     left, right, bottom, top = _normalize_bounds(bounds)
     cx, cy = 0.5 * (left + right), 0.5 * (bottom + top)
-    span_x = max(1.2, (right - left) * 14.0)
-    span_y = max(0.85, (top - bottom) * 14.0)
-    ix0, ix1 = cx - span_x * 0.5, cx + span_x * 0.5
-    iy0, iy1 = cy - span_y * 0.5, cy + span_y * 0.5
 
-    # Sketsa koridor daratan Sulawesi Utara-Gorontalo & Teluk Tomini sebagai konteks dasar
-    daratan_x = [121.0, 121.8, 122.4, 123.05, 123.8, 124.8, 125.2, 124.5, 123.4, 122.2, 121.0]
-    daratan_y = [0.95, 0.82, 0.72, 0.85, 0.68, 0.55, 0.35, 0.32, 0.45, 0.44, 0.55]
-    ax.fill(daratan_x, daratan_y, facecolor="#dce6d5", edgecolor="#52606d", lw=0.7, alpha=0.85, zorder=2, clip_on=True)
-    ax.text(122.95, 0.64, "GORONTALO", fontsize=4.6, fontweight="bold", color="#334e68", ha="center", va="center", zorder=4, clip_on=True)
-    ax.text(122.55, 0.18, "TELUK TOMINI", fontsize=4.4, style="italic", color="#1b4965", ha="center", va="center", zorder=4, clip_on=True)
+    if gdf_inset is not None and not getattr(gdf_inset, "empty", True):
+        gdf_inset.plot(ax=ax, facecolor="#e5eedc", edgecolor="#334155", linewidth=0.55, zorder=2)
+        if inset_extent is not None and len(inset_extent) == 4:
+            ix0, ix1, iy0, iy1 = [float(v) for v in inset_extent]
+        else:
+            b_in = gdf_inset.total_bounds
+            ix0, iy0, ix1, iy1 = float(b_in[0]), float(b_in[1]), float(b_in[2]), float(b_in[3])
+    else:
+        # Fallback konteks Gorontalo / Teluk Tomini bila gdf_inset tidak dikirim
+        ix0, ix1 = 122.0, 123.75
+        iy0, iy1 = 0.25, 1.05
+        daratan_x = [121.95, 122.45, 123.05, 123.55, 123.85, 123.45, 122.85, 122.25, 121.95]
+        daratan_y = [0.78, 0.72, 0.85, 0.76, 0.52, 0.45, 0.52, 0.48, 0.62]
+        ax.fill(daratan_x, daratan_y, facecolor="#e5eedc", edgecolor="#334155", lw=0.6, zorder=2, clip_on=True)
+        default_labels = [
+            (122.35, 0.63, "DULUPI"),
+            (122.65, 0.64, "TILAMUTA"),
+            (123.05, 0.65, "KOTA GORONTALO"),
+            (122.80, 0.36, "TELUK TOMINI"),
+        ]
+        for lx, ly, lbl in default_labels:
+            ax.text(lx, ly, lbl, fontsize=4.6, fontweight="bold", color="#1e293b", ha="center", va="center", zorder=5, clip_on=True)
 
-    # Grid kotak referensi di sekitar AOI
-    ax.add_patch(Rectangle((left - 0.18, bottom - 0.12), 0.36, 0.24, fill=False, ec="#64748b", lw=0.5, ls="--", zorder=3, clip_on=True))
     if gdf_roi is not None and not getattr(gdf_roi, "empty", True):
-        gdf_roi.boundary.plot(ax=ax, edgecolor="#111827", linewidth=0.8, zorder=5)
-    return ix0, ix1, iy0, iy1
+        gdf_roi.boundary.plot(ax=ax, edgecolor="#111827", linewidth=0.7, zorder=6)
+
+    for item in (inset_labels or []):
+        try:
+            lx, ly, lbl = float(item[0]), float(item[1]), str(item[2])
+            if ix0 <= lx <= ix1 and iy0 <= ly <= iy1:
+                ax.text(lx, ly, lbl, fontsize=4.4, color="#0f172a", ha="center", va="center", zorder=7, clip_on=True)
+        except Exception:
+            continue
+
+    box_w = max(right - left, (ix1 - ix0) * 0.11)
+    box_h = max(top - bottom, (iy1 - iy0) * 0.14)
+    ax.add_patch(Rectangle(
+        (cx - box_w * 0.5, cy - box_h * 0.5), box_w, box_h,
+        fill=False, edgecolor="#dc2626", linewidth=1.4, zorder=10, clip_on=True
+    ))
+
+    ax.set_xlim(ix0, ix1)
+    ax.set_ylim(iy0, iy1)
+    ax.set_aspect("auto")
+    ax.set_xlabel("")
+    ax.set_ylabel("")
+    ax.set_xticks([ix0, 0.5 * (ix0 + ix1), ix1])
+    ax.set_yticks([iy0, 0.5 * (iy0 + iy1), iy1])
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: format_dms(x, is_lat=False, include_sec=False)))
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda y, _: format_dms(y, is_lat=True, include_sec=False)))
+    ax.tick_params(axis="x", labelsize=4.5, top=True, bottom=True, labeltop=True, labelbottom=True, length=1.6, pad=1.0)
+    ax.tick_params(axis="y", labelsize=4.5, left=True, right=True, labelleft=True, labelright=True, length=1.6, pad=1.0)
+    for lbl in ax.get_yticklabels():
+        lbl.set_rotation(90)
+        lbl.set_va("center")
+    for sp in ax.spines.values():
+        sp.set_linewidth(0.85)
+        sp.set_color("#111827")
 
 
 def _susun_layout_svg_style(
@@ -342,128 +379,88 @@ def _susun_layout_svg_style(
     gdf_inset=None, inset_extent=None, inset_labels=None,
     sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
     digambar_oleh="Tim Geologi / Sistem Otomatis",
-    pad_frac=0.14,
 ):
-    """Layout atlas presisi: bingkai luar & main map sejajar atas-bawah, mini map bebas overflow."""
+    """Layout atlas bergaya PDF: main map besar sejajar atas-bawah, mini map bersih tanpa axis label."""
     left, right, bottom, top = _normalize_bounds(bounds)
     fig_w, _ = fig.get_size_inches()
 
     # Bingkai luar menyatu
     fig.patches.append(Rectangle(
-        (0.018, 0.022), 0.964, 0.956,
-        transform=fig.transFigure, fill=False, edgecolor="#111827", linewidth=2.2, zorder=100
+        (0.015, 0.020), 0.970, 0.960,
+        transform=fig.transFigure, fill=False, edgecolor="#111827", linewidth=2.0, zorder=100
     ))
 
-    # Main MAP presisi dari border atas ke border bawah (mengikuti margin label DMS)
-    ax_main = fig.add_axes([0.072, 0.048, 0.652, 0.904])
+    # Main MAP memenuhi tinggi atas-bawah bingkai (0.045 s/d 0.955) dengan margin DMS aman
+    ax_main = fig.add_axes([0.052, 0.045, 0.728, 0.910])
     plot_main_fn(ax_main)
-    _format_graticule_main(ax_main, bounds, label_right=False, fontsize=7.2, pad_frac=pad_frac)
+    _format_graticule_main(ax_main, bounds, label_right=True, fontsize=7.0, aspect_mode="auto")
 
-    # Kolom kanan (6 blok menyatu rapat dari 0.048 s/d 0.952)
-    rx, rw = 0.742, 0.223
+    # Kolom kanan rapat menyatu dari 0.045 s/d 0.955
+    rx, rw = 0.798, 0.172
 
     # 1. Judul & Keterangan Singkat
-    ax_title = fig.add_axes([rx, 0.808, rw, 0.144])
-    _style_panel_box(ax_title, lw=1.4)
+    ax_title = fig.add_axes([rx, 0.818, rw, 0.137])
+    _style_panel_box(ax_title, lw=1.3)
     ax_title.text(
-        0.5, 0.68, "\n".join(textwrap.wrap(judul_lembar.upper(), width=28)),
-        ha="center", va="center", fontsize=8.5, fontweight="bold", color="#111827", clip_on=True
+        0.5, 0.69, "\n".join(textwrap.wrap(judul_lembar.upper(), width=25)),
+        ha="center", va="center", fontsize=8.3, fontweight="bold", color="#111827", clip_on=True
     )
     ax_title.text(
-        0.5, 0.23, "\n".join(textwrap.wrap(subjudul_lembar, width=36)),
-        ha="center", va="center", fontsize=6.5, color="#374151", clip_on=True
+        0.5, 0.24, "\n".join(textwrap.wrap(subjudul_lembar, width=32)),
+        ha="center", va="center", fontsize=6.4, color="#374151", clip_on=True
     )
 
     # 2. Panah Utara, Skala Batang & Rasio Skala
-    ax_scale = fig.add_axes([rx, 0.658, rw, 0.150])
-    _style_panel_box(ax_scale, lw=1.4)
+    ax_scale = fig.add_axes([rx, 0.680, rw, 0.138])
+    _style_panel_box(ax_scale, lw=1.3)
     ax_scale.set_xlim(0, 1)
     ax_scale.set_ylim(0, 1)
     ax_scale.annotate(
-        "N", xy=(0.5, 0.94), xytext=(0.5, 0.64),
-        ha="center", va="bottom", fontsize=9.0, fontweight="bold",
-        arrowprops=dict(arrowstyle="-|>", color="#111827", lw=1.3, mutation_scale=11)
+        "N", xy=(0.5, 0.94), xytext=(0.5, 0.65),
+        ha="center", va="bottom", fontsize=8.8, fontweight="bold",
+        arrowprops=dict(arrowstyle="-|>", color="#111827", lw=1.25, mutation_scale=11)
     )
     lat_mid = 0.5 * (top + bottom)
     km_per_deg = max(111.32 * np.cos(np.radians(lat_mid)), 1e-5)
     lebar_km = (right - left) * km_per_deg
     skala_km = min([0.2, 0.5, 1, 2, 5, 10, 20], key=lambda k: abs(k - lebar_km * 0.35))
-    x0, w_bar, y_bar, h_bar = 0.12, 0.76, 0.31, 0.11
+    x0, w_bar, y_bar, h_bar = 0.10, 0.80, 0.31, 0.11
     for i in range(4):
         ax_scale.add_patch(Rectangle(
             (x0 + i * w_bar / 4, y_bar), w_bar / 4, h_bar,
             facecolor=("black" if i % 2 == 0 else "white"), edgecolor="black", lw=0.75
         ))
-    ax_scale.text(x0, y_bar + h_bar + 0.04, "0", ha="center", fontsize=6.6)
-    ax_scale.text(x0 + w_bar / 2, y_bar + h_bar + 0.04, fmt_id(skala_km / 2, 1 if (skala_km % 2 != 0) else 0), ha="center", fontsize=6.6)
-    ax_scale.text(x0 + w_bar, y_bar + h_bar + 0.04, f"{fmt_id(skala_km, 1 if skala_km < 1 else 0)} km", ha="center", fontsize=6.6, fontweight="bold")
-    rasio_str = _hitung_skala_rasio(bounds, 0.652 * fig_w)
-    ax_scale.text(0.5, 0.12, f"Skala: {rasio_str}", ha="center", va="center", fontsize=7.6, fontweight="bold", color="#111827")
+    ax_scale.text(x0, y_bar + h_bar + 0.04, "0", ha="center", fontsize=6.4)
+    ax_scale.text(x0 + w_bar / 2, y_bar + h_bar + 0.04, fmt_id(skala_km / 2, 1 if (skala_km % 2 != 0) else 0), ha="center", fontsize=6.4)
+    ax_scale.text(x0 + w_bar, y_bar + h_bar + 0.04, f"{fmt_id(skala_km, 1 if skala_km < 1 else 0)} km", ha="center", fontsize=6.4, fontweight="bold")
+    rasio_str = _hitung_skala_rasio(bounds, 0.728 * fig_w)
+    ax_scale.text(0.5, 0.12, f"Skala: {rasio_str}", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#111827")
 
-    # 3. Mini Map / Inset (bingkai luar + axes peta inset bersih tanpa axis label)
-    ax_inset_frame = fig.add_axes([rx, 0.440, rw, 0.218])
-    _style_panel_box(ax_inset_frame, lw=1.4)
-    ax_inset_frame.text(0.5, 0.94, "Mini Map", ha="center", va="top", fontsize=7.5, fontweight="bold", color="#111827")
+    # 3. Mini Map / Inset (bingkai luar + peta inset terpisah)
+    ax_inset_frame = fig.add_axes([rx, 0.450, rw, 0.230])
+    _style_panel_box(ax_inset_frame, lw=1.3)
+    ax_inset_frame.text(0.5, 0.955, "Mini Map", ha="center", va="top", fontsize=7.4, fontweight="bold", color="#111827")
 
-    ax_inset = fig.add_axes([rx + 0.036, 0.474, rw - 0.050, 0.134])
+    ax_inset = fig.add_axes([rx + 0.026, 0.478, rw - 0.052, 0.155])
     ax_inset.set_facecolor("#EAF4FC")
-    cx, cy = 0.5 * (left + right), 0.5 * (bottom + top)
-
-    if gdf_inset is not None and not getattr(gdf_inset, "empty", True):
-        gdf_inset.plot(ax=ax_inset, facecolor="#dce6d5", edgecolor="#475569", linewidth=0.55, zorder=2)
-        if inset_extent is not None and len(inset_extent) == 4:
-            ix0, ix1, iy0, iy1 = [float(v) for v in inset_extent]
-        else:
-            b_in = gdf_inset.total_bounds
-            ix0, iy0, ix1, iy1 = float(b_in[0]), float(b_in[1]), float(b_in[2]), float(b_in[3])
-    else:
-        ix0, ix1, iy0, iy1 = _gambar_mini_map_fallback(ax_inset, bounds, gdf_roi=gdf_roi)
-
-    # Marker/kotak lokasi AOI dipertegas agar tetap terlihat pada skala inset
-    box_w = max(right - left, (ix1 - ix0) * 0.09)
-    box_h = max(top - bottom, (iy1 - iy0) * 0.09)
-    ax_inset.add_patch(Rectangle(
-        (cx - box_w * 0.5, cy - box_h * 0.5), box_w, box_h,
-        facecolor="#ef4444", alpha=0.25, edgecolor="#dc2626", linewidth=1.4, zorder=9, clip_on=True
-    ))
-    ax_inset.scatter([cx], [cy], s=14, c="#dc2626", zorder=10, clip_on=True)
-
-    for item in (inset_labels or []):
-        try:
-            lx, ly, lbl = float(item[0]), float(item[1]), str(item[2])
-            if ix0 <= lx <= ix1 and iy0 <= ly <= iy1:
-                ax_inset.text(lx, ly, lbl, fontsize=4.3, ha="center", va="center", color="#0f172a", zorder=8, clip_on=True)
-        except Exception:
-            continue
-
-    ax_inset.set_xlim(ix0, ix1)
-    ax_inset.set_ylim(iy0, iy1)
-    ax_inset.set_xticks([ix0, ix1])
-    ax_inset.set_yticks([iy0, iy1])
-    ax_inset.xaxis.set_major_formatter(FuncFormatter(lambda x, _: format_dms(x, is_lat=False, include_sec=False)))
-    ax_inset.yaxis.set_major_formatter(FuncFormatter(lambda y, _: format_dms(y, is_lat=True, include_sec=False)))
-    ax_inset.tick_params(axis="x", labelsize=4.2, top=True, bottom=True, labeltop=True, labelbottom=True, length=1.8, pad=1.0)
-    ax_inset.tick_params(axis="y", labelsize=4.2, left=True, right=False, labelleft=True, labelright=False, length=1.8, pad=1.0)
-    for lbl in ax_inset.get_yticklabels():
-        lbl.set_rotation(90)
-        lbl.set_va("center")
-    for sp in ax_inset.spines.values():
-        sp.set_linewidth(0.8)
-        sp.set_color("#111827")
+    _gambar_mini_map_pdf_style(
+        ax_inset, bounds, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
+        inset_extent=inset_extent, inset_labels=inset_labels
+    )
 
     # 4. Keterangan / Legenda
-    ax_leg = fig.add_axes([rx, 0.214, rw, 0.226])
+    ax_leg = fig.add_axes([rx, 0.215, rw, 0.235])
     _gambar_legenda_manual(ax_leg, legend_items)
 
     # 5. Sumber Peta
-    ax_src = fig.add_axes([rx, 0.106, rw, 0.108])
-    _style_panel_box(ax_src, lw=1.4)
-    ax_src.text(0.06, 0.86, "SUMBER PETA:", fontsize=6.4, fontweight="bold", style="italic", va="top", clip_on=True)
-    ax_src.text(0.06, 0.60, sumber_peta, fontsize=6.0, va="top", linespacing=1.25, clip_on=True)
+    ax_src = fig.add_axes([rx, 0.105, rw, 0.110])
+    _style_panel_box(ax_src, lw=1.3)
+    ax_src.text(0.05, 0.86, "SUMBER PETA:", fontsize=6.3, fontweight="bold", style="italic", va="top", clip_on=True)
+    ax_src.text(0.05, 0.60, sumber_peta, fontsize=5.9, va="top", linespacing=1.25, clip_on=True)
 
     # 6. Digambar Oleh
-    ax_foot = fig.add_axes([rx, 0.048, rw, 0.058])
-    _style_panel_box(ax_foot, lw=1.4)
+    ax_foot = fig.add_axes([rx, 0.045, rw, 0.060])
+    _style_panel_box(ax_foot, lw=1.3)
     ax_foot.text(0.05, 0.50, f"Digambar Oleh: {digambar_oleh}", fontsize=6.8, fontweight="bold", va="center", clip_on=True)
 
 
@@ -475,7 +472,7 @@ def render_peta_pilihan(
     sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
     digambar_oleh="Tim Geologi / Sistem Otomatis",
     tampilkan_target=True, format_file="png", dpi=300,
-    teks_wilayah=None, mode_layout="svg", pad_frac=0.14
+    teks_wilayah=None, mode_layout="svg"
 ):
     left, right, bottom, top = _normalize_bounds(bounds)
     extent = [left, right, bottom, top]
@@ -496,10 +493,10 @@ def render_peta_pilihan(
     subjudul = teks_wilayah or f"Blok {nama_proyek} — Sistem Kartografi Standar"
 
     if kode == "4":
-        fig = plt.figure(figsize=(15.2, 9.8), dpi=dpi, facecolor="white")
+        fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
         fig.patches.append(Rectangle(
-            (0.018, 0.022), 0.964, 0.956,
-            transform=fig.transFigure, fill=False, edgecolor="#111827", linewidth=2.2, zorder=100
+            (0.015, 0.020), 0.970, 0.960,
+            transform=fig.transFigure, fill=False, edgecolor="#111827", linewidth=2.0, zorder=100
         ))
         fig.text(0.5, 0.952, f"{pilihan_peta.upper()} — {nama_proyek}", ha="center", va="center", fontsize=11.5, fontweight="bold")
         fig.text(0.5, 0.925, subjudul, ha="center", va="center", fontsize=8.5, color="#374151")
@@ -513,18 +510,18 @@ def render_peta_pilihan(
         for judul_p, arr_p, cmap_p, rect in panels:
             ax_p = fig.add_axes(rect)
             m_p, cm_p = _siapkan_raster_transparan(_as_float_2d(arr_p, shape_fallback=mpi_raw.shape), cmap_p)
-            im_p = ax_p.imshow(m_p, extent=extent, cmap=cm_p)
+            im_p = ax_p.imshow(m_p, extent=extent, cmap=cm_p, aspect="auto")
             _plot_overlay_target(ax_p, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=bounds)
-            _format_graticule_main(ax_p, bounds, label_right=False, fontsize=6.5, pad_frac=0.0)
+            _format_graticule_main(ax_p, bounds, label_right=False, fontsize=6.5, aspect_mode="auto")
             ax_p.set_title(judul_p, fontsize=8.8, fontweight="bold", pad=22)
             cax = fig.add_axes([rect[0] + rect[2] + 0.008, rect[1], 0.012, rect[3]])
             plt.colorbar(im_p, cax=cax)
             cax.tick_params(labelsize=6.5)
 
-        fig.text(0.028, 0.036, f"Sumber: {sumber_peta.replace(chr(10), ' | ')}", fontsize=7.2, color="#374151")
-        fig.text(0.972, 0.036, f"Digambar Oleh: {digambar_oleh}", ha="right", fontsize=7.5, fontweight="bold", color="#111827")
+        fig.text(0.025, 0.033, f"Sumber: {sumber_peta.replace(chr(10), ' | ')}", fontsize=7.2, color="#374151")
+        fig.text(0.975, 0.033, f"Digambar Oleh: {digambar_oleh}", ha="right", fontsize=7.5, fontweight="bold", color="#111827")
     else:
-        fig = plt.figure(figsize=(15.2, 9.8), dpi=dpi, facecolor="white")
+        fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
 
         if kode in ("1a", "1"):
             kelas_mpi = np.full_like(mpi_raw, np.nan)
@@ -536,7 +533,7 @@ def render_peta_pilihan(
             m_kelas, cm_4 = _siapkan_raster_transparan(kelas_mpi, ListedColormap(["#3b78b8", "#8ec657", "#f4e842", "#d73027"]))
 
             def _plot_1a(ax):
-                ax.imshow(m_kelas, extent=extent, cmap=cm_4, vmin=0, vmax=3)
+                ax.imshow(m_kelas, extent=extent, cmap=cm_4, vmin=0, vmax=3, aspect="auto")
                 _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=bounds)
 
             items_1a = [
@@ -550,7 +547,7 @@ def render_peta_pilihan(
                 fig, bounds, f"Lembar (a) Potensi Emas 4 Kelas — {nama_proyek}", subjudul,
                 _plot_1a, items_1a, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh, pad_frac=pad_frac,
+                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
             )
 
         elif kode == "1b":
@@ -558,7 +555,7 @@ def render_peta_pilihan(
             m_kontinu, cm_k = _siapkan_raster_transparan(mpi_raw, cmap_kontinu)
 
             def _plot_1b(ax):
-                ax.imshow(m_kontinu, extent=extent, cmap=cm_k, vmin=vmin_k, vmax=vmax_k)
+                ax.imshow(m_kontinu, extent=extent, cmap=cm_k, vmin=vmin_k, vmax=vmax_k, aspect="auto")
                 _plot_lineaments_clip(ax, lineaments, color="#1f2421", label_first="Lineaments / Struktur", zorder=12)
                 _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=bounds)
 
@@ -572,7 +569,7 @@ def render_peta_pilihan(
                 fig, bounds, f"Lembar (b) Potensi Emas + Lineaments — {nama_proyek}", subjudul,
                 _plot_1b, items_1b, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh, pad_frac=pad_frac,
+                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
             )
 
         else:
@@ -588,7 +585,7 @@ def render_peta_pilihan(
             m_l, cm_l = _siapkan_raster_transparan(arr_l, cmap_map.get(kode, "turbo"))
 
             def _plot_lain(ax):
-                ax.imshow(m_l, extent=extent, cmap=cm_l)
+                ax.imshow(m_l, extent=extent, cmap=cm_l, aspect="auto")
                 if kode == "12" and np.isfinite(dem_raw).any():
                     dem_c = np.nan_to_num(dem_raw, nan=_nanmedian_aman(dem_raw))
                     ax.contour(
@@ -617,7 +614,7 @@ def render_peta_pilihan(
                 fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul,
                 _plot_lain, items_lain, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh, pad_frac=pad_frac,
+                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
             )
 
     buf = io.BytesIO()
@@ -758,7 +755,7 @@ def ekspor_semua_peta_zip(
     gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None,
     sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
     digambar_oleh="Tim Geologi / Sistem Otomatis",
-    tampilkan_target=True, dpi=300, teks_wilayah=None, pad_frac=0.14
+    tampilkan_target=True, dpi=300, teks_wilayah=None
 ):
     zip_buf = io.BytesIO()
     prefix_proyek = nama_proyek.replace(" ", "_")
@@ -771,7 +768,7 @@ def ekspor_semua_peta_zip(
                 gdf_roi=gdf_roi, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels,
                 sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
                 tampilkan_target=tampilkan_target, format_file="png", dpi=dpi,
-                teks_wilayah=teks_wilayah, mode_layout="svg", pad_frac=pad_frac,
+                teks_wilayah=teks_wilayah, mode_layout="svg",
             )
             slug = item_peta.split(".")[0].strip().replace(" ", "_").replace("/", "-")
             zf.writestr(f"{prefix_proyek}_{slug}.png", png_bytes)
