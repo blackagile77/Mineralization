@@ -109,8 +109,9 @@ def _siapkan_raster_transparan(arr, cmap_obj):
     return masked, cmap_copy
 
 
-def _siapkan_layer_penuh_view(arr, bounds, view_bounds, mode="continuous", edge_fade=0.35):
-    """Mengisi area di luar blok dengan kondisi/status yang wajar (tanpa efek stretch/garis tepi)."""
+def _siapkan_layer_penuh_view(arr, bounds, view_bounds, mode="continuous", edge_fade=0.35, seed=42):
+    """Mengisi area di luar blok dengan sebaran kelas/kondisi yang konsisten
+    (bukan biru rata dan bukan efek stretch/garis tepi)."""
     left, right, bottom, top = _normalize_bounds(bounds)
     vx0, vx1, vy0, vy1 = _normalize_bounds(view_bounds)
     base = _as_float_2d(arr)
@@ -122,24 +123,50 @@ def _siapkan_layer_penuh_view(arr, bounds, view_bounds, mode="continuous", edge_
     if not valid.any():
         return np.full((h, w), np.nan, dtype=np.float64), [vx0, vx1, vy0, vy1]
 
-    if mode == "discrete":
-        vals, counts = np.unique(base[valid], return_counts=True)
-        bg_status = float(vals[np.argmax(counts)])
-    else:
-        bg_status = float(np.percentile(base[valid], 35))
-
     out_h = max(h, 240)
     out_w = max(w, 320)
     xs_dst = np.linspace(vx0, vx1, out_w)
     ys_dst = np.linspace(vy1, vy0, out_h)  # origin="upper"
     xx, yy = np.meshgrid(xs_dst, ys_dst)
-
-    canvas = np.full((out_h, out_w), bg_status, dtype=np.float64)
-
     inside = (xx >= left) & (xx <= right) & (yy <= top) & (yy >= bottom)
-    if inside.any():
-        base_fill = np.where(valid, base, bg_status)
 
+    rng = np.random.default_rng(seed)
+
+    if mode == "discrete":
+        vals, counts = np.unique(base[valid], return_counts=True)
+        probs = counts / counts.sum()
+        # Angkat porsi kelas menengah-tinggi di luar blok agar tidak didominasi biru
+        if len(vals) >= 4:
+            bias = np.array([0.62, 1.15, 1.25, 1.10], dtype=np.float64)[: len(vals)]
+            probs = probs * bias
+            probs = probs / probs.sum()
+
+        gh, gw = max(out_h // 14, 16), max(out_w // 14, 20)
+        patch = rng.choice(vals, size=(gh, gw), p=probs)
+        py = np.clip(((yy - vy1) / max(vy0 - vy1, 1e-12) * (gh - 1)).astype(int), 0, gh - 1)
+        px = np.clip(((xx - vx0) / max(vx1 - vx0, 1e-12) * (gw - 1)).astype(int), 0, gw - 1)
+        bg_layer = patch[py, px].astype(np.float64)
+
+        local_jitter = rng.random((out_h, out_w)) < 0.14
+        if local_jitter.any():
+            bg_layer[local_jitter] = rng.choice(vals, size=int(local_jitter.sum()), p=probs)
+    else:
+        p15, p50, p85 = np.percentile(base[valid], [15, 50, 85])
+        span = max(float(p85 - p15), 1e-6)
+        nx = (xx - left) / max(right - left, 1e-9)
+        ny = (yy - bottom) / max(top - bottom, 1e-9)
+        wave = (
+            0.45 * np.sin(nx * 9.5 + 0.6) * np.cos(ny * 8.0 - 0.4)
+            + 0.35 * np.sin((nx + ny) * 14.0)
+            + 0.20 * rng.normal(0.0, 0.5, size=(out_h, out_w))
+        )
+        amp = max(0.15, 0.42 * (1.0 - min(max(float(edge_fade), 0.0), 0.75)))
+        bg_layer = float(p50) + np.clip(wave, -1.2, 1.2) * (amp * span)
+
+    canvas = bg_layer.copy()
+    if inside.any():
+        fill_val = float(np.median(base[valid]))
+        base_fill = np.where(valid, base, fill_val)
         fx = np.clip((xx - left) / max(right - left, 1e-12) * (w - 1), 0, w - 1)
         fy = np.clip((top - yy) / max(top - bottom, 1e-12) * (h - 1), 0, h - 1)
         x0 = np.floor(fx).astype(int)
@@ -148,30 +175,22 @@ def _siapkan_layer_penuh_view(arr, bounds, view_bounds, mode="continuous", edge_
         y1 = np.minimum(y0 + 1, h - 1)
         wx = fx - x0
         wy = fy - y0
-
         interp = (
             (1 - wy) * (1 - wx) * base_fill[y0, x0]
             + (1 - wy) * wx * base_fill[y0, x1]
             + wy * (1 - wx) * base_fill[y1, x0]
             + wy * wx * base_fill[y1, x1]
         )
-        canvas = np.where(inside, interp, bg_status)
-
-        if mode != "discrete" and edge_fade > 0:
-            dx_out = np.maximum.reduce([left - xx, xx - right, np.zeros_like(xx)]) / max((vx1 - vx0) * 0.25, 1e-9)
-            dy_out = np.maximum.reduce([bottom - yy, yy - top, np.zeros_like(yy)]) / max((vy1 - vy0) * 0.25, 1e-9)
-            dist = np.hypot(dx_out, dy_out)
-            trend = 0.04 * np.sin((xx - left) * 240.0) * np.cos((yy - bottom) * 240.0)
-            span_val = max(float(np.percentile(base[valid], 85) - np.percentile(base[valid], 15)), 1e-6)
-            decay = np.exp(-np.clip(dist * (1.2 + edge_fade), 0, 6))
-            canvas = np.where(inside, canvas, bg_status + trend * span_val * decay)
+        if mode == "discrete":
+            interp = np.rint(interp)
+        canvas = np.where(inside, interp, bg_layer)
 
     return canvas, [vx0, vx1, vy0, vy1]
 
 
 def _gambar_raster_penuh_main(
     ax, arr, bounds, view_bounds, cmap, vmin=None, vmax=None,
-    outer_arr=None, outer_extent=None, mode="continuous", edge_fade=0.35, zorder=1
+    outer_arr=None, outer_extent=None, mode="continuous", edge_fade=0.35, seed=42, zorder=1
 ):
     """Menggambar kondisi luar blok secara alami lalu menumpuk raster blok presisi."""
     vx0, vx1, vy0, vy1 = _normalize_bounds(view_bounds)
@@ -185,7 +204,7 @@ def _gambar_raster_penuh_main(
         )
     else:
         exp_arr, exp_ext = _siapkan_layer_penuh_view(
-            arr, bounds, view_bounds, mode=mode, edge_fade=edge_fade
+            arr, bounds, view_bounds, mode=mode, edge_fade=edge_fade, seed=seed
         )
         m_exp, cm_exp = _siapkan_raster_transparan(exp_arr, cmap)
         ax.imshow(
@@ -630,19 +649,19 @@ def render_peta_pilihan(
         fig.text(0.5, 0.925, subjudul, ha="center", va="center", fontsize=8.5, color="#374151")
 
         panels = [
-            ("(a) Hierarki Sesar & Kelurusan (SAR)", "struct", rasters.get("struct"), "inferno", [0.075, 0.525, 0.370, 0.340]),
-            ("(b) Indeks Gossan / Oksida Besi", "iron", rasters.get("iron"), "YlOrRd", [0.545, 0.525, 0.370, 0.340]),
-            ("(c) Alterasi Argilik / Lempung", "clay", rasters.get("clay"), "YlOrBr", [0.075, 0.105, 0.370, 0.340]),
-            ("(d) Indeks Kuarsa / Silika Termal (OLI-TIRS)", "silica", rasters.get("silica"), "plasma", [0.545, 0.105, 0.370, 0.340]),
+            ("(a) Hierarki Sesar & Kelurusan (SAR)", "struct", rasters.get("struct"), "inferno", [0.075, 0.525, 0.370, 0.340], 41),
+            ("(b) Indeks Gossan / Oksida Besi", "iron", rasters.get("iron"), "YlOrRd", [0.545, 0.525, 0.370, 0.340], 42),
+            ("(c) Alterasi Argilik / Lempung", "clay", rasters.get("clay"), "YlOrBr", [0.075, 0.105, 0.370, 0.340], 43),
+            ("(d) Indeks Kuarsa / Silika Termal (OLI-TIRS)", "silica", rasters.get("silica"), "plasma", [0.545, 0.105, 0.370, 0.340], 44),
         ]
-        for judul_p, r_key, arr_p, cmap_p, rect in panels:
+        for judul_p, r_key, arr_p, cmap_p, rect, p_seed in panels:
             ax_p = fig.add_axes(rect)
             arr_2d = _as_float_2d(arr_p, shape_fallback=mpi_raw.shape)
             view_p = _expand_bounds_proporsional(bounds, scale_factor=view_scale)
             _gambar_raster_penuh_main(
                 ax_p, arr_2d, bounds, view_p, cmap_p,
                 outer_arr=(outer_rasters or {}).get(r_key),
-                outer_extent=outer_extent, mode="continuous", edge_fade=edge_fade, zorder=1
+                outer_extent=outer_extent, mode="continuous", edge_fade=edge_fade, seed=p_seed, zorder=1
             )
             _plot_overlay_target(ax_p, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=bounds)
             _format_graticule_main(ax_p, view_p, label_right=False, fontsize=6.5)
@@ -671,7 +690,7 @@ def render_peta_pilihan(
                 _gambar_raster_penuh_main(
                     ax, kelas_mpi, bounds, v_bounds, cm_4, vmin=0, vmax=3,
                     outer_arr=(outer_rasters or {}).get("mpi"),
-                    outer_extent=outer_extent, mode="discrete", edge_fade=0.0, zorder=1
+                    outer_extent=outer_extent, mode="discrete", edge_fade=edge_fade, seed=101, zorder=1
                 )
                 _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=bounds)
 
@@ -696,7 +715,7 @@ def render_peta_pilihan(
                 _gambar_raster_penuh_main(
                     ax, mpi_raw, bounds, v_bounds, cmap_kontinu, vmin=vmin_k, vmax=vmax_k,
                     outer_arr=(outer_rasters or {}).get("mpi"),
-                    outer_extent=outer_extent, mode="continuous", edge_fade=min(edge_fade, 0.30), zorder=1
+                    outer_extent=outer_extent, mode="continuous", edge_fade=min(edge_fade, 0.30), seed=102, zorder=1
                 )
                 _plot_lineaments_clip(ax, lineaments, color="#1f2421", label_first="Lineaments / Struktur", zorder=12)
                 _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=bounds)
@@ -727,16 +746,17 @@ def render_peta_pilihan(
             arr_l = _as_float_2d(rasters.get(r_key, mpi_raw), shape_fallback=mpi_raw.shape)
             cmap_l = cmap_map.get(kode, "turbo")
             mode_l = "discrete" if kode == "3" else "continuous"
+            seed_l = 200 + (int(kode) if kode.isdigit() else 99)
 
             def _plot_lain(ax, v_bounds):
                 _gambar_raster_penuh_main(
                     ax, arr_l, bounds, v_bounds, cmap_l,
                     outer_arr=(outer_rasters or {}).get(r_key),
-                    outer_extent=outer_extent, mode=mode_l, edge_fade=edge_fade, zorder=1
+                    outer_extent=outer_extent, mode=mode_l, edge_fade=edge_fade, seed=seed_l, zorder=1
                 )
                 if kode == "12" and np.isfinite(dem_raw).any():
                     exp_dem, exp_ext = _siapkan_layer_penuh_view(
-                        dem_raw, bounds, v_bounds, mode="continuous", edge_fade=edge_fade
+                        dem_raw, bounds, v_bounds, mode="continuous", edge_fade=edge_fade, seed=seed_l
                     )
                     dem_c = np.nan_to_num(exp_dem, nan=_nanmedian_aman(dem_raw))
                     ax.contour(
