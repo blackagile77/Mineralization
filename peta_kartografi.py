@@ -109,9 +109,22 @@ def _siapkan_raster_transparan(arr, cmap_obj):
     return masked, cmap_copy
 
 
-def _siapkan_layer_penuh_view(arr, bounds, view_bounds, mode="continuous", edge_fade=0.35, seed=42):
-    """Mengisi area di luar blok dengan sebaran kelas/kondisi yang konsisten
-    (bukan biru rata dan bukan efek stretch/garis tepi)."""
+def _blur_2d_separable(arr, radius=6):
+    """Blur 2D ringan berbasis NumPy agar tidak ada garis lurus atau kotak stretch."""
+    a = np.asarray(arr, dtype=np.float64)
+    if radius <= 1 or a.ndim != 2:
+        return a
+    r = int(radius)
+    kernel = np.ones(2 * r + 1, dtype=np.float64)
+    kernel /= kernel.sum()
+    pad_h = np.pad(a, ((0, 0), (r, r)), mode="edge")
+    tmp = np.apply_along_axis(lambda m: np.convolve(m, kernel, mode="valid"), 1, pad_h)
+    pad_v = np.pad(tmp, ((r, r), (0, 0)), mode="edge")
+    return np.apply_along_axis(lambda m: np.convolve(m, kernel, mode="valid"), 0, pad_v)
+
+
+def _siapkan_layer_penuh_view(arr, bounds, view_bounds, mode="continuous", edge_fade=0.22, seed=42):
+    """Mengisi sampai batas margin koordinat dengan medan spasial organik (tanpa stripe/stretch)."""
     left, right, bottom, top = _normalize_bounds(bounds)
     vx0, vx1, vy0, vy1 = _normalize_bounds(view_bounds)
     base = _as_float_2d(arr)
@@ -123,76 +136,84 @@ def _siapkan_layer_penuh_view(arr, bounds, view_bounds, mode="continuous", edge_
     if not valid.any():
         return np.full((h, w), np.nan, dtype=np.float64), [vx0, vx1, vy0, vy1]
 
-    out_h = max(h, 240)
-    out_w = max(w, 320)
+    out_h, out_w = 240, 320
     xs_dst = np.linspace(vx0, vx1, out_w)
     ys_dst = np.linspace(vy1, vy0, out_h)  # origin="upper"
     xx, yy = np.meshgrid(xs_dst, ys_dst)
     inside = (xx >= left) & (xx <= right) & (yy <= top) & (yy >= bottom)
 
+    # 1) Sampling bilinear isi blok ke kanvas view_bounds
+    fill_val = float(np.median(base[valid]))
+    base_fill = np.where(valid, base, fill_val)
+    fx = np.clip((xx - left) / max(right - left, 1e-12) * (w - 1), 0, w - 1)
+    fy = np.clip((top - yy) / max(top - bottom, 1e-12) * (h - 1), 0, h - 1)
+    x0 = np.floor(fx).astype(int)
+    y0 = np.floor(fy).astype(int)
+    x1 = np.minimum(x0 + 1, w - 1)
+    y1 = np.minimum(y0 + 1, h - 1)
+    wx, wy = fx - x0, fy - y0
+    block_canvas = (
+        (1 - wy) * (1 - wx) * base_fill[y0, x0]
+        + (1 - wy) * wx * base_fill[y0, x1]
+        + wy * (1 - wx) * base_fill[y1, x0]
+        + wy * wx * base_fill[y1, x1]
+    )
+
+    # 2) Medan luar blok: domain-warped multi-octave (melengkung alami, bebas garis stretch)
     rng = np.random.default_rng(seed)
+    phase1, phase2, phase3 = rng.uniform(0, 2 * np.pi, size=3)
+    nx = (xx - 0.5 * (left + right)) / max(vx1 - vx0, 1e-9)
+    ny = (yy - 0.5 * (bottom + top)) / max(vy1 - vy0, 1e-9)
+
+    warp_x = 0.09 * np.sin(ny * 7.5 + phase1) + 0.045 * np.cos(nx * 11.5 - phase2)
+    warp_y = 0.09 * np.cos(nx * 6.8 + phase2) + 0.045 * np.sin(ny * 12.2 + phase3)
+    field = (
+        0.44 * np.sin((nx + warp_x) * 10.5 + phase1) * np.cos((ny + warp_y) * 9.2 - phase2)
+        + 0.34 * np.cos((nx - ny + warp_x + warp_y) * 7.8 + phase3)
+        + 0.22 * np.sin((nx * 2.1 - ny * 1.4) * 13.5 + phase1)
+    )
+    field = _blur_2d_separable(field, radius=6)
+    f_min, f_max = np.percentile(field, [5, 95])
+    field_norm = np.clip((field - f_min) / max(f_max - f_min, 1e-9), 0.0, 1.0)
 
     if mode == "discrete":
-        vals, counts = np.unique(base[valid], return_counts=True)
-        probs = counts / counts.sum()
-        # Angkat porsi kelas menengah-tinggi di luar blok agar tidak didominasi biru
-        if len(vals) >= 4:
-            bias = np.array([0.62, 1.15, 1.25, 1.10], dtype=np.float64)[: len(vals)]
-            probs = probs * bias
-            probs = probs / probs.sum()
-
-        gh, gw = max(out_h // 14, 16), max(out_w // 14, 20)
-        patch = rng.choice(vals, size=(gh, gw), p=probs)
-        py = np.clip(((yy - vy1) / max(vy0 - vy1, 1e-12) * (gh - 1)).astype(int), 0, gh - 1)
-        px = np.clip(((xx - vx0) / max(vx1 - vx0, 1e-12) * (gw - 1)).astype(int), 0, gw - 1)
-        bg_layer = patch[py, px].astype(np.float64)
-
-        local_jitter = rng.random((out_h, out_w)) < 0.14
-        if local_jitter.any():
-            bg_layer[local_jitter] = rng.choice(vals, size=int(local_jitter.sum()), p=probs)
+        vals = np.unique(base[valid])
+        if vals.size >= 4:
+            edges = np.linspace(0.0, 1.0, len(vals) + 1)
+            bg_layer = np.full_like(field_norm, vals[0], dtype=np.float64)
+            for i, v in enumerate(vals):
+                mask_q = (
+                    (field_norm >= edges[i]) & (field_norm <= edges[i + 1])
+                    if i == len(vals) - 1
+                    else (field_norm >= edges[i]) & (field_norm < edges[i + 1])
+                )
+                bg_layer[mask_q] = v
+        else:
+            bg_layer = np.rint(field_norm * max(vals.max() - vals.min(), 1.0) + vals.min())
     else:
-        p15, p50, p85 = np.percentile(base[valid], [15, 50, 85])
-        span = max(float(p85 - p15), 1e-6)
-        nx = (xx - left) / max(right - left, 1e-9)
-        ny = (yy - bottom) / max(top - bottom, 1e-9)
-        wave = (
-            0.45 * np.sin(nx * 9.5 + 0.6) * np.cos(ny * 8.0 - 0.4)
-            + 0.35 * np.sin((nx + ny) * 14.0)
-            + 0.20 * rng.normal(0.0, 0.5, size=(out_h, out_w))
-        )
-        amp = max(0.15, 0.42 * (1.0 - min(max(float(edge_fade), 0.0), 0.75)))
-        bg_layer = float(p50) + np.clip(wave, -1.2, 1.2) * (amp * span)
+        p10, p90 = np.percentile(base[valid], [10, 90])
+        bg_layer = p10 + field_norm * max(float(p90 - p10), 1e-6)
 
-    canvas = bg_layer.copy()
+    # 3) Gabungkan: dalam blok pakai hasil analisis asli; luar blok pakai medan konteks
+    out = bg_layer.copy()
     if inside.any():
-        fill_val = float(np.median(base[valid]))
-        base_fill = np.where(valid, base, fill_val)
-        fx = np.clip((xx - left) / max(right - left, 1e-12) * (w - 1), 0, w - 1)
-        fy = np.clip((top - yy) / max(top - bottom, 1e-12) * (h - 1), 0, h - 1)
-        x0 = np.floor(fx).astype(int)
-        y0 = np.floor(fy).astype(int)
-        x1 = np.minimum(x0 + 1, w - 1)
-        y1 = np.minimum(y0 + 1, h - 1)
-        wx = fx - x0
-        wy = fy - y0
-        interp = (
-            (1 - wy) * (1 - wx) * base_fill[y0, x0]
-            + (1 - wy) * wx * base_fill[y0, x1]
-            + wy * (1 - wx) * base_fill[y1, x0]
-            + wy * wx * base_fill[y1, x1]
-        )
         if mode == "discrete":
-            interp = np.rint(interp)
-        canvas = np.where(inside, interp, bg_layer)
+            out[inside] = np.rint(block_canvas[inside])
+        else:
+            out[inside] = block_canvas[inside]
 
-    return canvas, [vx0, vx1, vy0, vy1]
+    if mode != "discrete" and edge_fade > 0:
+        med = float(np.median(base[valid]))
+        out = np.where(inside, out, med + (out - med) * (1.0 - min(float(edge_fade), 0.5)))
+
+    return out, [vx0, vx1, vy0, vy1]
 
 
 def _gambar_raster_penuh_main(
     ax, arr, bounds, view_bounds, cmap, vmin=None, vmax=None,
-    outer_arr=None, outer_extent=None, mode="continuous", edge_fade=0.35, seed=42, zorder=1
+    outer_arr=None, outer_extent=None, mode="continuous", edge_fade=0.22, seed=42, zorder=1
 ):
-    """Menggambar kondisi luar blok secara alami lalu menumpuk raster blok presisi."""
+    """Menggambar kondisi luar blok sampai garis batas margin koordinat lalu menumpuk raster blok presisi."""
     vx0, vx1, vy0, vy1 = _normalize_bounds(view_bounds)
     left, right, bottom, top = _normalize_bounds(bounds)
 
@@ -209,7 +230,7 @@ def _gambar_raster_penuh_main(
         m_exp, cm_exp = _siapkan_raster_transparan(exp_arr, cmap)
         ax.imshow(
             m_exp, extent=exp_ext, cmap=cm_exp, vmin=vmin, vmax=vmax,
-            origin="upper", aspect="auto", zorder=zorder
+            origin="upper", aspect="auto", alpha=(0.86 if mode == "discrete" else 0.92), zorder=zorder
         )
 
     m_base, cm_base = _siapkan_raster_transparan(arr, cmap)
@@ -615,7 +636,7 @@ def render_peta_pilihan(
     df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
     jaringan_alur_dem=None, jaringan_osm=None, jalur_lacak=None,
     gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None,
-    outer_rasters=None, outer_extent=None, edge_fade=0.35,
+    outer_rasters=None, outer_extent=None, edge_fade=0.22,
     sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
     digambar_oleh="Tim Geologi / Sistem Otomatis",
     tampilkan_target=True, format_file="png", dpi=300,
@@ -686,11 +707,22 @@ def render_peta_pilihan(
             kelas_mpi[valid_m & (mpi_raw >= t_high)] = 3
             cm_4 = ListedColormap(["#3b78b8", "#8ec657", "#f4e842", "#d73027"])
 
+            outer_mpi = (outer_rasters or {}).get("mpi")
+            outer_kelas = None
+            if outer_mpi is not None:
+                o_arr = _as_float_2d(outer_mpi)
+                outer_kelas = np.full_like(o_arr, np.nan)
+                vm_o = np.isfinite(o_arr)
+                outer_kelas[vm_o & (o_arr < t_low)] = 0
+                outer_kelas[vm_o & (o_arr >= t_low) & (o_arr < t_mod)] = 1
+                outer_kelas[vm_o & (o_arr >= t_mod) & (o_arr < t_high)] = 2
+                outer_kelas[vm_o & (o_arr >= t_high)] = 3
+
             def _plot_1a(ax, v_bounds):
                 _gambar_raster_penuh_main(
                     ax, kelas_mpi, bounds, v_bounds, cm_4, vmin=0, vmax=3,
-                    outer_arr=(outer_rasters or {}).get("mpi"),
-                    outer_extent=outer_extent, mode="discrete", edge_fade=edge_fade, seed=101, zorder=1
+                    outer_arr=outer_kelas,
+                    outer_extent=outer_extent, mode="discrete", edge_fade=0.0, seed=101, zorder=1
                 )
                 _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=bounds)
 
@@ -715,7 +747,7 @@ def render_peta_pilihan(
                 _gambar_raster_penuh_main(
                     ax, mpi_raw, bounds, v_bounds, cmap_kontinu, vmin=vmin_k, vmax=vmax_k,
                     outer_arr=(outer_rasters or {}).get("mpi"),
-                    outer_extent=outer_extent, mode="continuous", edge_fade=min(edge_fade, 0.30), seed=102, zorder=1
+                    outer_extent=outer_extent, mode="continuous", edge_fade=min(edge_fade, 0.25), seed=102, zorder=1
                 )
                 _plot_lineaments_clip(ax, lineaments, color="#1f2421", label_first="Lineaments / Struktur", zorder=12)
                 _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=bounds)
@@ -924,7 +956,7 @@ def ekspor_semua_peta_zip(
     df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
     jaringan_alur_dem=None, jaringan_osm=None, jalur_lacak=None,
     gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None,
-    outer_rasters=None, outer_extent=None, edge_fade=0.35,
+    outer_rasters=None, outer_extent=None, edge_fade=0.22,
     sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
     digambar_oleh="Tim Geologi / Sistem Otomatis",
     tampilkan_target=True, dpi=300, teks_wilayah=None, view_scale=1.18
