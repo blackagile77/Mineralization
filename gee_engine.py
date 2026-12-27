@@ -12,13 +12,19 @@ import os, zipfile, tempfile, urllib.request, urllib.parse, json, io, base64, he
 from vision_ai import standarisasi_kebulatan, analisis_visual_foto_batuan, ekstrak_excel_dengan_gambar
 
 # ==============================================================================
-# KONSTANTA & PARAMETER PEMODELAN
+# KONSTANTA & PARAMETER PEMODELAN (SINGLE SOURCE OF TRUTH)
 # ==============================================================================
 PROJECT_ID_DEFAULT = "mineralization-518205"
 BUFFER_M = 600
 RESOLUSI_M = 10
 AZ1, AZ2, JARAK_HULU = 135.0, 202.5, 200
 Z_EXAG = 1.8
+
+VERSI_KOMPOSIT_L89 = "L89_C02_T1_L2_QA_v1"
+SAPROLIT_BASE_M = 4.0
+SAPROLIT_SOIL_SCALE_M = 12.0
+BEDROCK_BASE_M = 18.0
+BEDROCK_MPI_SPAN_M = 35.0
 
 W_IRON = 0.16
 W_CLAY = 0.16
@@ -115,6 +121,83 @@ GEOLOGI_REGIONAL_GORONTALO = {
 }
 
 
+# ==============================================================================
+# KONTRAK GRID, TRANSFORM, JARAK GEODESIK & RUMUS SAPROLIT TERPADU
+# ==============================================================================
+def _cek_transform_valid(transform) -> tuple[float, float, float, float]:
+    """Memvalidasi affine transform dan memastikan orientasi utara-selatan (e < 0)."""
+    a = float(getattr(transform, "a", 1.0))
+    c = float(getattr(transform, "c", 0.0))
+    e = float(getattr(transform, "e", -1.0))
+    f = float(getattr(transform, "f", 0.0))
+    if not np.isfinite(a) or abs(a) < 1e-12:
+        raise ValueError("Transform affine tidak valid: komponen skala X (a) nol/non-finite.")
+    if not np.isfinite(e) or abs(e) < 1e-12:
+        raise ValueError("Transform affine tidak valid: komponen skala Y (e) nol/non-finite.")
+    if e > 0:
+        raise ValueError("Transform affine terbalik (e > 0): orientasi utara-selatan harus dikunci sebelum pelacakan.")
+    return a, c, e, f
+
+
+def _validasi_grid_dan_transform(dem_arr, transform, *arrays):
+    """Mengunci shape seluruh raster ke dem_arr (float64 dengan NaN untuk no-data) & memvalidasi transform."""
+    a, c, e, f = _cek_transform_valid(transform)
+    dem_f = np.asarray(dem_arr, dtype=np.float64)
+    if dem_f.ndim != 2 or dem_f.size == 0:
+        raise ValueError("dem_arr harus berupa array 2D non-kosong.")
+    target_shape = dem_f.shape
+    dem_clean = np.where(np.isfinite(dem_f), dem_f, np.nan)
+
+    hasil = [dem_clean]
+    for idx_arr, arr in enumerate(arrays):
+        if arr is None:
+            hasil.append(np.full(target_shape, np.nan, dtype=np.float64))
+            continue
+        arr_f = np.asarray(arr, dtype=np.float64)
+        if arr_f.shape != target_shape:
+            raise ValueError(f"Shape raster ke-{idx_arr+1} {arr_f.shape} tidak sama dengan dem_arr {target_shape}.")
+        hasil.append(np.where(np.isfinite(arr_f), arr_f, np.nan))
+    return (a, c, e, f), tuple(hasil)
+
+
+def indeks_ke_lonlat_pusat(transform, r: int, c: int) -> tuple[float, float]:
+    """Mengonversi indeks raster (r, c) ke koordinat pusat piksel (c+0.5, r+0.5)."""
+    a, c0, e, f0 = _cek_transform_valid(transform)
+    lon = float(c0 + (float(c) + 0.5) * a)
+    lat = float(f0 + (float(r) + 0.5) * e)
+    return lon, lat
+
+
+def lonlat_ke_indeks_pusat(transform, lon: float, lat: float, rows: int, cols: int) -> tuple[int, int]:
+    """Mengonversi (lon, lat) ke indeks piksel (r, c) berbasis pusat piksel."""
+    a, c0, e, f0 = _cek_transform_valid(transform)
+    c = int(np.clip(np.floor((float(lon) - c0) / a), 0, cols - 1))
+    r = int(np.clip(np.floor((float(lat) - f0) / e), 0, rows - 1))
+    return r, c
+
+
+def jarak_geodesik_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Menghitung jarak meter aktual (Haversine) antar dua koordinat WGS84."""
+    r_bumi = 6371008.8
+    lat1_r, lon1_r = np.radians(float(lat1)), np.radians(float(lon1))
+    lat2_r, lon2_r = np.radians(float(lat2)), np.radians(float(lon2))
+    dlat = lat2_r - lat1_r
+    dlon = lon2_r - lon1_r
+    h = np.sin(dlat * 0.5) ** 2 + np.cos(lat1_r) * np.cos(lat2_r) * (np.sin(dlon * 0.5) ** 2)
+    return float(2.0 * r_bumi * np.arcsin(np.sqrt(np.clip(h, 0.0, 1.0))))
+
+
+def hitung_kedalaman_saprolit_bedrock(soil_norm: float, mpi_norm: float, slope_deg: float = 12.0) -> tuple[float, float]:
+    """Rumus tunggal ketebalan saprolit & zona bedrock (sinkron Web, Peta & Word)."""
+    s_val = float(np.clip(soil_norm if np.isfinite(soil_norm) else 0.35, 0.0, 1.0))
+    m_val = float(np.clip(mpi_norm if np.isfinite(mpi_norm) else 0.45, 0.0, 1.0))
+    slp = float(np.clip(slope_deg if np.isfinite(slope_deg) else 12.0, 0.0, 65.0))
+    faktor_lereng = max(0.55, 1.0 - (slp / 95.0))
+    saprolit_m = round(max(3.5, (SAPROLIT_BASE_M + s_val * SAPROLIT_SOIL_SCALE_M) * faktor_lereng), 1)
+    bedrock_m = round(max(saprolit_m + 6.0, BEDROCK_BASE_M + (1.0 - m_val) * BEDROCK_MPI_SPAN_M), 1)
+    return saprolit_m, bedrock_m
+
+
 @st.cache_data
 def muat_data_float_default():
     data_float = [
@@ -170,7 +253,7 @@ def siapkan_masker_landsat_tirs(aoi_geom: ee.Geometry, start_date: str, end_date
             .And(st_celsius.lt(70.0))
         )
 
-        silicification_l89 = sr_bands.select("SR_B6").divide(sr_bands.select("SR_B7")).rename("SILICA_L89")
+        silicification_l89 = sr_bands.select("SR_B6").divide(sr_bands.select("SR_B7").max(0.001)).rename("SILICA_L89")
         thermal_anomaly = st_kelvin.rename("LST_K")
 
         return (
@@ -182,7 +265,13 @@ def siapkan_masker_landsat_tirs(aoi_geom: ee.Geometry, start_date: str, end_date
     l9 = ee.ImageCollection("LANDSAT/LC09/C02/T1_L2").filterBounds(aoi_geom).filterDate(start_date, end_date).map(mask_l89)
 
     komposit = l8.merge(l9).median().clip(aoi_geom)
-    return komposit.updateMask(komposit.select("SILICA_L89").gt(0))
+    return (
+        komposit.updateMask(komposit.select("SILICA_L89").gt(0))
+        .set({
+            "versi_komposit": VERSI_KOMPOSIT_L89,
+            "rentang_tanggal": f"{start_date}..{end_date}",
+        })
+    )
 
 
 def klasifikasi_litologi_terkoreksi(dem: ee.Image, silica_idx: ee.Image, ferric_idx: ee.Image, aoi_geom: ee.Geometry) -> ee.Image:
@@ -202,7 +291,8 @@ def klasifikasi_litologi_terkoreksi(dem: ee.Image, silica_idx: ee.Image, ferric_
 
 
 def hitung_ambang_zonasi_mpi(mpi_arr: np.ndarray, area_km2: float = None) -> dict:
-    valid = mpi_arr[np.isfinite(mpi_arr) & (mpi_arr > 0)]
+    arr = np.asarray(mpi_arr, dtype=np.float64)
+    valid = arr[np.isfinite(arr) & (arr > 0)]
     if len(valid) == 0:
         return {
             "t_low": 0.35, "t_mod": 0.50, "t_high": 0.62,
@@ -298,12 +388,12 @@ def sinkronisasi_zonasi_dan_histogram_mpi(mpi_img: ee.Image, aoi_geom: ee.Geomet
 
 def hitung_slope_derajat_dari_dem(dem_arr: np.ndarray, resolusi_m: float = 10.0) -> np.ndarray:
     arr = np.asarray(dem_arr, dtype=np.float64)
-    valid = arr[np.isfinite(arr)]
-    med = float(np.median(valid)) if valid.size > 0 else 0.0
+    valid = np.isfinite(arr)
+    med = float(np.median(arr[valid])) if np.any(valid) else 0.0
     dem_clean = np.nan_to_num(arr, nan=med)
     dz_dy, dz_dx = np.gradient(dem_clean, max(float(resolusi_m), 1.0))
-    slope_rad = np.arctan(np.hypot(dz_dx, dz_dy))
-    return np.degrees(slope_rad)
+    slope_deg = np.degrees(np.arctan(np.hypot(dz_dx, dz_dy)))
+    return np.where(valid, slope_deg, np.nan)
 
 
 def ekstrak_ketebalan_saprolit_soilgrids(stasiun_list: list, dem: ee.Image) -> list:
@@ -312,11 +402,11 @@ def ekstrak_ketebalan_saprolit_soilgrids(stasiun_list: list, dem: ee.Image) -> l
     gabungan = bdr_img.addBands(dem.rename("elev_m")).addBands(slope_img)
 
     hasil = []
-    for st in stasiun_list:
-        pt = ee.Geometry.Point([float(st["lon"]), float(st["lat"])])
+    for st_item in stasiun_list:
+        pt = ee.Geometry.Point([float(st_item["lon"]), float(st_item["lat"])])
         samp = gabungan.reduceRegion(reducer=ee.Reducer.first(), geometry=pt, scale=250).getInfo() or {}
-        elev = float(samp.get("elev_m") or st.get("elevasi_mdpl") or st.get("elevasi", 100.0))
-        slope = float(samp.get("slope_deg") or st.get("lereng_deg", 12.0))
+        elev = float(samp.get("elev_m") or st_item.get("elevasi_mdpl") or st_item.get("elevasi", 100.0))
+        slope = float(samp.get("slope_deg") or st_item.get("lereng_deg", 12.0))
         bdr_raw = samp.get("bdr_m")
 
         if bdr_raw is not None and float(bdr_raw) > 0:
@@ -324,10 +414,10 @@ def ekstrak_ketebalan_saprolit_soilgrids(stasiun_list: list, dem: ee.Image) -> l
             saprolit_m = round(float(bdr_raw) * faktor_lereng, 2)
             sumber = "ISRIC SoilGrids 250m (BDRICM) terkoreksi lereng DEM"
         else:
-            saprolit_m = round(max(3.5, 15.5 - 0.28 * slope), 2)
+            saprolit_m, _ = hitung_kedalaman_saprolit_bedrock(0.35, 0.45, slope)
             sumber = "Estimasi morfometri lereng DEM (fallback SoilGrids)"
 
-        st_baru = dict(st)
+        st_baru = dict(st_item)
         st_baru["elevasi_mdpl"] = round(elev, 1)
         st_baru["lereng_deg"] = round(slope, 1)
         st_baru["ketebalan_saprolit_m"] = saprolit_m
@@ -391,9 +481,9 @@ def ekstrak_lineament_hough(
     struct_arr: np.ndarray = None,
 ) -> list:
     if hasattr(bounds, "left"):
-        lon_min, lat_min, lon_max, lat_max = bounds.left, bounds.bottom, bounds.right, bounds.top
+        lon_min, lat_min, lon_max, lat_max = float(bounds.left), float(bounds.bottom), float(bounds.right), float(bounds.top)
     else:
-        lon_min, lat_min, lon_max, lat_max = bounds
+        lon_min, lat_min, lon_max, lat_max = [float(x) for x in bounds]
 
     dem_arr = np.asarray(dem_grid, dtype=np.float64)
     if dem_arr.ndim != 2:
@@ -416,9 +506,13 @@ def ekstrak_lineament_hough(
     grad_angle = np.rad2deg(np.arctan2(gy, gx))
 
     if struct_arr is not None and np.asarray(struct_arr).shape == dem_arr.shape:
-        st_clean = np.nan_to_num(np.asarray(struct_arr, dtype=np.float64), nan=0.0)
-        g_norm = grad_mag / max(float(np.percentile(grad_mag, 98)), 1e-6)
-        s_norm = st_clean / max(float(np.percentile(st_clean, 98)), 1e-6)
+        st_arr = np.asarray(struct_arr, dtype=np.float64)
+        st_valid = st_arr[np.isfinite(st_arr)]
+        st_clean = np.nan_to_num(st_arr, nan=0.0)
+        g_p98 = float(np.percentile(grad_mag, 98)) if np.any(grad_mag > 0) else 1.0
+        s_p98 = float(np.percentile(st_valid, 98)) if st_valid.size > 0 else 1.0
+        g_norm = grad_mag / max(g_p98, 1e-6)
+        s_norm = st_clean / max(s_p98, 1e-6)
         combined_mag = 0.65 * np.clip(g_norm, 0.0, 1.5) + 0.35 * np.clip(s_norm, 0.0, 1.5)
     else:
         combined_mag = grad_mag
@@ -488,15 +582,17 @@ def ekstrak_lineament_hough(
             acc[max(0, r_idx - 14) : r_idx + 15, max(0, t_idx - 7) : t_idx + 8] = 0
 
     hasil_lineaments = []
+    dx_deg = (lon_max - lon_min) / max(nx, 1)
+    dy_deg = (lat_max - lat_min) / max(ny, 1)
     for (x1, y1), (x2, y2) in segmen_px:
-        lon1 = float(np.clip(lon_min + (x1 / max(nx - 1, 1)) * (lon_max - lon_min), lon_min, lon_max))
-        lon2 = float(np.clip(lon_min + (x2 / max(nx - 1, 1)) * (lon_max - lon_min), lon_min, lon_max))
-        lat1 = float(np.clip(lat_max - (y1 / max(ny - 1, 1)) * (lat_max - lat_min), lat_min, lat_max))
-        lat2 = float(np.clip(lat_max - (y2 / max(ny - 1, 1)) * (lat_max - lat_min), lat_min, lat_max))
+        lon1 = float(np.clip(lon_min + (x1 + 0.5) * dx_deg, lon_min, lon_max))
+        lon2 = float(np.clip(lon_min + (x2 + 0.5) * dx_deg, lon_min, lon_max))
+        lat1 = float(np.clip(lat_max - (y1 + 0.5) * dy_deg, lat_min, lat_max))
+        lat2 = float(np.clip(lat_max - (y2 + 0.5) * dy_deg, lat_min, lat_max))
 
+        panjang_km = jarak_geodesik_m(lat1, lon1, lat2, lon2) / 1000.0
         dx_km = (lon2 - lon1) * 111.32 * max(np.cos(np.radians(lat_mid)), 0.2)
         dy_km = (lat2 - lat1) * 110.57
-        panjang_km = float(np.hypot(dx_km, dy_km))
         azimut_deg = float((np.degrees(np.arctan2(dx_km, dy_km)) + 360.0) % 180.0)
 
         hasil_lineaments.append({
@@ -670,12 +766,13 @@ def priority_flood_fill(dem_in):
 
 
 def ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, resolusi_m):
-    rows, cols = dem_arr.shape
+    _cek_transform_valid(transform)
+    dem_f = np.asarray(dem_arr, dtype=np.float64)
+    rows, cols = dem_f.shape
     if rows < 12 or cols < 12:
         return {"alur_besar_lon": [], "alur_besar_lat": [], "alur_kecil_lon": [], "alur_kecil_lat": []}
 
     water_clean = np.nan_to_num(np.asarray(water_arr, dtype=np.float64), nan=0.0)
-    dem_f = np.asarray(dem_arr, dtype=np.float64)
     med = float(np.median(dem_f[np.isfinite(dem_f)])) if np.isfinite(dem_f).any() else 0.0
     dem_smooth = np.nan_to_num(dem_f, nan=med).copy()
     for _ in range(2):
@@ -734,19 +831,20 @@ def ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, resolusi_m):
     visited_edge = set()
 
     start_nodes = [
-        (acc[r, c], r, c)
+        (float(acc[r, c]), r, c)
         for r in range(1, rows - 1)
         for c in range(1, cols - 1)
         if acc[r, c] >= ambang_kecil and (in_deg[r, c] == 0 or in_deg[r, c] >= 2)
     ]
-    start_nodes.sort(key=lambda x: x[0])
+    start_nodes.sort(key=lambda x: (x[0], x[1], x[2]))
 
     for _, sr, sc in start_nodes:
         curr_r, curr_c = sr, sc
         seg_lons, seg_lats, seg_acc = [], [], []
         while 0 <= curr_r < rows and 0 <= curr_c < cols and acc[curr_r, curr_c] >= ambang_kecil:
-            seg_lons.append(float(transform.c + curr_c * transform.a))
-            seg_lats.append(float(transform.f + curr_r * transform.e))
+            lon_p, lat_p = indeks_ke_lonlat_pusat(transform, curr_r, curr_c)
+            seg_lons.append(lon_p)
+            seg_lats.append(lat_p)
             seg_acc.append(float(acc[curr_r, curr_c]))
 
             nr, nc = next_r[curr_r, curr_c], next_c[curr_r, curr_c]
@@ -755,8 +853,9 @@ def ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, resolusi_m):
             visited_edge.add((curr_r, curr_c, nr, nc))
             curr_r, curr_c = nr, nc
             if in_deg[curr_r, curr_c] >= 2:
-                seg_lons.append(float(transform.c + curr_c * transform.a))
-                seg_lats.append(float(transform.f + curr_r * transform.e))
+                lon_p2, lat_p2 = indeks_ke_lonlat_pusat(transform, curr_r, curr_c)
+                seg_lons.append(lon_p2)
+                seg_lats.append(lat_p2)
                 seg_acc.append(float(acc[curr_r, curr_c]))
                 break
 
@@ -779,19 +878,27 @@ def ekstrak_alur_sungai_dem_halus(dem_arr, water_arr, transform, resolusi_m):
     }
 
 
-def klasterisasi_spasial_otomatis(df, jarak_pisah_deg=0.0045):
-    labels, centers = [], []
-    for _, r in df.iterrows():
-        lat, lon = float(r["lat"]), float(r["lon"])
+def klasterisasi_spasial_otomatis(df, jarak_pisah_m=500.0):
+    """Klasterisasi deterministik berbasis jarak meter aktual (independen urutan baris)."""
+    if df is None or df.empty:
+        return []
+    coords = [
+        (i, float(r["lat"]), float(r["lon"]), str(r.get("id", "")))
+        for i, r in df.iterrows()
+    ]
+    coords_sorted = sorted(coords, key=lambda x: (round(x[1], 6), round(x[2], 6), x[3]))
+    centers = []
+    label_by_idx = {}
+    for orig_idx, lat, lon, _ in coords_sorted:
         assigned = next(
-            (idx_c for idx_c, (clat, clon) in enumerate(centers) if np.hypot(lat - clat, lon - clon) <= jarak_pisah_deg),
+            (idx_c for idx_c, (clat, clon) in enumerate(centers) if jarak_geodesik_m(lat, lon, clat, clon) <= jarak_pisah_m),
             None,
         )
         if assigned is None:
             centers.append((lat, lon))
             assigned = len(centers) - 1
-        labels.append(f"Klaster {assigned + 1}")
-    return labels
+        label_by_idx[orig_idx] = f"Klaster {assigned + 1}"
+    return [label_by_idx[i] for i in df.index]
 
 
 def proses_input_float(mode, file_up):
@@ -903,15 +1010,22 @@ def ambil_geologi_otomatis_esdm_dan_satelit(
         except Exception:
             continue
 
-    valid_mask = np.isfinite(lit_arr)
-    geo_grid = np.where(lit_arr == 1, 1.0, 2.0)
-    mask_alterasi = (clay_arr > 0.62) | (silica_arr > 0.65)
+    lit_f = np.asarray(lit_arr, dtype=np.float64)
+    clay_f = np.asarray(clay_arr, dtype=np.float64)
+    silica_f = np.asarray(silica_arr, dtype=np.float64)
+    spi_f = np.asarray(spi_arr, dtype=np.float64)
+    hist_f = np.asarray(history_arr, dtype=np.float64)
+
+    valid_mask = np.isfinite(lit_f)
+    geo_grid = np.where(lit_f == 1, 1.0, 2.0)
+    mask_alterasi = (np.nan_to_num(clay_f, nan=-1.0) > 0.62) | (np.nan_to_num(silica_f, nan=-1.0) > 0.65)
 
     if dem_arr is not None:
-        slope_deg = hitung_slope_derajat_dari_dem(dem_arr, resolusi_m=resolusi_m)
-        mask_aluvial = (dem_arr < 50.0) & (slope_deg < 5.0) & (spi_arr > 0.55)
+        dem_f = np.asarray(dem_arr, dtype=np.float64)
+        slope_deg = hitung_slope_derajat_dari_dem(dem_f, resolusi_m=resolusi_m)
+        mask_aluvial = np.isfinite(dem_f) & (dem_f < 50.0) & (slope_deg < 5.0) & (np.nan_to_num(spi_f, nan=-1.0) > 0.55)
     else:
-        mask_aluvial = (spi_arr > 0.85) & (history_arr < 0.35)
+        mask_aluvial = (np.nan_to_num(spi_f, nan=-1.0) > 0.85) & (np.nan_to_num(hist_f, nan=1.0) < 0.35)
 
     geo_grid = np.where(mask_alterasi & (~mask_aluvial), 3.0, geo_grid)
     geo_grid = np.where(mask_aluvial, 4.0, geo_grid)
@@ -942,7 +1056,8 @@ def ambil_geologi_otomatis_esdm_dan_satelit(
 
 
 def hitung_klasifikasi_van_zuidam(dem_arr, area_km2):
-    valid_dem = dem_arr[np.isfinite(dem_arr)]
+    arr = np.asarray(dem_arr, dtype=np.float64)
+    valid_dem = arr[np.isfinite(arr)]
     total_px = len(valid_dem)
     if total_px == 0:
         return []
@@ -1020,13 +1135,17 @@ def deteksi_target_belum_survei(
     dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, hist_arr, spi_arr, lit_arr,
     transform, resolusi_m, soil_arr=None
 ):
-    rows, cols = dem_arr.shape
+    _, (dem_c, mpi_c, iron_c, clay_c, silica_c, struct_c, hist_c, spi_c, lit_c, soil_c) = _validasi_grid_dan_transform(
+        dem_arr, transform, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, hist_arr, spi_arr, lit_arr, soil_arr
+    )
+    rows, cols = dem_c.shape
     min_jarak_px = max(4, int(350 / max(resolusi_m, 10)))
-    slope_arr = hitung_slope_derajat_dari_dem(dem_arr, resolusi_m=resolusi_m)
+    slope_arr = hitung_slope_derajat_dari_dem(dem_c, resolusi_m=resolusi_m)
 
-    skor_grid = np.nan_to_num(mpi_arr, nan=-1.0).copy()
-    skor_grid[:2, :] = -1; skor_grid[-2:, :] = -1
-    skor_grid[:, :2] = -1; skor_grid[:, -2:] = -1
+    valid_aoi = np.isfinite(mpi_c) & np.isfinite(dem_c)
+    skor_grid = np.where(valid_aoi, mpi_c, -1.0).copy()
+    skor_grid[:2, :] = -1.0; skor_grid[-2:, :] = -1.0
+    skor_grid[:, :2] = -1.0; skor_grid[:, -2:] = -1.0
 
     recon_rows, koordinat_terpakai = [], []
     for i in range(6):
@@ -1035,24 +1154,21 @@ def deteksi_target_belum_survei(
             break
         r_best, c_best = np.unravel_index(np.argmax(skor_grid), skor_grid.shape)
         koordinat_terpakai.append((r_best, c_best))
-        lat_pt = float(transform.f + r_best * transform.e)
-        lon_pt = float(transform.c + c_best * transform.a)
-        elev_pt = float(dem_arr[r_best, c_best])
-        slope_pt = float(slope_arr[r_best, c_best])
-        satuan_batuan = "Mafik / Intrusif" if int(np.nan_to_num(lit_arr[r_best, c_best], nan=2)) == 1 else "Silisik / Vulkanik"
+        lon_pt, lat_pt = indeks_ke_lonlat_pusat(transform, r_best, c_best)
+        elev_pt = float(dem_c[r_best, c_best])
+        slope_pt = float(slope_arr[r_best, c_best]) if np.isfinite(slope_arr[r_best, c_best]) else 12.0
+        satuan_batuan = "Mafik / Intrusif" if int(np.nan_to_num(lit_c[r_best, c_best], nan=2)) == 1 else "Silisik / Vulkanik"
 
-        if soil_arr is not None and np.isfinite(soil_arr[r_best, c_best]):
-            soil_norm = float(np.clip(soil_arr[r_best, c_best], 0.1, 1.0))
-            saprolit_m = round(max(3.5, (4.0 + soil_norm * 13.0) * max(0.5, 1.0 - slope_pt / 70.0)), 2)
-        else:
-            saprolit_m = round(max(3.8, 15.2 - 0.26 * slope_pt + (i % 3) * 0.4), 2)
+        soil_val = float(soil_c[r_best, c_best]) if np.isfinite(soil_c[r_best, c_best]) else 0.35
+        saprolit_m, _ = hitung_kedalaman_saprolit_bedrock(soil_val, max_val, slope_pt)
 
         tipe_endapan, mineral_target, status_kronologi, _ = prediksi_mineral_target(
-            {}, max_val, float(np.nan_to_num(iron_arr[r_best, c_best], nan=0.0)),
-            float(np.nan_to_num(clay_arr[r_best, c_best], nan=0.0)),
-            float(np.nan_to_num(silica_arr[r_best, c_best], nan=0.0)),
-            float(np.nan_to_num(struct_arr[r_best, c_best], nan=0.0)),
-            float(np.nan_to_num(hist_arr[r_best, c_best], nan=0.0)),
+            {}, max_val,
+            float(np.nan_to_num(iron_c[r_best, c_best], nan=0.0)),
+            float(np.nan_to_num(clay_c[r_best, c_best], nan=0.0)),
+            float(np.nan_to_num(silica_c[r_best, c_best], nan=0.0)),
+            float(np.nan_to_num(struct_c[r_best, c_best], nan=0.0)),
+            float(np.nan_to_num(hist_c[r_best, c_best], nan=0.0)),
             satuan_batuan,
         )
 
@@ -1066,10 +1182,10 @@ def deteksi_target_belum_survei(
             "lereng_deg": round(slope_pt, 1),
             "ketebalan_saprolit_m": saprolit_m,
             "skor_mpi": round(max_val, 3),
-            "kontrol_struktur": round(float(np.nan_to_num(struct_arr[r_best, c_best], nan=0.0)), 3),
-            "indeks_gossan": round(float(np.nan_to_num(iron_arr[r_best, c_best], nan=0.0)), 3),
-            "indeks_argilik": round(float(np.nan_to_num(clay_arr[r_best, c_best], nan=0.0)), 3),
-            "indeks_silika": round(float(np.nan_to_num(silica_arr[r_best, c_best], nan=0.0)), 3),
+            "kontrol_struktur": round(float(np.nan_to_num(struct_c[r_best, c_best], nan=0.0)), 3),
+            "indeks_gossan": round(float(np.nan_to_num(iron_c[r_best, c_best], nan=0.0)), 3),
+            "indeks_argilik": round(float(np.nan_to_num(clay_c[r_best, c_best], nan=0.0)), 3),
+            "indeks_silika": round(float(np.nan_to_num(silica_c[r_best, c_best], nan=0.0)), 3),
             "kronologi_lahan": status_kronologi,
             "litologi_lokal": satuan_batuan,
             "tipe_endapan": tipe_endapan,
@@ -1080,9 +1196,12 @@ def deteksi_target_belum_survei(
         c0, c1 = max(0, c_best - min_jarak_px), min(cols, c_best + min_jarak_px + 1)
         skor_grid[r0:r1, c0:c1] = -1.0
 
-    skor_trap = np.nan_to_num(spi_arr * 0.80 + mpi_arr * 0.20, nan=-1.0)
-    skor_trap[:2, :] = -1; skor_trap[-2:, :] = -1
-    skor_trap[:, :2] = -1; skor_trap[:, -2:] = -1
+    # Mask NaN terpisah agar piksel sungai valid (spi_c finite) tidak terbuang bila mpi_c NaN
+    valid_trap = np.isfinite(spi_c) & np.isfinite(dem_c)
+    mpi_safe = np.where(np.isfinite(mpi_c), mpi_c, 0.0)
+    skor_trap = np.where(valid_trap, spi_c * 0.80 + mpi_safe * 0.20, -1.0)
+    skor_trap[:2, :] = -1.0; skor_trap[-2:, :] = -1.0
+    skor_trap[:, :2] = -1.0; skor_trap[:, -2:] = -1.0
     for rr, cc in koordinat_terpakai:
         r0, r1 = max(0, rr - min_jarak_px), min(rows, rr + min_jarak_px + 1)
         c0, c1 = max(0, cc - min_jarak_px), min(cols, cc + min_jarak_px + 1)
@@ -1094,10 +1213,9 @@ def deteksi_target_belum_survei(
         if max_tr <= 0.1:
             break
         rt, ct = np.unravel_index(np.argmax(skor_trap), skor_trap.shape)
-        lat_tr = float(transform.f + rt * transform.e)
-        lon_tr = float(transform.c + ct * transform.a)
-        elev_tr = float(dem_arr[rt, ct])
-        slope_tr = float(slope_arr[rt, ct])
+        lon_tr, lat_tr = indeks_ke_lonlat_pusat(transform, rt, ct)
+        elev_tr = float(dem_c[rt, ct])
+        slope_tr = float(slope_arr[rt, ct]) if np.isfinite(slope_arr[rt, ct]) else 12.0
         satuan_tr = "Endapan Aluvial Kuarter (Qal)" if (elev_tr < 50.0 and slope_tr < 5.0) else "Endapan Lembah / Koluvial Sungai"
 
         trap_rows.append({
@@ -1109,11 +1227,11 @@ def deteksi_target_belum_survei(
             "elevasi_mdpl": round(elev_tr, 1),
             "lereng_deg": round(slope_tr, 1),
             "ketebalan_saprolit_m": 0.0,
-            "skor_mpi": round(float(np.nan_to_num(mpi_arr[rt, ct], nan=0.0)), 3),
-            "kontrol_struktur": round(float(np.nan_to_num(struct_arr[rt, ct], nan=0.0)), 3),
-            "indeks_gossan": round(float(np.nan_to_num(iron_arr[rt, ct], nan=0.0)), 3),
-            "indeks_argilik": round(float(np.nan_to_num(clay_arr[rt, ct], nan=0.0)), 3),
-            "indeks_silika": round(float(np.nan_to_num(silica_arr[rt, ct], nan=0.0)), 3),
+            "skor_mpi": round(float(np.nan_to_num(mpi_c[rt, ct], nan=0.0)), 3),
+            "kontrol_struktur": round(float(np.nan_to_num(struct_c[rt, ct], nan=0.0)), 3),
+            "indeks_gossan": round(float(np.nan_to_num(iron_c[rt, ct], nan=0.0)), 3),
+            "indeks_argilik": round(float(np.nan_to_num(clay_c[rt, ct], nan=0.0)), 3),
+            "indeks_silika": round(float(np.nan_to_num(silica_c[rt, ct], nan=0.0)), 3),
             "kronologi_lahan": "Jalur Erosi & Transportasi Aluvial",
             "litologi_lokal": satuan_tr,
             "tipe_endapan": "Endapan Aluvial / Rombakan Hulu",
@@ -1140,7 +1258,11 @@ def deteksi_target_belum_survei(
 def gabungkan_outcrop_berdekatan(df_mentah, radius_gabung_m=40.0):
     if df_mentah is None or df_mentah.empty:
         return pd.DataFrame()
-    df_sorted = df_mentah.sort_values("skor_mpi", ascending=False).reset_index(drop=True)
+    df_sorted = df_mentah.sort_values(
+        by=["skor_mpi", "sumber_float", "lat_target", "lon_target"],
+        ascending=[False, True, True, True],
+    ).reset_index(drop=True)
+
     hasil_unik = []
     terpakai = [False] * len(df_sorted)
 
@@ -1149,8 +1271,6 @@ def gabungkan_outcrop_berdekatan(df_mentah, radius_gabung_m=40.0):
             continue
         base = df_sorted.iloc[i].to_dict()
         lat0, lon0 = float(base["lat_target"]), float(base["lon_target"])
-        m_lat = 111132.0
-        m_lon = 111320.0 * float(np.cos(np.radians(lat0)))
 
         sumber_list = [str(base["sumber_float"])]
         foto_terbaik = base.get("foto_b64")
@@ -1162,7 +1282,7 @@ def gabungkan_outcrop_berdekatan(df_mentah, radius_gabung_m=40.0):
             cand = df_sorted.iloc[j]
             if str(cand["klaster"]) != str(base["klaster"]):
                 continue
-            jarak_m = float(np.hypot((float(cand["lat_target"]) - lat0) * m_lat, (float(cand["lon_target"]) - lon0) * m_lon))
+            jarak_m = jarak_geodesik_m(lat0, lon0, float(cand["lat_target"]), float(cand["lon_target"]))
             if jarak_m <= radius_gabung_m:
                 terpakai[j] = True
                 if str(cand["sumber_float"]) not in sumber_list:
@@ -1180,7 +1300,10 @@ def gabungkan_outcrop_berdekatan(df_mentah, radius_gabung_m=40.0):
 
 
 def lacak_singkapan_berbasis_data(df_float, dem_arr, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, hist_arr, lit_arr, transform, resolusi_m):
-    rows, cols = dem_arr.shape
+    _, (dem_c, mpi_c, iron_c, clay_c, silica_c, struct_c, hist_c, lit_c) = _validasi_grid_dan_transform(
+        dem_arr, transform, mpi_arr, iron_arr, clay_arr, silica_arr, struct_arr, hist_arr, lit_arr
+    )
+    rows, cols = dem_c.shape
     hasil_mentah, jalur_lacak = [], []
 
     for _, row in df_float.iterrows():
@@ -1188,24 +1311,28 @@ def lacak_singkapan_berbasis_data(df_float, dem_arr, mpi_arr, iron_arr, clay_arr
         radius_cari_m = RADIUS_KEBULATAN_M.get(kebulatan_batu, 220.0)
         radius_px = max(3, int(np.ceil(radius_cari_m / max(resolusi_m, 10))))
 
-        c0 = int(np.clip((row["lon"] - transform.c) / transform.a, 0, cols - 1))
-        r0 = int(np.clip((row["lat"] - transform.f) / transform.e, 0, rows - 1))
-        elev_awal = float(dem_arr[r0, c0])
+        lat_asal, lon_asal = float(row["lat"]), float(row["lon"])
+        r0, c0 = lonlat_ke_indeks_pusat(transform, lon_asal, lat_asal, rows, cols)
+        elev_awal = float(dem_c[r0, c0]) if np.isfinite(dem_c[r0, c0]) else 0.0
 
         r_curr, c_curr = r0, c0
-        path_lon = [float(transform.c + c_curr * transform.a)]
-        path_lat = [float(transform.f + r_curr * transform.e)]
+        lon_curr, lat_curr = indeks_ke_lonlat_pusat(transform, r_curr, c_curr)
+        path_lon = [lon_curr]
+        path_lat = [lat_curr]
         visited = {(r_curr, c_curr)}
 
         def _skor_pt(rr, cc):
+            if not (np.isfinite(mpi_c[rr, cc]) and np.isfinite(dem_c[rr, cc])):
+                return -1.0
             return (
-                float(np.nan_to_num(mpi_arr[rr, cc], nan=0.0)) * 0.45
-                + float(np.nan_to_num(struct_arr[rr, cc], nan=0.0)) * 0.25
-                + float(np.nan_to_num(iron_arr[rr, cc], nan=0.0)) * 0.15
-                + max(float(np.nan_to_num(clay_arr[rr, cc], nan=0.0)), float(np.nan_to_num(silica_arr[rr, cc], nan=0.0))) * 0.15
+                float(mpi_c[rr, cc]) * 0.45
+                + float(np.nan_to_num(struct_c[rr, cc], nan=0.0)) * 0.25
+                + float(np.nan_to_num(iron_c[rr, cc], nan=0.0)) * 0.15
+                + max(float(np.nan_to_num(clay_c[rr, cc], nan=0.0)), float(np.nan_to_num(silica_c[rr, cc], nan=0.0))) * 0.15
             )
 
-        best_score, best_r, best_c = _skor_pt(r0, c0), r0, c0
+        best_score = _skor_pt(r0, c0)
+        best_r, best_c = r0, c0
 
         for _ in range(max(12, radius_px + 4)):
             kandidat = []
@@ -1215,61 +1342,68 @@ def lacak_singkapan_berbasis_data(df_float, dem_arr, mpi_arr, iron_arr, clay_arr
                         continue
                     nr, nc = r_curr + dr, c_curr + dc
                     if 0 <= nr < rows and 0 <= nc < cols and (nr, nc) not in visited:
-                        if np.hypot((nc - c0) * resolusi_m, (nr - r0) * resolusi_m) <= radius_cari_m:
-                            kandidat.append((_skor_pt(nr, nc), nr, nc))
+                        lon_n, lat_n = indeks_ke_lonlat_pusat(transform, nr, nc)
+                        dist_m = jarak_geodesik_m(lat_asal, lon_asal, lat_n, lon_n)
+                        if dist_m <= radius_cari_m:
+                            sk_n = _skor_pt(nr, nc)
+                            if sk_n > 0:
+                                kandidat.append((sk_n, -dist_m, -nr, -nc, nr, nc))
             if not kandidat:
                 break
-            kandidat.sort(key=lambda x: x[0], reverse=True)
-            skor_step, r_next, c_next = kandidat[0]
+            kandidat.sort(reverse=True)
+            skor_step, _, _, _, r_next, c_next = kandidat[0]
             if skor_step < best_score - 0.03:
                 break
             visited.add((r_next, c_next))
             r_curr, c_curr = r_next, c_next
-            path_lon.append(float(transform.c + c_curr * transform.a))
-            path_lat.append(float(transform.f + r_curr * transform.e))
-            if skor_step > best_score:
+            lon_n, lat_n = indeks_ke_lonlat_pusat(transform, r_curr, c_curr)
+            path_lon.append(lon_n)
+            path_lat.append(lat_n)
+            if skor_step > best_score + 1e-6:
                 best_score, best_r, best_c = skor_step, r_curr, c_curr
 
+        # Audit puncak lokal dalam radius geodetik: hanya berpindah bila kenaikannya signifikan & tercatat
         r_min, r_max = max(0, r0 - radius_px), min(rows, r0 + radius_px + 1)
         c_min, c_max = max(0, c0 - radius_px), min(cols, c0 + radius_px + 1)
-        sub_skor = (
-            np.nan_to_num(mpi_arr[r_min:r_max, c_min:c_max], nan=0.0) * 0.45
-            + np.nan_to_num(struct_arr[r_min:r_max, c_min:c_max], nan=0.0) * 0.25
-            + np.nan_to_num(iron_arr[r_min:r_max, c_min:c_max], nan=0.0) * 0.15
-            + np.maximum(
-                np.nan_to_num(clay_arr[r_min:r_max, c_min:c_max], nan=0.0),
-                np.nan_to_num(silica_arr[r_min:r_max, c_min:c_max], nan=0.0),
-            ) * 0.15
-        )
-        yy_sub, xx_sub = np.ogrid[r_min:r_max, c_min:c_max]
-        jarak_mask = np.hypot((xx_sub - c0) * resolusi_m, (yy_sub - r0) * resolusi_m) <= radius_cari_m
-        sub_skor = np.where(jarak_mask, sub_skor, -1.0)
+        best_cand = (best_score, -jarak_geodesik_m(lat_asal, lon_asal, *indeks_ke_lonlat_pusat(transform, best_r, best_c)), -best_r, -best_c, best_r, best_c)
+        for rr in range(r_min, r_max):
+            for cc in range(c_min, c_max):
+                lon_c, lat_c = indeks_ke_lonlat_pusat(transform, rr, cc)
+                dist_c = jarak_geodesik_m(lat_asal, lon_asal, lat_c, lon_c)
+                if dist_c <= radius_cari_m:
+                    sk_c = _skor_pt(rr, cc)
+                    if sk_c > 0:
+                        cand_key = (sk_c, -dist_c, -rr, -cc, rr, cc)
+                        if cand_key > best_cand:
+                            best_cand = cand_key
 
-        idx_max = np.unravel_index(np.argmax(sub_skor), sub_skor.shape)
-        cand_r, cand_c = r_min + idx_max[0], c_min + idx_max[1]
-        if float(sub_skor[idx_max]) > best_score + 0.04:
+        cand_r, cand_c = best_cand[4], best_cand[5]
+        metode_lacak = "Hill-Climbing Terarah"
+        alasan_lompatan = "Puncak lokal terbaik tercapai via gradien bertahap"
+        if (cand_r, cand_c) != (best_r, best_c) and best_cand[0] > best_score + 0.06:
+            delta_skor = round(best_cand[0] - best_score, 3)
             best_r, best_c = cand_r, cand_c
-            target_lon_tmp = float(transform.c + best_c * transform.a)
-            target_lat_tmp = float(transform.f + best_r * transform.e)
+            target_lon_tmp, target_lat_tmp = indeks_ke_lonlat_pusat(transform, best_r, best_c)
             mid_lon = (path_lon[-1] + target_lon_tmp) * 0.5 + (target_lat_tmp - path_lat[-1]) * 0.12
             mid_lat = (path_lat[-1] + target_lat_tmp) * 0.5 - (target_lon_tmp - path_lon[-1]) * 0.12
             path_lon.extend([mid_lon, target_lon_tmp])
             path_lat.extend([mid_lat, target_lat_tmp])
+            metode_lacak = "Koreksi Puncak Radius (Tercatat)"
+            alasan_lompatan = f"Puncak lokal +{delta_skor} dalam radius {int(radius_cari_m)}m"
 
-        target_lon = float(transform.c + best_c * transform.a)
-        target_lat = float(transform.f + best_r * transform.e)
-        target_elev = float(dem_arr[best_r, best_c])
-        jarak_m = float(np.hypot((best_c - c0) * resolusi_m, (best_r - r0) * resolusi_m))
-        satuan_batuan = "Mafik / Intrusif" if int(np.nan_to_num(lit_arr[best_r, best_c], nan=2)) == 1 else "Silisik / Vulkanik"
+        target_lon, target_lat = indeks_ke_lonlat_pusat(transform, best_r, best_c)
+        target_elev = float(dem_c[best_r, best_c]) if np.isfinite(dem_c[best_r, best_c]) else elev_awal
+        jarak_m = jarak_geodesik_m(lat_asal, lon_asal, target_lat, target_lon)
+        satuan_batuan = "Mafik / Intrusif" if int(np.nan_to_num(lit_c[best_r, best_c], nan=2)) == 1 else "Silisik / Vulkanik"
 
-        skor_mpi_pt = float(np.nan_to_num(mpi_arr[best_r, best_c], nan=0.0))
+        skor_mpi_pt = float(np.nan_to_num(mpi_c[best_r, best_c], nan=0.0))
         tipe_endapan, mineral_target, status_kronologi, sumber_bukti = prediksi_mineral_target(
             row, skor_mpi_pt,
-            float(np.nan_to_num(iron_arr[best_r, best_c], nan=0.0)),
-            float(np.nan_to_num(clay_arr[best_r, best_c], nan=0.0)),
-            float(np.nan_to_num(silica_arr[best_r, best_c], nan=0.0)),
-            float(np.nan_to_num(struct_arr[best_r, best_c], nan=0.0)),
-            float(np.nan_to_num(hist_arr[best_r, best_c], nan=0.0)),
+            float(np.nan_to_num(iron_c[best_r, best_c], nan=0.0)),
+            float(np.nan_to_num(clay_c[best_r, best_c], nan=0.0)),
+            float(np.nan_to_num(silica_c[best_r, best_c], nan=0.0)),
+            float(np.nan_to_num(struct_c[best_r, best_c], nan=0.0)),
+            float(np.nan_to_num(hist_c[best_r, best_c], nan=0.0)),
             satuan_batuan,
         )
 
@@ -1286,7 +1420,9 @@ def lacak_singkapan_berbasis_data(df_float, dem_arr, mpi_arr, iron_arr, clay_arr
             "jarak_hulu_m": round(jarak_m, 0),
             "naik_elevasi_m": round(target_elev - elev_awal, 1),
             "skor_mpi": round(skor_mpi_pt, 3),
-            "kontrol_struktur": round(float(np.nan_to_num(struct_arr[best_r, best_c], nan=0.0)), 3),
+            "kontrol_struktur": round(float(np.nan_to_num(struct_c[best_r, best_c], nan=0.0)), 3),
+            "metode_lacak": metode_lacak,
+            "alasan_lompatan": alasan_lompatan,
             "kronologi_lahan": status_kronologi,
             "litologi_target": satuan_batuan,
             "tipe_endapan": tipe_endapan,
