@@ -111,6 +111,71 @@ def _hitung_skala_rasio(view_bounds, axes_width_inch):
     return f"1:{fmt_id(denom, 0)}"
 
 
+def _get_renderer(fig):
+    fig.canvas.draw()
+    if hasattr(fig.canvas, "get_renderer"):
+        return fig.canvas.get_renderer()
+    return None
+
+
+def _fit_text_in_box(
+    fig, ax, text, x, y, box_w_axes, box_h_axes,
+    max_fontsize=8.2, min_fontsize=4.6, max_lines=4,
+    fontweight="normal", color="#111827", ha="center", va="center",
+    linespacing=1.12, uppercase=False, pad_ratio=0.92
+):
+    """Membungkus teks dan menurunkan ukuran font otomatis agar pas di dalam kotak."""
+    raw = " ".join(str(text or "").split())
+    if not raw:
+        return
+    if uppercase:
+        raw = raw.upper()
+
+    ax_pos = ax.get_position()
+    fig_w, fig_h = fig.get_size_inches()
+    box_w_px = max(ax_pos.width * box_w_axes * fig_w * fig.dpi * pad_ratio, 10.0)
+    box_h_px = max(ax_pos.height * box_h_axes * fig_h * fig.dpi * pad_ratio, 8.0)
+    renderer = _get_renderer(fig)
+
+    best_lines = [raw]
+    best_fs = min_fontsize
+
+    for fs in np.linspace(max_fontsize, min_fontsize, int(max((max_fontsize - min_fontsize) * 4 + 1, 2))):
+        avg_char_px = max(fs * fig.dpi / 72.0 * (0.62 if uppercase else 0.54), 2.5)
+        wrap_width = max(int(box_w_px / avg_char_px), 10)
+        lines = textwrap.wrap(raw, width=wrap_width) or [raw]
+        if len(lines) > max_lines:
+            lines = lines[:max_lines]
+            lines[-1] = lines[-1][: max(len(lines[-1]) - 1, 1)].rstrip() + "…"
+
+        txt_str = "\n".join(lines)
+        if renderer is not None:
+            t_tmp = ax.text(
+                x, y, txt_str, fontsize=fs, fontweight=fontweight,
+                ha=ha, va=va, linespacing=linespacing, alpha=0.0, clip_on=True
+            )
+            bb = t_tmp.get_window_extent(renderer=renderer)
+            t_tmp.remove()
+            if bb.width <= box_w_px and bb.height <= box_h_px:
+                best_lines = lines
+                best_fs = float(fs)
+                break
+        else:
+            est_h = len(lines) * (fs * fig.dpi / 72.0) * linespacing
+            if est_h <= box_h_px:
+                best_lines = lines
+                best_fs = float(fs)
+                break
+        best_lines = lines
+        best_fs = float(fs)
+
+    ax.text(
+        x, y, "\n".join(best_lines),
+        fontsize=best_fs, fontweight=fontweight, color=color,
+        ha=ha, va=va, linespacing=linespacing, clip_on=True
+    )
+
+
 def _ekstrak_lineaments_aman(dem_arr, bounds, struct_arr=None):
     if dem_arr is None or not np.isfinite(dem_arr).any():
         return []
@@ -404,6 +469,7 @@ def _susun_layout_svg_style(
     gdf_inset=None, inset_extent=None, inset_labels=None,
     sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
     digambar_oleh="Tim Geologi / Sistem Otomatis",
+    nama_project=None, judul_project=None, nama_peta=None, alamat_lengkap=None,
 ):
     """Layout atlas gaya PDF: raster analisis GEE mengisi penuh 100% bingkai sampai margin koordinat."""
     view_bounds = _normalize_bounds(bounds)
@@ -421,18 +487,46 @@ def _susun_layout_svg_style(
 
     rx, rw = 0.798, 0.172
 
-    ax_title = fig.add_axes([rx, 0.818, rw, 0.137])
+    # Kotak identitas proyek & peta (auto-fit + multi-baris agar tidak pernah terpotong)
+    title_h = 0.172
+    ax_title = fig.add_axes([rx, 0.783, rw, title_h])
     _style_panel_box(ax_title, lw=1.3)
-    ax_title.text(
-        0.5, 0.69, "\n".join(textwrap.wrap(judul_lembar.upper(), width=25)),
-        ha="center", va="center", fontsize=8.3, fontweight="bold", color="#111827", clip_on=True
-    )
-    ax_title.text(
-        0.5, 0.24, "\n".join(textwrap.wrap(subjudul_lembar, width=32)),
-        ha="center", va="center", fontsize=6.4, color="#374151", clip_on=True
-    )
+    ax_title.set_xlim(0, 1)
+    ax_title.set_ylim(0, 1)
 
-    ax_scale = fig.add_axes([rx, 0.680, rw, 0.138])
+    proj_lbl = nama_project or judul_lembar
+    judul_lbl = judul_project or ""
+    peta_lbl = nama_peta or judul_lembar
+    alamat_lbl = alamat_lengkap or subjudul_lembar
+
+    if judul_lbl:
+        _fit_text_in_box(
+            fig, ax_title, f"PROYEK: {proj_lbl}", 0.5, 0.89, 0.94, 0.16,
+            max_fontsize=7.3, min_fontsize=4.6, max_lines=2, fontweight="bold", uppercase=True
+        )
+        _fit_text_in_box(
+            fig, ax_title, judul_lbl, 0.5, 0.67, 0.94, 0.20,
+            max_fontsize=6.8, min_fontsize=4.5, max_lines=2, fontweight="bold", color="#1f2937"
+        )
+        _fit_text_in_box(
+            fig, ax_title, peta_lbl, 0.5, 0.43, 0.94, 0.22,
+            max_fontsize=6.6, min_fontsize=4.5, max_lines=2, color="#111827"
+        )
+        _fit_text_in_box(
+            fig, ax_title, alamat_lbl, 0.5, 0.17, 0.94, 0.24,
+            max_fontsize=5.9, min_fontsize=4.3, max_lines=3, color="#374151"
+        )
+    else:
+        _fit_text_in_box(
+            fig, ax_title, proj_lbl, 0.5, 0.69, 0.94, 0.42,
+            max_fontsize=8.1, min_fontsize=5.0, max_lines=3, fontweight="bold", uppercase=True
+        )
+        _fit_text_in_box(
+            fig, ax_title, alamat_lbl, 0.5, 0.26, 0.94, 0.42,
+            max_fontsize=6.3, min_fontsize=4.4, max_lines=4, color="#374151"
+        )
+
+    ax_scale = fig.add_axes([rx, 0.653, rw, 0.130])
     _style_panel_box(ax_scale, lw=1.3)
     ax_scale.set_xlim(0, 1)
     ax_scale.set_ylim(0, 1)
@@ -458,28 +552,38 @@ def _susun_layout_svg_style(
     rasio_str = _hitung_skala_rasio(view_bounds, main_rect[2] * fig_w)
     ax_scale.text(0.5, 0.12, f"Skala: {rasio_str}", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#111827")
 
-    ax_inset_frame = fig.add_axes([rx, 0.450, rw, 0.230])
+    ax_inset_frame = fig.add_axes([rx, 0.438, rw, 0.215])
     _style_panel_box(ax_inset_frame, lw=1.3)
     ax_inset_frame.text(0.5, 0.955, "Mini Map", ha="center", va="top", fontsize=7.4, fontweight="bold", color="#111827")
 
-    ax_inset = fig.add_axes([rx + 0.012, 0.466, rw - 0.024, 0.176])
+    ax_inset = fig.add_axes([rx + 0.012, 0.453, rw - 0.024, 0.163])
     ax_inset.set_facecolor("#dceef8")
     _gambar_mini_map_pdf_style(
         ax_inset, view_bounds, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
         inset_extent=inset_extent, inset_labels=inset_labels
     )
 
-    ax_leg = fig.add_axes([rx, 0.215, rw, 0.235])
+    ax_leg = fig.add_axes([rx, 0.212, rw, 0.226])
     _gambar_legenda_manual(ax_leg, legend_items)
 
-    ax_src = fig.add_axes([rx, 0.105, rw, 0.110])
+    ax_src = fig.add_axes([rx, 0.104, rw, 0.108])
     _style_panel_box(ax_src, lw=1.3)
-    ax_src.text(0.05, 0.86, "SUMBER PETA:", fontsize=6.3, fontweight="bold", style="italic", va="top", clip_on=True)
-    ax_src.text(0.05, 0.60, sumber_peta, fontsize=5.9, va="top", linespacing=1.25, clip_on=True)
+    ax_src.set_xlim(0, 1)
+    ax_src.set_ylim(0, 1)
+    ax_src.text(0.05, 0.88, "SUMBER PETA:", fontsize=6.1, fontweight="bold", style="italic", va="top", clip_on=True)
+    _fit_text_in_box(
+        fig, ax_src, sumber_peta, 0.05, 0.66, 0.90, 0.64,
+        max_fontsize=5.8, min_fontsize=4.2, max_lines=4, ha="left", va="top", linespacing=1.18
+    )
 
-    ax_foot = fig.add_axes([rx, 0.045, rw, 0.060])
+    ax_foot = fig.add_axes([rx, 0.045, rw, 0.059])
     _style_panel_box(ax_foot, lw=1.3)
-    ax_foot.text(0.05, 0.50, f"Digambar Oleh: {digambar_oleh}", fontsize=6.8, fontweight="bold", va="center", clip_on=True)
+    ax_foot.set_xlim(0, 1)
+    ax_foot.set_ylim(0, 1)
+    _fit_text_in_box(
+        fig, ax_foot, f"Digambar Oleh: {digambar_oleh}", 0.05, 0.50, 0.90, 0.84,
+        max_fontsize=6.6, min_fontsize=4.4, max_lines=2, fontweight="bold", ha="left", va="center"
+    )
 
 
 def render_peta_pilihan(
@@ -490,7 +594,8 @@ def render_peta_pilihan(
     sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
     digambar_oleh="Tim Geologi / Sistem Otomatis",
     tampilkan_target=True, format_file="png", dpi=300,
-    teks_wilayah=None, mode_layout="svg"
+    teks_wilayah=None, mode_layout="svg",
+    judul_project=None, nama_peta=None, alamat_lengkap=None,
 ):
     left, right, bottom, top = _normalize_bounds(bounds)
     extent = [left, right, bottom, top]
@@ -508,7 +613,8 @@ def render_peta_pilihan(
     vmax_k = max(vmin_k + 1e-3, float(info_mpi.get("mpi_max", 1.0)))
 
     kode = pilihan_peta.split()[0].rstrip(".")
-    subjudul = teks_wilayah or f"Blok {nama_proyek} — Sistem Kartografi Standar"
+    subjudul = alamat_lengkap or teks_wilayah or f"Blok {nama_proyek} — Sistem Kartografi Standar"
+    nama_peta_final = nama_peta or pilihan_peta
 
     if kode == "4":
         fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
@@ -516,8 +622,16 @@ def render_peta_pilihan(
             (0.015, 0.020), 0.970, 0.960,
             transform=fig.transFigure, fill=False, edgecolor="#111827", linewidth=2.0, zorder=100
         ))
-        fig.text(0.5, 0.952, f"{pilihan_peta.upper()} — {nama_proyek}", ha="center", va="center", fontsize=11.5, fontweight="bold")
-        fig.text(0.5, 0.925, subjudul, ha="center", va="center", fontsize=8.5, color="#374151")
+        ax_hdr = fig.add_axes([0.04, 0.905, 0.92, 0.072])
+        ax_hdr.axis("off")
+        _fit_text_in_box(
+            fig, ax_hdr, f"{nama_peta_final} — {nama_proyek}", 0.5, 0.68, 0.98, 0.50,
+            max_fontsize=11.5, min_fontsize=7.2, max_lines=2, fontweight="bold", uppercase=True
+        )
+        _fit_text_in_box(
+            fig, ax_hdr, subjudul, 0.5, 0.24, 0.98, 0.42,
+            max_fontsize=8.3, min_fontsize=5.6, max_lines=2, color="#374151"
+        )
 
         panels = [
             ("(a) Hierarki Sesar & Kelurusan (SAR)", rasters.get("struct"), "inferno", [0.075, 0.525, 0.370, 0.340]),
@@ -568,6 +682,8 @@ def render_peta_pilihan(
                 _plot_1a, items_1a, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
                 sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
+                nama_project=nama_proyek, judul_project=judul_project,
+                nama_peta=nama_peta_final, alamat_lengkap=alamat_lengkap,
             )
 
         elif kode == "1b":
@@ -589,6 +705,8 @@ def render_peta_pilihan(
                 _plot_1b, items_1b, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
                 sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
+                nama_project=nama_proyek, judul_project=judul_project,
+                nama_peta=nama_peta_final, alamat_lengkap=alamat_lengkap,
             )
 
         else:
@@ -635,6 +753,8 @@ def render_peta_pilihan(
                 _plot_lain, items_lain, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
                 sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
+                nama_project=nama_proyek, judul_project=judul_project,
+                nama_peta=nama_peta_final, alamat_lengkap=alamat_lengkap,
             )
 
     buf = io.BytesIO()
@@ -775,7 +895,8 @@ def ekspor_semua_peta_zip(
     gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None,
     sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
     digambar_oleh="Tim Geologi / Sistem Otomatis",
-    tampilkan_target=True, dpi=300, teks_wilayah=None
+    tampilkan_target=True, dpi=300, teks_wilayah=None,
+    judul_project=None, nama_peta=None, alamat_lengkap=None,
 ):
     zip_buf = io.BytesIO()
     prefix_proyek = nama_proyek.replace(" ", "_")
@@ -789,6 +910,8 @@ def ekspor_semua_peta_zip(
                 sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
                 tampilkan_target=tampilkan_target, format_file="png", dpi=dpi,
                 teks_wilayah=teks_wilayah, mode_layout="svg",
+                judul_project=judul_project, nama_peta=item_peta if nama_peta is None else nama_peta,
+                alamat_lengkap=alamat_lengkap,
             )
             slug = item_peta.split(".")[0].strip().replace(" ", "_").replace("/", "-")
             zf.writestr(f"{prefix_proyek}_{slug}.png", png_bytes)
