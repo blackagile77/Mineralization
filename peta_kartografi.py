@@ -11,7 +11,8 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.colors import ListedColormap, LinearSegmentedColormap
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import ListedColormap, LinearSegmentedColormap, Normalize
 from matplotlib.patches import Polygon, Rectangle
 from matplotlib.ticker import FuncFormatter
 from PIL import Image
@@ -1396,7 +1397,6 @@ def render_peta_pilihan(
     tampilkan_polygon_shp=True,
 ):
     left, right, bottom, top = _normalize_bounds(bounds)
-    extent = [left, right, bottom, top]
     mpi_raw = _as_float_2d(rasters.get("mpi"))
     dem_raw = _as_float_2d(rasters.get("dem"), shape_fallback=mpi_raw.shape)
     struct_raw = (
@@ -1458,7 +1458,8 @@ def render_peta_pilihan(
         for judul_p, arr_p, cmap_p, rect in panels:
             ax_p = fig.add_axes(rect)
             arr_2d = _as_float_2d(arr_p, shape_fallback=mpi_raw.shape)
-            _gambar_raster_penuh_main(ax_p, arr_2d, bounds, cmap_p, zorder=1)
+            vmin_p, vmax_p = _minmax_aman(arr_2d, 0.0, 1.0)
+            _gambar_raster_penuh_main(ax_p, arr_2d, bounds, cmap_p, vmin=vmin_p, vmax=vmax_p, zorder=1)
             _plot_overlay_target(
                 ax_p, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
                 tampilkan_target, mode_bintang=True, bounds=bounds,
@@ -1466,14 +1467,23 @@ def render_peta_pilihan(
             )
             _format_graticule_main(ax_p, bounds, label_right=False, fontsize=6.5)
             ax_p.set_title(judul_p, fontsize=8.8, fontweight="bold", pad=22)
-            m_p, cm_p = _siapkan_raster_transparan(arr_2d, cmap_p)
-            im_p = ax_p.imshow(m_p, extent=extent, cmap=cm_p, origin="upper", alpha=0.0)
-            cax = fig.add_axes([rect[0] + rect[2] + 0.008, rect[1], 0.012, rect[3]])
-            plt.colorbar(im_p, cax=cax)
-            cax.tick_params(labelsize=6.5)
 
-        fig.text(0.025, 0.033, f"Sumber: {' | '.join(sumber_list)}", fontsize=7.0, color="#374151")
-        fig.text(0.50, 0.033, f"Digambar Oleh: {penulis_bersih}", ha="center", fontsize=7.5, fontweight="bold", color="#111827")
+            cm_bar = plt.get_cmap(cmap_p).copy()
+            cm_bar.set_bad("#e2e8f0")
+            sm = ScalarMappable(norm=Normalize(vmin=vmin_p, vmax=vmax_p), cmap=cm_bar)
+            sm.set_array([])
+            cax = fig.add_axes([rect[0] + rect[2] + 0.008, rect[1], 0.013, rect[3]])
+            cbar = plt.colorbar(sm, cax=cax)
+            cbar.ax.tick_params(labelsize=6.5)
+            for sp in cax.spines.values():
+                sp.set_linewidth(0.8)
+                sp.set_color("#111827")
+
+        sumber_txt = " | ".join(sumber_list)
+        if len(sumber_txt) > 135:
+            sumber_txt = sumber_txt[:132].rstrip() + "…"
+        fig.text(0.025, 0.035, f"Sumber: {sumber_txt}", ha="left", va="center", fontsize=6.9, color="#374151")
+        fig.text(0.975, 0.035, f"Digambar Oleh: {penulis_bersih}", ha="right", va="center", fontsize=7.4, fontweight="bold", color="#111827")
     else:
         fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
 
