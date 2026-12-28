@@ -595,12 +595,6 @@ def _fit_text_in_box(
 
 
 def _gambar_digambar_oleh_adaptif(fig, ax_foot, nama_penulis, y_center=0.36, box_h_axes=0.66):
-    """
-    Menggambar teks 'DIGAMBAR OLEH' rata tengah dengan skala adaptif:
-    - Teks pendek: diperbesar cukup signifikan (hingga 13.8 pt)
-    - Teks sedang (mis. 'Alwi Assalam, S.Ars'): tetap tegas & terbaca
-    - Teks panjang: otomatis pecah 2 baris & perkecil seperlunya
-    """
     bersih = _normalisasi_digambar_oleh(nama_penulis)
     ax_pos = ax_foot.get_position()
     fig_w, fig_h = fig.get_size_inches()
@@ -1260,6 +1254,7 @@ def _susun_layout_svg_style(
     nama_project=None, judul_project=None, nama_peta=None, alamat_lengkap=None,
     tampilkan_polygon_shp=True, colorbar_spec=None, kode_peta="",
     ada_survei=False, jaringan_osm=None,
+    skip_main_graticule=False,
 ):
     view_bounds = _normalize_bounds(bounds)
     fig_w, fig_h = fig.get_size_inches()
@@ -1274,7 +1269,10 @@ def _susun_layout_svg_style(
     main_rect = [0.072, 0.062, 0.702, 0.876]
     ax_main = fig.add_axes(main_rect)
     plot_main_fn(ax_main, view_bounds)
-    _format_graticule_main(ax_main, view_bounds, label_right=True, fontsize=6.8, keep_aspect=False)
+    if skip_main_graticule:
+        ax_main.set_axis_off()
+    else:
+        _format_graticule_main(ax_main, view_bounds, label_right=True, fontsize=6.8, keep_aspect=False)
 
     rx, rw = 0.798, 0.172
 
@@ -1437,238 +1435,245 @@ def render_peta_pilihan(
             jaringan_osm=jaringan_osm,
         )
 
+    fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
+
     if kode == "4":
-        fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
-        fig.patches.append(Rectangle(
-            (0.015, 0.020), 0.970, 0.960,
-            transform=fig.transFigure, fill=False, edgecolor="#111827", linewidth=2.0, zorder=100
-        ))
-        ax_hdr = fig.add_axes([0.04, 0.900, 0.92, 0.078])
-        ax_hdr.axis("off")
-        _fit_text_in_box(
-            fig, ax_hdr, f"{nama_peta_final} — {nama_proyek}", 0.5, 0.70, 0.98, 0.48,
-            max_fontsize=11.5, min_fontsize=7.0, max_lines=2, fontweight="bold", uppercase=True
-        )
-        _fit_text_in_box(
-            fig, ax_hdr, f"{subjudul} | {alamat_final}", 0.5, 0.24, 0.98, 0.42,
-            max_fontsize=8.1, min_fontsize=5.4, max_lines=2, color="#374151"
-        )
-
-        panels = [
-            ("(a) Hierarki Sesar & Kelurusan (SAR)", rasters.get("struct"), "inferno", [0.070, 0.520, 0.375, 0.335]),
-            ("(b) Indeks Gossan / Oksida Besi", rasters.get("iron"), "YlOrRd", [0.540, 0.520, 0.375, 0.335]),
-            ("(c) Alterasi Argilik / Lempung", rasters.get("clay"), "YlOrBr", [0.070, 0.105, 0.375, 0.335]),
-            ("(d) Indeks Kuarsa / Silika Termal (OLI-TIRS)", rasters.get("silica"), "plasma", [0.540, 0.105, 0.375, 0.335]),
-        ]
-        renderer = _get_renderer(fig)
-        for judul_p, arr_p, cmap_p, rect in panels:
-            ax_p = fig.add_axes(rect)
-            arr_2d = _as_float_2d(arr_p, shape_fallback=mpi_raw.shape)
-            vmin_p, vmax_p = _minmax_aman(arr_2d, 0.0, 1.0)
-            _gambar_raster_penuh_main(ax_p, arr_2d, bounds, cmap_p, vmin=vmin_p, vmax=vmax_p, zorder=1)
-            _plot_overlay_target(
-                ax_p, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
-                tampilkan_target, mode_bintang=True, bounds=bounds,
-                tampilkan_polygon_shp=tampilkan_polygon_shp,
-            )
-            _format_graticule_main(ax_p, bounds, label_right=False, fontsize=6.5, keep_aspect=True)
-            ax_p.set_anchor("W")
-
-            if renderer is not None:
-                fig.canvas.draw()
-            pos_p = ax_p.get_position()
-            ax_p.set_title(judul_p, fontsize=8.8, fontweight="bold", pad=22, loc="center")
-
-            cm_bar = plt.get_cmap(cmap_p).copy()
-            cm_bar.set_bad("#e2e8f0")
-            sm = ScalarMappable(norm=Normalize(vmin=vmin_p, vmax=vmax_p), cmap=cm_bar)
-            sm.set_array([])
-            cax_x = min(pos_p.x1 + 0.008, 0.945)
-            cax = fig.add_axes([cax_x, pos_p.y0, 0.013, pos_p.height])
-            cbar = plt.colorbar(sm, cax=cax)
-            cbar.ax.tick_params(labelsize=6.5)
-            for sp in cax.spines.values():
-                sp.set_linewidth(0.8)
-                sp.set_color("#111827")
-
-        sumber_txt = " | ".join(sumber_list)
-        if len(sumber_txt) > 135:
-            sumber_txt = sumber_txt[:132].rstrip() + "…"
-        fig.text(0.025, 0.035, f"Sumber: {sumber_txt}", ha="left", va="center", fontsize=6.9, color="#374151")
-        fig.text(0.975, 0.035, f"Digambar Oleh: {penulis_bersih}", ha="right", va="center", fontsize=7.4, fontweight="bold", color="#111827")
-    else:
-        fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
-
-        if kode in ("1a", "1"):
-            kelas_mpi = np.full_like(mpi_raw, np.nan)
-            valid_m = np.isfinite(mpi_raw)
-            kelas_mpi[valid_m & (mpi_raw < t_low)] = 0
-            kelas_mpi[valid_m & (mpi_raw >= t_low) & (mpi_raw < t_mod)] = 1
-            kelas_mpi[valid_m & (mpi_raw >= t_mod) & (mpi_raw < t_high)] = 2
-            kelas_mpi[valid_m & (mpi_raw >= t_high)] = 3
-            cm_4 = ListedColormap(["#3b78b8", "#8ec657", "#f4e842", "#d73027"])
-
-            def _plot_1a(ax, v_bounds):
-                _gambar_raster_penuh_main(ax, kelas_mpi, v_bounds, cm_4, vmin=0, vmax=3, zorder=1)
-                _plot_overlay_target(
-                    ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
-                    tampilkan_target, mode_bintang=True, bounds=v_bounds,
-                    tampilkan_polygon_shp=tampilkan_polygon_shp,
-                )
-
-            items_1a = [
-                {"kind": "patch", "color": "#3b78b8", "label": f"Sangat Rendah (<{fmt_id(t_low, 2)})"},
-                {"kind": "patch", "color": "#8ec657", "label": f"Rendah ({fmt_id(t_low, 2)}–{fmt_id(t_mod, 2)})"},
-                {"kind": "patch", "color": "#f4e842", "label": f"Tinggi ({fmt_id(t_mod, 2)}–{fmt_id(t_high, 2)})"},
-                {"kind": "patch", "color": "#d73027", "label": f"Sangat Tinggi (≥{fmt_id(t_high, 2)})"},
+        def _plot_4_panel_grid(ax_host, v_bounds):
+            pos = ax_host.get_position()
+            specs = [
+                ("(a) Hierarki Sesar & Kelurusan (SAR)", rasters.get("struct"), "inferno", 0, 0),
+                ("(b) Indeks Gossan / Oksida Besi", rasters.get("iron"), "YlOrRd", 0, 1),
+                ("(c) Alterasi Argilik / Lempung", rasters.get("clay"), "YlOrBr", 1, 0),
+                ("(d) Indeks Kuarsa / Silika Termal", rasters.get("silica"), "plasma", 1, 1),
             ]
-            items_1a.extend(_kumpulkan_items_overlay_aktif(
-                gdf_roi, df_float, df_outcrop, df_recon, df_trap,
-                jaringan_alur_dem, jaringan_osm, jalur_lacak,
-                tampilkan_target=tampilkan_target, mode_bintang=True,
-                tampilkan_polygon_shp=tampilkan_polygon_shp, include_lineaments=False,
-            ))
-            _susun_layout_svg_style(
-                fig, bounds, f"Lembar (a) Potensi Emas 4 Kelas — {nama_proyek}", subjudul,
-                _plot_1a, items_1a, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
-                inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
-                nama_project=nama_proyek, judul_project=judul_project,
-                nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
-                tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode,
-                ada_survei=ada_survei, jaringan_osm=jaringan_osm,
-            )
 
-        elif kode == "1b":
-            cmap_kontinu = LinearSegmentedColormap.from_list("gold_pot", ["#2c7bb6", "#7fbc41", "#ffffbf", "#fdae61", "#d7191c"])
+            col_w = pos.width * 0.435
+            row_h = pos.height * 0.405
+            gap_x = pos.width * 0.085
+            gap_y = pos.height * 0.120
+            x0_col0 = pos.x0 + pos.width * 0.025
+            x0_col1 = x0_col0 + col_w + gap_x
+            y0_row1 = pos.y0 + pos.height * 0.045
+            y0_row0 = y0_row1 + row_h + gap_y
 
-            def _plot_1b(ax, v_bounds):
-                _gambar_raster_penuh_main(ax, mpi_raw, v_bounds, cmap_kontinu, vmin=vmin_k, vmax=vmax_k, zorder=1)
-                _plot_lineaments_clip(ax, lineaments, color="#1f2421", label_first="Lineaments / Struktur", zorder=12)
+            for judul_p, arr_p, cmap_p, r_idx, c_idx in specs:
+                px = x0_col0 if c_idx == 0 else x0_col1
+                py = y0_row0 if r_idx == 0 else y0_row1
+                ax_p = fig.add_axes([px, py, col_w, row_h])
+
+                arr_2d = _as_float_2d(arr_p, shape_fallback=mpi_raw.shape)
+                vmin_p, vmax_p = _minmax_aman(arr_2d, 0.0, 1.0)
+                _gambar_raster_penuh_main(ax_p, arr_2d, v_bounds, cmap_p, vmin=vmin_p, vmax=vmax_p, zorder=1)
                 _plot_overlay_target(
-                    ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
+                    ax_p, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
                     tampilkan_target, mode_bintang=True, bounds=v_bounds,
                     tampilkan_polygon_shp=tampilkan_polygon_shp,
                 )
+                _format_graticule_main(ax_p, v_bounds, label_right=False, fontsize=5.6, keep_aspect=True)
+                ax_p.set_anchor("C")
+                ax_p.set_title(judul_p, fontsize=7.6, fontweight="bold", pad=18, loc="center")
 
-            items_1b = _kumpulkan_items_overlay_aktif(
-                gdf_roi, df_float, df_outcrop, df_recon, df_trap,
-                jaringan_alur_dem, jaringan_osm, jalur_lacak,
-                tampilkan_target=tampilkan_target, mode_bintang=True,
+                cm_bar = plt.get_cmap(cmap_p).copy()
+                cm_bar.set_bad("#e2e8f0")
+                sm = ScalarMappable(norm=Normalize(vmin=vmin_p, vmax=vmax_p), cmap=cm_bar)
+                sm.set_array([])
+                cax = fig.add_axes([px + col_w + pos.width * 0.008, py, pos.width * 0.016, row_h])
+                cbar = plt.colorbar(sm, cax=cax)
+                cbar.ax.tick_params(labelsize=5.4)
+                for sp in cax.spines.values():
+                    sp.set_linewidth(0.75)
+                    sp.set_color("#111827")
+
+        items_4 = [
+            {"kind": "star", "color": "#dc2626", "label": "Target Emas"},
+            {"kind": "patch", "color": "#f59e0b", "label": "4 Zona Raster (a–d)"},
+        ]
+        if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
+            items_4.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Batas SHP"})
+
+        _susun_layout_svg_style(
+            fig, bounds, f"{nama_peta_final} — {nama_proyek}", subjudul,
+            _plot_4_panel_grid, items_4,
+            gdf_roi=gdf_roi, gdf_inset=gdf_inset,
+            inset_extent=inset_extent, inset_labels=inset_labels,
+            sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
+            nama_project=nama_proyek, judul_project=judul_project,
+            nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
+            tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode,
+            ada_survei=ada_survei, jaringan_osm=jaringan_osm,
+            skip_main_graticule=True,
+        )
+
+    elif kode in ("1a", "1"):
+        kelas_mpi = np.full_like(mpi_raw, np.nan)
+        valid_m = np.isfinite(mpi_raw)
+        kelas_mpi[valid_m & (mpi_raw < t_low)] = 0
+        kelas_mpi[valid_m & (mpi_raw >= t_low) & (mpi_raw < t_mod)] = 1
+        kelas_mpi[valid_m & (mpi_raw >= t_mod) & (mpi_raw < t_high)] = 2
+        kelas_mpi[valid_m & (mpi_raw >= t_high)] = 3
+        cm_4 = ListedColormap(["#3b78b8", "#8ec657", "#f4e842", "#d73027"])
+
+        def _plot_1a(ax, v_bounds):
+            _gambar_raster_penuh_main(ax, kelas_mpi, v_bounds, cm_4, vmin=0, vmax=3, zorder=1)
+            _plot_overlay_target(
+                ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
+                tampilkan_target, mode_bintang=True, bounds=v_bounds,
                 tampilkan_polygon_shp=tampilkan_polygon_shp,
-                include_lineaments=bool(lineaments), lineament_label="Lineaments",
-            )
-            cbar_1b = {
-                "colors": ["#2c7bb6", "#7fbc41", "#ffffbf", "#fdae61", "#d7191c"],
-                "vmin_label": f"MPI {fmt_id(vmin_k, 2)}",
-                "vmax_label": f"MPI {fmt_id(vmax_k, 2)}",
-            }
-            _susun_layout_svg_style(
-                fig, bounds, f"Lembar (b) Potensi Emas + Lineaments — {nama_proyek}", subjudul,
-                _plot_1b, items_1b, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
-                inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
-                nama_project=nama_proyek, judul_project=judul_project,
-                nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
-                tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_1b, kode_peta=kode,
-                ada_survei=ada_survei, jaringan_osm=jaringan_osm,
             )
 
-        else:
-            key_map = {
-                "2": "mpi", "3": "geo", "5": "struct", "6": "history",
-                "7": "iron", "8": "clay", "9": "silica", "10": "soil", "11": "spi", "12": "dem"
-            }
-            cmap_map = {
-                "2": "turbo", "3": "Set2", "5": "inferno", "6": "viridis",
-                "7": "YlOrRd", "8": "YlOrBr", "9": "plasma", "10": "YlOrBr", "11": "Blues", "12": "terrain"
-            }
-            r_key = key_map.get(kode, "mpi")
-            arr_l = _as_float_2d(rasters.get(r_key, mpi_raw), shape_fallback=mpi_raw.shape)
-            cmap_l = cmap_map.get(kode, "turbo")
-            vmin_l, vmax_l = _minmax_aman(arr_l, 0.0, 1.0)
+        items_1a = [
+            {"kind": "patch", "color": "#3b78b8", "label": f"Sangat Rendah (<{fmt_id(t_low, 2)})"},
+            {"kind": "patch", "color": "#8ec657", "label": f"Rendah ({fmt_id(t_low, 2)}–{fmt_id(t_mod, 2)})"},
+            {"kind": "patch", "color": "#f4e842", "label": f"Tinggi ({fmt_id(t_mod, 2)}–{fmt_id(t_high, 2)})"},
+            {"kind": "patch", "color": "#d73027", "label": f"Sangat Tinggi (≥{fmt_id(t_high, 2)})"},
+        ]
+        items_1a.extend(_kumpulkan_items_overlay_aktif(
+            gdf_roi, df_float, df_outcrop, df_recon, df_trap,
+            jaringan_alur_dem, jaringan_osm, jalur_lacak,
+            tampilkan_target=tampilkan_target, mode_bintang=True,
+            tampilkan_polygon_shp=tampilkan_polygon_shp, include_lineaments=False,
+        ))
+        _susun_layout_svg_style(
+            fig, bounds, f"Lembar (a) Potensi Emas 4 Kelas — {nama_proyek}", subjudul,
+            _plot_1a, items_1a, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
+            inset_extent=inset_extent, inset_labels=inset_labels,
+            sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
+            nama_project=nama_proyek, judul_project=judul_project,
+            nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
+            tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode,
+            ada_survei=ada_survei, jaringan_osm=jaringan_osm,
+        )
 
-            def _plot_lain(ax, v_bounds):
-                _gambar_raster_penuh_main(ax, arr_l, v_bounds, cmap_l, zorder=1)
-                if kode == "12" and np.isfinite(dem_raw).any():
-                    dem_c = np.nan_to_num(dem_raw, nan=_nanmedian_aman(dem_raw))
-                    ax.contour(
-                        np.linspace(left, right, dem_c.shape[1]),
-                        np.linspace(top, bottom, dem_c.shape[0]),
-                        dem_c, levels=14, colors="black", linewidths=0.5, alpha=0.45, zorder=5
-                    )
-                if kode in ("2", "3", "5"):
-                    _plot_lineaments_clip(ax, lineaments, color="#111111", zorder=12)
-                if jaringan_alur_dem and jaringan_alur_dem.get("alur_besar_lon"):
-                    ax.plot(jaringan_alur_dem["alur_besar_lon"], jaringan_alur_dem["alur_besar_lat"], color="#0277bd", lw=1.5, clip_on=True, zorder=9)
-                if jaringan_osm and jaringan_osm.get("jalan_utama_lon"):
-                    ax.plot(jaringan_osm["jalan_utama_lon"], jaringan_osm["jalan_utama_lat"], color="#ffd600", lw=1.4, clip_on=True, zorder=9)
-                if jalur_lacak:
-                    for tr in jalur_lacak:
-                        ax.plot(tr["lons"], tr["lats"], color="#e040fb", lw=1.7, clip_on=True, zorder=10)
-                _plot_overlay_target(
-                    ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
-                    tampilkan_target, mode_bintang=False, bounds=v_bounds,
-                    tampilkan_polygon_shp=tampilkan_polygon_shp,
+    elif kode == "1b":
+        cmap_kontinu = LinearSegmentedColormap.from_list("gold_pot", ["#2c7bb6", "#7fbc41", "#ffffbf", "#fdae61", "#d7191c"])
+
+        def _plot_1b(ax, v_bounds):
+            _gambar_raster_penuh_main(ax, mpi_raw, v_bounds, cmap_kontinu, vmin=vmin_k, vmax=vmax_k, zorder=1)
+            _plot_lineaments_clip(ax, lineaments, color="#1f2421", label_first="Lineaments / Struktur", zorder=12)
+            _plot_overlay_target(
+                ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
+                tampilkan_target, mode_bintang=True, bounds=v_bounds,
+                tampilkan_polygon_shp=tampilkan_polygon_shp,
+            )
+
+        items_1b = _kumpulkan_items_overlay_aktif(
+            gdf_roi, df_float, df_outcrop, df_recon, df_trap,
+            jaringan_alur_dem, jaringan_osm, jalur_lacak,
+            tampilkan_target=tampilkan_target, mode_bintang=True,
+            tampilkan_polygon_shp=tampilkan_polygon_shp,
+            include_lineaments=bool(lineaments), lineament_label="Lineaments",
+        )
+        cbar_1b = {
+            "colors": ["#2c7bb6", "#7fbc41", "#ffffbf", "#fdae61", "#d7191c"],
+            "vmin_label": f"MPI {fmt_id(vmin_k, 2)}",
+            "vmax_label": f"MPI {fmt_id(vmax_k, 2)}",
+        }
+        _susun_layout_svg_style(
+            fig, bounds, f"Lembar (b) Potensi Emas + Lineaments — {nama_proyek}", subjudul,
+            _plot_1b, items_1b, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
+            inset_extent=inset_extent, inset_labels=inset_labels,
+            sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
+            nama_project=nama_proyek, judul_project=judul_project,
+            nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
+            tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_1b, kode_peta=kode,
+            ada_survei=ada_survei, jaringan_osm=jaringan_osm,
+        )
+
+    else:
+        key_map = {
+            "2": "mpi", "3": "geo", "5": "struct", "6": "history",
+            "7": "iron", "8": "clay", "9": "silica", "10": "soil", "11": "spi", "12": "dem"
+        }
+        cmap_map = {
+            "2": "turbo", "3": "Set2", "5": "inferno", "6": "viridis",
+            "7": "YlOrRd", "8": "YlOrBr", "9": "plasma", "10": "YlOrBr", "11": "Blues", "12": "terrain"
+        }
+        r_key = key_map.get(kode, "mpi")
+        arr_l = _as_float_2d(rasters.get(r_key, mpi_raw), shape_fallback=mpi_raw.shape)
+        cmap_l = cmap_map.get(kode, "turbo")
+        vmin_l, vmax_l = _minmax_aman(arr_l, 0.0, 1.0)
+
+        def _plot_lain(ax, v_bounds):
+            _gambar_raster_penuh_main(ax, arr_l, v_bounds, cmap_l, zorder=1)
+            if kode == "12" and np.isfinite(dem_raw).any():
+                dem_c = np.nan_to_num(dem_raw, nan=_nanmedian_aman(dem_raw))
+                ax.contour(
+                    np.linspace(left, right, dem_c.shape[1]),
+                    np.linspace(top, bottom, dem_c.shape[0]),
+                    dem_c, levels=14, colors="black", linewidths=0.5, alpha=0.45, zorder=5
                 )
-
-            cbar_spec = None
-            items_lain = []
-            cm_ref = plt.get_cmap(cmap_l)
-            bar_colors = [cm_ref(x) for x in np.linspace(0.05, 0.95, 7)]
-
-            if kode == "2":
-                cbar_spec = {"colors": bar_colors, "vmin_label": f"MPI {fmt_id(vmin_l, 2)}", "vmax_label": f"MPI {fmt_id(vmax_l, 2)}"}
-                items_lain.append({"kind": "patch", "color": "#d73027", "label": "MPI Tinggi"})
-            elif kode == "3":
-                items_lain = [
-                    {"kind": "patch", "color": "#66c2a5", "label": "Satuan Batuan"},
-                    {"kind": "patch", "color": "#fc8d62", "label": "Zona Alterasi"},
-                ]
-            elif kode == "5":
-                cbar_spec = {"colors": bar_colors, "vmin_label": "Lemah", "vmax_label": "Kuat"}
-                items_lain.append({"kind": "patch", "color": "#fcae12", "label": "Densitas Sesar"})
-            elif kode == "6":
-                cbar_spec = {"colors": bar_colors, "vmin_label": "Batuan Tua", "vmax_label": "Penutup Muda"}
-                items_lain.append({"kind": "patch", "color": "#21918c", "label": "Unit Lahan"})
-            elif kode == "7":
-                cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 2)}", "vmax_label": f"{fmt_id(vmax_l, 2)}"}
-                items_lain.append({"kind": "patch", "color": "#e31a1c", "label": "Indeks Gossan"})
-            elif kode == "8":
-                cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 2)}", "vmax_label": f"{fmt_id(vmax_l, 2)}"}
-                items_lain.append({"kind": "patch", "color": "#b15928", "label": "Alterasi Argilik"})
-            elif kode == "9":
-                cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 2)}", "vmax_label": f"{fmt_id(vmax_l, 2)}"}
-                items_lain.append({"kind": "patch", "color": "#cc4c02", "label": "Indeks Silika"})
-            elif kode == "10":
-                cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 1)}", "vmax_label": f"{fmt_id(vmax_l, 1)}"}
-                items_lain.append({"kind": "patch", "color": "#8c510a", "label": "Struktur Tanah"})
-            elif kode == "11":
-                cbar_spec = {"colors": bar_colors, "vmin_label": "Rendah", "vmax_label": "Tinggi"}
-                items_lain.append({"kind": "patch", "color": "#2171b5", "label": "Jebakan SPI"})
-            elif kode == "12":
-                cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 0)} mdpl", "vmax_label": f"{fmt_id(vmax_l, 0)} mdpl"}
-                items_lain.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Kontur DEM"})
-
-            items_lain.extend(_kumpulkan_items_overlay_aktif(
-                gdf_roi, df_float, df_outcrop, df_recon, df_trap,
-                jaringan_alur_dem, jaringan_osm, jalur_lacak,
-                tampilkan_target=tampilkan_target, mode_bintang=False,
+            if kode in ("2", "3", "5"):
+                _plot_lineaments_clip(ax, lineaments, color="#111111", zorder=12)
+            if jaringan_alur_dem and jaringan_alur_dem.get("alur_besar_lon"):
+                ax.plot(jaringan_alur_dem["alur_besar_lon"], jaringan_alur_dem["alur_besar_lat"], color="#0277bd", lw=1.5, clip_on=True, zorder=9)
+            if jaringan_osm and jaringan_osm.get("jalan_utama_lon"):
+                ax.plot(jaringan_osm["jalan_utama_lon"], jaringan_osm["jalan_utama_lat"], color="#ffd600", lw=1.4, clip_on=True, zorder=9)
+            if jalur_lacak:
+                for tr in jalur_lacak:
+                    ax.plot(tr["lons"], tr["lats"], color="#e040fb", lw=1.7, clip_on=True, zorder=10)
+            _plot_overlay_target(
+                ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
+                tampilkan_target, mode_bintang=False, bounds=v_bounds,
                 tampilkan_polygon_shp=tampilkan_polygon_shp,
-                include_lineaments=(kode in ("2", "3", "5") and bool(lineaments)),
-                lineament_label="Kelurusan Sesar",
-            ))
-
-            _susun_layout_svg_style(
-                fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul,
-                _plot_lain, items_lain, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
-                inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
-                nama_project=nama_proyek, judul_project=judul_project,
-                nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
-                tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode,
-                ada_survei=ada_survei, jaringan_osm=jaringan_osm,
             )
+
+        cbar_spec = None
+        items_lain = []
+        cm_ref = plt.get_cmap(cmap_l)
+        bar_colors = [cm_ref(x) for x in np.linspace(0.05, 0.95, 7)]
+
+        if kode == "2":
+            cbar_spec = {"colors": bar_colors, "vmin_label": f"MPI {fmt_id(vmin_l, 2)}", "vmax_label": f"MPI {fmt_id(vmax_l, 2)}"}
+            items_lain.append({"kind": "patch", "color": "#d73027", "label": "MPI Tinggi"})
+        elif kode == "3":
+            items_lain = [
+                {"kind": "patch", "color": "#66c2a5", "label": "Satuan Batuan"},
+                {"kind": "patch", "color": "#fc8d62", "label": "Zona Alterasi"},
+            ]
+        elif kode == "5":
+            cbar_spec = {"colors": bar_colors, "vmin_label": "Lemah", "vmax_label": "Kuat"}
+            items_lain.append({"kind": "patch", "color": "#fcae12", "label": "Densitas Sesar"})
+        elif kode == "6":
+            cbar_spec = {"colors": bar_colors, "vmin_label": "Batuan Tua", "vmax_label": "Penutup Muda"}
+            items_lain.append({"kind": "patch", "color": "#21918c", "label": "Unit Lahan"})
+        elif kode == "7":
+            cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 2)}", "vmax_label": f"{fmt_id(vmax_l, 2)}"}
+            items_lain.append({"kind": "patch", "color": "#e31a1c", "label": "Indeks Gossan"})
+        elif kode == "8":
+            cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 2)}", "vmax_label": f"{fmt_id(vmax_l, 2)}"}
+            items_lain.append({"kind": "patch", "color": "#b15928", "label": "Alterasi Argilik"})
+        elif kode == "9":
+            cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 2)}", "vmax_label": f"{fmt_id(vmax_l, 2)}"}
+            items_lain.append({"kind": "patch", "color": "#cc4c02", "label": "Indeks Silika"})
+        elif kode == "10":
+            cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 1)}", "vmax_label": f"{fmt_id(vmax_l, 1)}"}
+            items_lain.append({"kind": "patch", "color": "#8c510a", "label": "Struktur Tanah"})
+        elif kode == "11":
+            cbar_spec = {"colors": bar_colors, "vmin_label": "Rendah", "vmax_label": "Tinggi"}
+            items_lain.append({"kind": "patch", "color": "#2171b5", "label": "Jebakan SPI"})
+        elif kode == "12":
+            cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 0)} mdpl", "vmax_label": f"{fmt_id(vmax_l, 0)} mdpl"}
+            items_lain.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Kontur DEM"})
+
+        items_lain.extend(_kumpulkan_items_overlay_aktif(
+            gdf_roi, df_float, df_outcrop, df_recon, df_trap,
+            jaringan_alur_dem, jaringan_osm, jalur_lacak,
+            tampilkan_target=tampilkan_target, mode_bintang=False,
+            tampilkan_polygon_shp=tampilkan_polygon_shp,
+            include_lineaments=(kode in ("2", "3", "5") and bool(lineaments)),
+            lineament_label="Kelurusan Sesar",
+        ))
+
+        _susun_layout_svg_style(
+            fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul,
+            _plot_lain, items_lain, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
+            inset_extent=inset_extent, inset_labels=inset_labels,
+            sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
+            nama_project=nama_proyek, judul_project=judul_project,
+            nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
+            tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode,
+            ada_survei=ada_survei, jaringan_osm=jaringan_osm,
+        )
 
     buf = io.BytesIO()
     fig.savefig(buf, format=format_file, dpi=dpi, facecolor="white")
