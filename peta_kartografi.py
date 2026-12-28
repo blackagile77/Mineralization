@@ -10,7 +10,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap, LinearSegmentedColormap
-from matplotlib.patches import Circle, Polygon, Rectangle
+from matplotlib.patches import Polygon, Rectangle
 from matplotlib.ticker import FuncFormatter
 
 from gee_engine import ekstrak_lineament_hough, hitung_ambang_zonasi_mpi
@@ -360,67 +360,58 @@ def _render_metadata_blocks(fig, ax, blocks, pad_x=0.04, top_y=0.96, bot_y=0.04,
 
 
 def _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str):
-    """Kompas mata angin estetik, skala batang 4-segmen, dan deskripsi singkat di dalam kotak skala."""
+    """Kompas mata angin bersih tanpa tabrakan, skala batang proporsional, dan info singkat."""
     ax_scale.set_xlim(0, 1)
     ax_scale.set_ylim(0, 1)
 
-    # Arah mata angin (kompas bintang 4-arah + cincin luar + panah Utara)
-    cx_n, cy_n = 0.50, 0.74
-    r_ring = 0.145
-    r_tip = 0.180
-    r_wing = 0.042
+    # 1. Arah mata angin Utara (panah lancip 2-sisi + garis salib tipis di pangkal, tanpa sayap menabrak)
+    cx_n = 0.50
+    y_base = 0.67
+    y_tip = 0.87
+    half_w = 0.055
 
-    ax_scale.add_patch(Circle(
-        (cx_n, cy_n), radius=r_ring,
-        facecolor="#F8FAFC", edgecolor="#64748B", linewidth=0.7, zorder=3
-    ))
-    ax_scale.add_patch(Polygon(
-        [
-            [cx_n - r_ring * 0.96, cy_n],
-            [cx_n, cy_n + r_wing * 0.85],
-            [cx_n + r_ring * 0.96, cy_n],
-            [cx_n, cy_n - r_ring * 0.92],
-        ],
-        closed=True, facecolor="#E2E8F0", edgecolor="#334155", linewidth=0.55, zorder=4
-    ))
-    ax_scale.add_patch(Polygon(
-        [[cx_n, cy_n + r_tip], [cx_n - r_wing * 1.25, cy_n], [cx_n, cy_n + r_wing * 0.35]],
-        closed=True, facecolor="#111827", edgecolor="#111827", linewidth=0.55, zorder=5
-    ))
-    ax_scale.add_patch(Polygon(
-        [[cx_n, cy_n + r_tip], [cx_n + r_wing * 1.25, cy_n], [cx_n, cy_n + r_wing * 0.35]],
-        closed=True, facecolor="#FFFFFF", edgecolor="#111827", linewidth=0.55, zorder=5
-    ))
-    ax_scale.text(cx_n, cy_n + r_tip + 0.02, "N", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="#111827", zorder=6)
-    ax_scale.text(cx_n - r_ring - 0.03, cy_n, "W", ha="right", va="center", fontsize=5.0, fontweight="bold", color="#475569", zorder=6)
-    ax_scale.text(cx_n + r_ring + 0.03, cy_n, "E", ha="left", va="center", fontsize=5.0, fontweight="bold", color="#475569", zorder=6)
-    ax_scale.text(cx_n, cy_n - r_ring - 0.02, "S", ha="center", va="top", fontsize=4.8, color="#64748B", zorder=6)
+    ax_scale.plot([cx_n - 0.11, cx_n + 0.11], [y_base, y_base], color="#475569", lw=0.7, zorder=3)
+    ax_scale.plot([cx_n, cx_n], [y_base - 0.045, y_tip], color="#111827", lw=0.75, zorder=3)
 
-    # Skala batang
+    ax_scale.add_patch(Polygon(
+        [[cx_n, y_tip], [cx_n - half_w, y_base], [cx_n, y_base + 0.025]],
+        closed=True, facecolor="#111827", edgecolor="#111827", lw=0.65, zorder=5
+    ))
+    ax_scale.add_patch(Polygon(
+        [[cx_n, y_tip], [cx_n + half_w, y_base], [cx_n, y_base + 0.025]],
+        closed=True, facecolor="#FFFFFF", edgecolor="#111827", lw=0.65, zorder=5
+    ))
+    ax_scale.text(cx_n, y_tip + 0.025, "N", ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#111827", zorder=6)
+
+    # 2. Skala batang proporsional (lebih ramping & berjarak dari panah)
     vx0, vx1, vy0, vy1 = view_bounds
     lat_mid = 0.5 * (vy0 + vy1)
     km_per_deg = max(111.32 * np.cos(np.radians(lat_mid)), 1e-5)
     lebar_km = (vx1 - vx0) * km_per_deg
     skala_km = min([0.2, 0.5, 1, 2, 5, 10, 20], key=lambda k: abs(k - lebar_km * 0.35))
 
-    x0, w_bar, y_bar, h_bar = 0.10, 0.80, 0.35, 0.088
-    for i in range(4):
+    x0, w_bar, y_bar, h_bar = 0.17, 0.66, 0.34, 0.068
+    n_seg = 4
+    seg_w = w_bar / n_seg
+    for i in range(n_seg):
         ax_scale.add_patch(Rectangle(
-            (x0 + i * w_bar / 4, y_bar), w_bar / 4, h_bar,
-            facecolor=("black" if i % 2 == 0 else "white"), edgecolor="black", lw=0.72, zorder=5
+            (x0 + i * seg_w, y_bar), seg_w, h_bar,
+            facecolor=("#111827" if i % 2 == 0 else "#FFFFFF"),
+            edgecolor="#111827", lw=0.7, zorder=5
         ))
-    for i in range(5):
-        xk = x0 + i * w_bar / 4
-        ax_scale.plot([xk, xk], [y_bar - 0.02, y_bar + h_bar + 0.02], color="#111827", lw=0.65, zorder=6)
+    for i in range(n_seg + 1):
+        xk = x0 + i * seg_w
+        ax_scale.plot([xk, xk], [y_bar - 0.018, y_bar + h_bar + 0.018], color="#111827", lw=0.6, zorder=6)
 
     mid_val = skala_km / 2.0
-    ax_scale.text(x0, y_bar + h_bar + 0.038, "0", ha="center", fontsize=6.0, color="#111827")
-    ax_scale.text(x0 + w_bar / 2, y_bar + h_bar + 0.038, fmt_id(mid_val, 1 if (skala_km % 2 != 0) else 0), ha="center", fontsize=6.0, color="#111827")
-    ax_scale.text(x0 + w_bar, y_bar + h_bar + 0.038, f"{fmt_id(skala_km, 1 if skala_km < 1 else 0)} km", ha="center", fontsize=6.0, fontweight="bold", color="#111827")
+    mid_str = fmt_id(mid_val, 1 if (mid_val % 1 != 0) else 0)
+    end_str = f"{fmt_id(skala_km, 1 if skala_km < 1 else 0)} km"
+    ax_scale.text(x0, y_bar + h_bar + 0.036, "0", ha="center", va="bottom", fontsize=5.6, color="#111827")
+    ax_scale.text(x0 + w_bar * 0.5, y_bar + h_bar + 0.036, mid_str, ha="center", va="bottom", fontsize=5.6, color="#111827")
+    ax_scale.text(x0 + w_bar, y_bar + h_bar + 0.036, end_str, ha="center", va="bottom", fontsize=5.6, fontweight="bold", color="#111827")
 
-    # Deskripsi singkat skala & sistem koordinat
-    ax_scale.plot([0.12, 0.88], [0.275, 0.275], color="#CBD5E1", lw=0.55)
-    ax_scale.text(0.5, 0.185, f"Skala: {rasio_str}", ha="center", va="center", fontsize=7.0, fontweight="bold", color="#111827")
+    # 3. Rasio skala & deskripsi proyeksi singkat
+    ax_scale.text(0.5, 0.195, f"Skala: {rasio_str}", ha="center", va="center", fontsize=6.8, fontweight="bold", color="#111827")
     ax_scale.text(0.5, 0.065, "WGS 84 · Grid Geografis", ha="center", va="center", fontsize=4.8, color="#475569")
 
 
@@ -720,6 +711,7 @@ def _susun_layout_svg_style(
     nama_project=None, judul_project=None, nama_peta=None, alamat_lengkap=None,
     tampilkan_polygon_shp=True,
 ):
+    """Layout atlas gaya PDF: raster analisis GEE mengisi penuh 100% bingkai sampai margin koordinat."""
     view_bounds = _normalize_bounds(bounds)
     fig_w, fig_h = fig.get_size_inches()
 
