@@ -69,30 +69,60 @@ CMAP_MAP_REGULASI = {
     "18": "tab20",
 }
 
+WARNA_KAWASAN_HUTAN = {
+    "hl": "#2e7d32",      # Hutan Lindung
+    "hpt": "#8bc34a",     # Hutan Produksi Terbatas
+    "hp": "#c0ca33",      # Hutan Produksi Tetap
+    "hpk": "#dce775",     # Hutan Produksi Konversi
+    "ca": "#6a1b9a",      # Cagar Alam
+    "sm": "#8e24aa",      # Suaka Margasatwa
+    "tn": "#4a148c",      # Taman Nasional
+    "twa": "#ab47bc",     # Taman Wisata Alam
+    "apl": "#f5f5f5",     # Areal Penggunaan Lain
+}
+
+PALET_REGULASI_LIST = {
+    "13": ListedColormap(["#2e7d32", "#8bc34a", "#c0ca33", "#6a1b9a", "#f5f5f5"]),
+    "14": ListedColormap(["#f5f5f5", "#e0e0e0", "#bcaaa4", "#90a4ae"]),
+    "15": ListedColormap(["#0288d1", "#81d4fa", "#e1f5fe"]),
+    "16": ListedColormap(["#d84315", "#ff8a65", "#fbe9e7"]),
+    "17": ListedColormap(["#6a1b9a", "#ba68c8", "#f3e5f5"]),
+    "18": ListedColormap(["#fbc02d", "#66bb6a", "#29b6f6", "#ef5350", "#8d6e63"]),
+}
+
 LEGENDA_REGULASI = {
     "13": [
-        {"kind": "patch", "color": "#1b5e20", "label": "Hutan Lindung / Konservasi"},
-        {"kind": "patch", "color": "#66bb6a", "label": "Hutan Produksi (HP/HPT)"},
+        {"kind": "patch", "color": "#2e7d32", "label": "Hutan Lindung (HL)"},
+        {"kind": "patch", "color": "#8bc34a", "label": "Hutan Produksi Terbatas (HPT)"},
+        {"kind": "patch", "color": "#c0ca33", "label": "Hutan Produksi (HP/HPK)"},
+        {"kind": "patch", "color": "#6a1b9a", "label": "Kawasan Konservasi"},
+        {"kind": "patch", "color": "#f5f5f5", "label": "APL / Luar Kawasan"},
     ],
     "14": [
-        {"kind": "patch", "color": "#f4a261", "label": "APL / Area Sekitar"},
-        {"kind": "patch", "color": "#90be6d", "label": "Tutupan / Penggunaan Lain"},
+        {"kind": "patch", "color": "#f5f5f5", "label": "APL / Area Sekitar"},
+        {"kind": "patch", "color": "#e0e0e0", "label": "Tutupan / Penggunaan Lain"},
+        {"kind": "patch", "color": "#bcaaa4", "label": "Zona Penyangga"},
     ],
     "15": [
         {"kind": "patch", "color": "#0288d1", "label": "Indikasi PIAPS"},
-        {"kind": "patch", "color": "#b3e5fc", "label": "Non-PIAPS / Buffer"},
+        {"kind": "patch", "color": "#81d4fa", "label": "Zona Terkait PIAPS"},
+        {"kind": "patch", "color": "#e1f5fe", "label": "Non-PIAPS / Buffer"},
     ],
     "16": [
         {"kind": "patch", "color": "#d84315", "label": "Indikasi PIPPIB"},
-        {"kind": "patch", "color": "#ffccbc", "label": "Luar PIPPIB"},
+        {"kind": "patch", "color": "#ff8a65", "label": "Revisi / Penyesuaian"},
+        {"kind": "patch", "color": "#fbe9e7", "label": "Luar PIPPIB"},
     ],
     "17": [
         {"kind": "patch", "color": "#6a1b9a", "label": "Usulan / Kawasan PPTPKH"},
-        {"kind": "patch", "color": "#e1bee7", "label": "Zona Penyangga"},
+        {"kind": "patch", "color": "#ba68c8", "label": "Pertimbangan Teknis"},
+        {"kind": "patch", "color": "#f3e5f5", "label": "Zona Penyangga"},
     ],
     "18": [
-        {"kind": "patch", "color": "#fbc02d", "label": "Pola Ruang RTRW"},
-        {"kind": "patch", "color": "#455a64", "label": "Batas Zona / NAMOBJ"},
+        {"kind": "patch", "color": "#fbc02d", "label": "Kawasan Budidaya / RTRW"},
+        {"kind": "patch", "color": "#66bb6a", "label": "Kawasan Lindung / RTRW"},
+        {"kind": "patch", "color": "#29b6f6", "label": "Badan Air / Sempadan"},
+        {"kind": "patch", "color": "#ef5350", "label": "Zona Khusus / KSN"},
     ],
 }
 
@@ -1463,6 +1493,28 @@ def _kumpulkan_items_overlay_aktif(
     return items
 
 
+def _warna_dari_atribut_regulasi(val, kode: str):
+    s = str(val or "").strip().lower()
+    if kode == "13":
+        if "lindung" in s or s == "hl":
+            return WARNA_KAWASAN_HUTAN["hl"]
+        if "produksi terbatas" in s or s == "hpt":
+            return WARNA_KAWASAN_HUTAN["hpt"]
+        if "konversi" in s or s == "hpk":
+            return WARNA_KAWASAN_HUTAN["hpk"]
+        if "produksi" in s or s == "hp":
+            return WARNA_KAWASAN_HUTAN["hp"]
+        if any(k in s for k in ("konservasi", "cagar", "suaka", "taman", "ca", "sm", "tn", "twa")):
+            return WARNA_KAWASAN_HUTAN["ca"]
+        if "apl" in s or "penggunaan lain" in s:
+            return WARNA_KAWASAN_HUTAN["apl"]
+    cmap = PALET_REGULASI_LIST.get(kode)
+    if cmap is not None:
+        idx = abs(hash(s)) % max(cmap.N, 1)
+        return cmap(idx)
+    return "#90a4ae"
+
+
 def _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds):
     if not isinstance(layers_vektor, dict):
         return False
@@ -1479,19 +1531,16 @@ def _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds):
         gdf_clip = gdf_layer
 
     kol_nama = next(
-        (c for c in ("namobj", "NAMOBJ", "fungsi_kws", "keterangan", "kelas", "nama") if c in gdf_clip.columns),
+        (c for c in ("namobj", "NAMOBJ", "fungsi_kws", "fungsikws", "keterangan", "kelas", "nama") if c in gdf_clip.columns),
         None,
     )
     if kol_nama:
-        gdf_clip.plot(
-            ax=ax, column=kol_nama, categorical=True,
-            alpha=0.45, edgecolor="#111827", linewidth=0.80, zorder=4
-        )
+        for val, grp in gdf_clip.groupby(kol_nama, dropna=False):
+            warna = _warna_dari_atribut_regulasi(val, kode)
+            grp.plot(ax=ax, facecolor=warna, alpha=0.72, edgecolor="#111827", linewidth=0.85, zorder=4)
     else:
-        gdf_clip.plot(
-            ax=ax, facecolor="#f59e0b", alpha=0.35,
-            edgecolor="#111827", linewidth=0.85, zorder=4
-        )
+        warna = _warna_dari_atribut_regulasi("", kode)
+        gdf_clip.plot(ax=ax, facecolor=warna, alpha=0.55, edgecolor="#111827", linewidth=0.90, zorder=4)
     return True
 
 
@@ -1700,22 +1749,36 @@ def render_peta_pilihan(
             **CMAP_MAP_REGULASI,
         }
         r_key = key_map.get(kode, "mpi")
-        if kode in KEY_MAP_REGULASI and rasters.get(r_key) is None:
-            fb_key = FALLBACK_KEY_REGULASI.get(kode, "geo")
-            arr_l = _as_float_2d(rasters.get(fb_key, mpi_raw), shape_fallback=mpi_raw.shape)
+        is_regulasi = kode in KEY_MAP_REGULASI
+        raster_reg_ada = is_regulasi and (rasters.get(r_key) is not None)
+
+        if is_regulasi:
+            arr_l = _as_float_2d(rasters.get(r_key), shape_fallback=mpi_raw.shape) if raster_reg_ada else None
         else:
             arr_l = _as_float_2d(rasters.get(r_key, mpi_raw), shape_fallback=mpi_raw.shape)
-        cmap_l = cmap_map.get(kode, "turbo")
-        vmin_l, vmax_l = _minmax_aman(arr_l, 0.0, 1.0)
+
+        cmap_l = PALET_REGULASI_LIST.get(kode, cmap_map.get(kode, "turbo"))
+        vmin_l, vmax_l = _minmax_aman(arr_l, 0.0, 1.0) if arr_l is not None else (0.0, 1.0)
 
         def _plot_lain(ax, v_bounds):
-            has_vektor = kode in KEY_MAP_REGULASI and _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds)
-            if not has_vektor:
-                _gambar_raster_penuh_main(ax, arr_l, v_bounds, cmap_l, zorder=1)
+            ax.set_facecolor("#f1f5f9" if is_regulasi else "#ffffff")
+            if is_regulasi:
+                has_vektor = _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds)
+                if raster_reg_ada:
+                    _gambar_raster_penuh_main(ax, arr_l, v_bounds, cmap_l, zorder=1 if not has_vektor else 0)
+                    if has_vektor:
+                        ax.images[-1].set_alpha(0.25)
+                elif not has_vektor:
+                    ax.text(
+                        0.5 * (left + right), 0.5 * (bottom + top),
+                        "Layer SIGAP / SHP belum dimuat\n(hubungkan layers_vektor di app.py)",
+                        ha="center", va="center", fontsize=9.0, fontweight="bold",
+                        color="#334155",
+                        bbox=dict(boxstyle="round,pad=0.45", fc="#fef9c3", ec="#9a6b2f", lw=0.9, alpha=0.95),
+                        zorder=11,
+                    )
             else:
-                _gambar_raster_penuh_main(ax, arr_l, v_bounds, cmap_l, zorder=0)
-                ax.images[-1].set_alpha(0.22)
-                _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds)
+                _gambar_raster_penuh_main(ax, arr_l, v_bounds, cmap_l, zorder=1)
 
             if kode == "12" and np.isfinite(dem_raw).any():
                 dem_c = np.nan_to_num(dem_raw, nan=_nanmedian_aman(dem_raw))
@@ -1741,7 +1804,7 @@ def render_peta_pilihan(
 
         cbar_spec = None
         items_lain = []
-        cm_ref = plt.get_cmap(cmap_l)
+        cm_ref = cmap_l if hasattr(cmap_l, "colors") else plt.get_cmap(cmap_l)
         bar_colors = [cm_ref(x) for x in np.linspace(0.05, 0.95, 7)]
 
         if kode == "2":
