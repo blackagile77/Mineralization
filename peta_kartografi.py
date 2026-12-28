@@ -847,64 +847,75 @@ def _style_panel_box(ax, lw=1.3, facecolor="#ffffff"):
 
 
 def _gambar_legenda_manual(ax, legend_items, colorbar_spec=None):
+    """
+    Menggambar kotak Keterangan dengan format 1 poin / 1 nama per baris,
+    font diperbesar dan diperjelas, serta mini colorbar opsional di bagian atas.
+    """
     _style_panel_box(ax, lw=1.3)
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
-    ax.text(0.05, 0.945, "Keterangan", fontsize=7.6, fontweight="bold", va="top", ha="left", color="#111827")
+    ax.text(
+        0.045, 0.955, "Keterangan",
+        fontsize=8.4, fontweight="bold", fontfamily="DejaVu Sans",
+        va="top", ha="left", color="#0f172a"
+    )
 
     items = list(legend_items or [])
     has_cbar = isinstance(colorbar_spec, dict) and bool(colorbar_spec.get("colors"))
 
     if has_cbar:
-        cbar_y0, cbar_h = 0.75, 0.072
+        cbar_y0, cbar_h = 0.77, 0.068
         colors = colorbar_spec["colors"]
         cmap_bar = LinearSegmentedColormap.from_list("leg_cbar", colors, N=128)
         grad = np.linspace(0, 1, 128)[None, :]
-        ax.imshow(grad, extent=[0.05, 0.95, cbar_y0, cbar_y0 + cbar_h], cmap=cmap_bar, aspect="auto", zorder=3)
-        ax.add_patch(Rectangle((0.05, cbar_y0), 0.90, cbar_h, fill=False, edgecolor="#111827", lw=0.6, zorder=4))
+        ax.imshow(grad, extent=[0.045, 0.955, cbar_y0, cbar_y0 + cbar_h], cmap=cmap_bar, aspect="auto", zorder=3)
+        ax.add_patch(Rectangle((0.045, cbar_y0), 0.91, cbar_h, fill=False, edgecolor="#0f172a", lw=0.65, zorder=4))
         lbl_min = str(colorbar_spec.get("vmin_label", "Rendah"))
         lbl_max = str(colorbar_spec.get("vmax_label", "Tinggi"))
         lbl_mid = colorbar_spec.get("vmid_label")
-        ax.text(0.05, cbar_y0 - 0.022, lbl_min, fontsize=5.1, ha="left", va="top", color="#334155")
+        ax.text(0.045, cbar_y0 - 0.025, lbl_min, fontsize=5.8, fontfamily="DejaVu Sans", ha="left", va="top", color="#1e293b")
         if lbl_mid:
-            ax.text(0.50, cbar_y0 - 0.022, str(lbl_mid), fontsize=5.1, ha="center", va="top", color="#334155")
-        ax.text(0.95, cbar_y0 - 0.022, lbl_max, fontsize=5.1, ha="right", va="top", color="#334155")
-        top_y = 0.635
-        bot_y = 0.045
+            ax.text(0.50, cbar_y0 - 0.025, str(lbl_mid), fontsize=5.8, fontfamily="DejaVu Sans", ha="center", va="top", color="#1e293b")
+        ax.text(0.955, cbar_y0 - 0.025, lbl_max, fontsize=5.8, fontfamily="DejaVu Sans", ha="right", va="top", color="#1e293b")
+        top_y = 0.655
+        bot_y = 0.035
     else:
-        top_y = 0.84
-        bot_y = 0.045
+        top_y = 0.855
+        bot_y = 0.035
 
     if not items:
         return
 
-    max_items = 7 if has_cbar else 8
+    max_items = 6 if has_cbar else 8
     shown = items[:max_items]
     avail = max(top_y - bot_y, 0.12)
     step = avail / max(len(shown), 1)
-    fs = 5.6 if len(shown) >= 6 else 6.1
+    fs = 7.6 if len(shown) <= 5 else (7.1 if len(shown) <= 7 else 6.7)
 
     for i, item in enumerate(shown):
-        y = top_y - (i + 0.45) * step
+        y = top_y - (i + 0.5) * step
         kind = item.get("kind", "patch")
         color = item.get("color", "#3b78b8")
-        label = str(item.get("label", ""))
+        label = " ".join(str(item.get("label", "")).split()).strip()
 
         if kind == "star":
-            ax.scatter([0.115], [y], marker="*", s=78, facecolor=color, edgecolor="#111827", lw=0.55, zorder=5)
+            ax.scatter([0.105], [y], marker="*", s=95, facecolor=color, edgecolor="#0f172a", lw=0.65, zorder=5)
         elif kind == "line":
             ls = item.get("linestyle", "-")
-            ax.plot([0.05, 0.18], [y, y], color=color, lw=1.65, linestyle=ls, zorder=5)
+            ax.plot([0.045, 0.165], [y, y], color=color, lw=2.0, linestyle=ls, zorder=5)
         elif kind == "marker":
             mk = item.get("marker", "^")
-            ec = item.get("edgecolor", "white")
-            ax.scatter([0.115], [y], marker=mk, s=44, facecolor=color, edgecolor=ec, lw=0.55, zorder=5)
+            ec = item.get("edgecolor", "#0f172a")
+            ax.scatter([0.105], [y], marker=mk, s=54, facecolor=color, edgecolor=ec, lw=0.65, zorder=5)
         else:
-            sym_h = min(0.058, step * 0.46)
-            ax.add_patch(Rectangle((0.05, y - sym_h * 0.5), 0.13, sym_h, facecolor=color, edgecolor="#111827", lw=0.55))
+            sym_h = min(0.068, step * 0.56)
+            ax.add_patch(Rectangle((0.045, y - sym_h * 0.5), 0.12, sym_h, facecolor=color, edgecolor="#0f172a", lw=0.65))
 
-        wrapped = "\n".join(textwrap.wrap(label, width=32))
-        ax.text(0.215, y, wrapped, fontsize=fs, va="center", ha="left", color="#111827", linespacing=1.08)
+        ax.text(
+            0.195, y, label,
+            fontsize=fs, fontweight="medium", fontfamily="DejaVu Sans",
+            va="center", ha="left", color="#0f172a", clip_on=True
+        )
 
 
 def _gambar_mini_map_pdf_style(
@@ -1150,24 +1161,24 @@ def _susun_layout_svg_style(
     _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str)
 
     _gambar_mini_map_pdf_style(
-        fig, [rx, 0.408, rw, 0.245], view_bounds,
+        fig, [rx, 0.418, rw, 0.235], view_bounds,
         gdf_roi=gdf_roi, gdf_inset=gdf_inset,
         inset_extent=inset_extent, inset_labels=inset_labels,
         tampilkan_polygon_shp=tampilkan_polygon_shp,
     )
 
-    ax_leg = fig.add_axes([rx, 0.236, rw, 0.172])
+    ax_leg = fig.add_axes([rx, 0.224, rw, 0.194])
     _gambar_legenda_manual(ax_leg, legend_items, colorbar_spec=colorbar_spec)
 
     sumber_teks = _sumber_peta_otomatis(kode_peta, sumber_peta)
-    ax_src = fig.add_axes([rx, 0.104, rw, 0.132])
+    ax_src = fig.add_axes([rx, 0.104, rw, 0.120])
     _style_panel_box(ax_src, lw=1.3)
     ax_src.set_xlim(0, 1)
     ax_src.set_ylim(0, 1)
-    ax_src.text(0.05, 0.92, "SUMBER PETA:", fontsize=5.9, fontweight="bold", style="italic", va="top", clip_on=True)
+    ax_src.text(0.05, 0.92, "SUMBER PETA:", fontsize=6.1, fontweight="bold", style="italic", va="top", clip_on=True)
     _fit_text_in_box(
         fig, ax_src, sumber_teks, 0.05, 0.78, 0.90, 0.72,
-        max_fontsize=5.4, min_fontsize=4.2, max_lines=6, ha="left", va="top", linespacing=1.14
+        max_fontsize=5.5, min_fontsize=4.3, max_lines=6, ha="left", va="top", linespacing=1.14
     )
 
     ax_foot = fig.add_axes([rx, 0.045, rw, 0.059])
@@ -1196,31 +1207,31 @@ def _kumpulkan_items_overlay_aktif(
                 else _df_titik_valid(df_recon, "lon", "lat")
             )
             if pts:
-                items.append({"kind": "star", "color": "#dc2626", "label": "Target Mineralisasi Emas"})
+                items.append({"kind": "star", "color": "#dc2626", "label": "Target Emas"})
         else:
             if has_float:
                 if _df_titik_valid(df_outcrop, "lon_target", "lat_target"):
-                    items.append({"kind": "marker", "marker": "^", "color": "#ff1744", "label": "Target Primer (Singkapan)"})
+                    items.append({"kind": "marker", "marker": "^", "color": "#ff1744", "label": "Target Primer"})
                 if _df_titik_valid(df_float, "lon", "lat", ("id", "kode")):
-                    items.append({"kind": "marker", "marker": "o", "color": "#00e5ff", "edgecolor": "#111827", "label": "Sampel Float / Lapangan"})
+                    items.append({"kind": "marker", "marker": "o", "color": "#00e5ff", "edgecolor": "#111827", "label": "Sampel Float"})
             else:
                 if _df_titik_valid(df_recon, "lon", "lat"):
-                    items.append({"kind": "marker", "marker": "^", "color": "#ff1744", "label": "Titik Rekon / Target Primer"})
+                    items.append({"kind": "marker", "marker": "^", "color": "#ff1744", "label": "Target Primer"})
                 if _df_titik_valid(df_trap, "lon", "lat"):
-                    items.append({"kind": "marker", "marker": "o", "color": "#00e5ff", "edgecolor": "#111827", "label": "Titik Jebakan Aluvial"})
+                    items.append({"kind": "marker", "marker": "o", "color": "#00e5ff", "edgecolor": "#111827", "label": "Jebakan Aluvial"})
 
     if include_lineaments:
         items.append({"kind": "line", "color": "#1f2421", "linestyle": (0, (4, 2)), "label": lineament_label})
 
     if jaringan_alur_dem and jaringan_alur_dem.get("alur_besar_lon"):
-        items.append({"kind": "line", "color": "#0277bd", "linestyle": "-", "label": "Alur Sungai / Drainase (DEM)"})
+        items.append({"kind": "line", "color": "#0277bd", "linestyle": "-", "label": "Alur Sungai DEM"})
     if jaringan_osm and jaringan_osm.get("jalan_utama_lon"):
-        items.append({"kind": "line", "color": "#ffd600", "linestyle": "-", "label": "Akses Jalan Utama (OSM)"})
+        items.append({"kind": "line", "color": "#ffd600", "linestyle": "-", "label": "Jalan Utama OSM"})
     if jalur_lacak:
-        items.append({"kind": "line", "color": "#e040fb", "linestyle": "-", "label": "Jalur Lintasan Survei"})
+        items.append({"kind": "line", "color": "#e040fb", "linestyle": "-", "label": "Jalur Survei"})
 
     if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
-        items.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Batas Polygon SHP"})
+        items.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Batas SHP"})
     return items
 
 
@@ -1322,10 +1333,10 @@ def render_peta_pilihan(
                 )
 
             items_1a = [
-                {"kind": "patch", "color": "#3b78b8", "label": f"Sangat Rendah (< {fmt_id(t_low, 3)})"},
-                {"kind": "patch", "color": "#8ec657", "label": f"Rendah ({fmt_id(t_low, 3)}–{fmt_id(t_mod, 3)})"},
-                {"kind": "patch", "color": "#f4e842", "label": f"Tinggi ({fmt_id(t_mod, 3)}–{fmt_id(t_high, 3)})"},
-                {"kind": "patch", "color": "#d73027", "label": f"Sangat Tinggi (≥ {fmt_id(t_high, 3)})"},
+                {"kind": "patch", "color": "#3b78b8", "label": f"Sangat Rendah (<{fmt_id(t_low, 2)})"},
+                {"kind": "patch", "color": "#8ec657", "label": f"Rendah ({fmt_id(t_low, 2)}–{fmt_id(t_mod, 2)})"},
+                {"kind": "patch", "color": "#f4e842", "label": f"Tinggi ({fmt_id(t_mod, 2)}–{fmt_id(t_high, 2)})"},
+                {"kind": "patch", "color": "#d73027", "label": f"Sangat Tinggi (≥{fmt_id(t_high, 2)})"},
             ]
             items_1a.extend(_kumpulkan_items_overlay_aktif(
                 gdf_roi, df_float, df_outcrop, df_recon, df_trap,
@@ -1360,12 +1371,12 @@ def render_peta_pilihan(
                 jaringan_alur_dem, jaringan_osm, jalur_lacak,
                 tampilkan_target=tampilkan_target, mode_bintang=True,
                 tampilkan_polygon_shp=tampilkan_polygon_shp,
-                include_lineaments=bool(lineaments), lineament_label="Kelurusan Struktur (Lineaments)",
+                include_lineaments=bool(lineaments), lineament_label="Lineaments",
             )
             cbar_1b = {
                 "colors": ["#2c7bb6", "#7fbc41", "#ffffbf", "#fdae61", "#d7191c"],
-                "vmin_label": f"MPI {fmt_id(vmin_k, 3)}",
-                "vmax_label": f"MPI {fmt_id(vmax_k, 3)}",
+                "vmin_label": f"MPI {fmt_id(vmin_k, 2)}",
+                "vmax_label": f"MPI {fmt_id(vmax_k, 2)}",
             }
             _susun_layout_svg_style(
                 fig, bounds, f"Lembar (b) Potensi Emas + Lineaments — {nama_proyek}", subjudul,
@@ -1422,36 +1433,36 @@ def render_peta_pilihan(
 
             if kode == "2":
                 cbar_spec = {"colors": bar_colors, "vmin_label": f"MPI {fmt_id(vmin_l, 2)}", "vmax_label": f"MPI {fmt_id(vmax_l, 2)}"}
-                items_lain.append({"kind": "patch", "color": "#d73027", "label": "Zona MPI Tinggi (Prioritas)"})
+                items_lain.append({"kind": "patch", "color": "#d73027", "label": "MPI Tinggi"})
             elif kode == "3":
                 items_lain = [
-                    {"kind": "patch", "color": "#66c2a5", "label": "Satuan Batuan / Litologi Dominan"},
-                    {"kind": "patch", "color": "#fc8d62", "label": "Kontak / Zona Alterasi Satelit"},
+                    {"kind": "patch", "color": "#66c2a5", "label": "Satuan Batuan"},
+                    {"kind": "patch", "color": "#fc8d62", "label": "Zona Alterasi"},
                 ]
             elif kode == "5":
-                cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 2)} (Lemah)", "vmax_label": f"{fmt_id(vmax_l, 2)} (Kuat)"}
-                items_lain.append({"kind": "patch", "color": "#fcae12", "label": "Densitas / Intensitas Sesar SAR"})
+                cbar_spec = {"colors": bar_colors, "vmin_label": "Lemah", "vmax_label": "Kuat"}
+                items_lain.append({"kind": "patch", "color": "#fcae12", "label": "Densitas Sesar"})
             elif kode == "6":
-                cbar_spec = {"colors": bar_colors, "vmin_label": "Batuan Tua / Terdislokasi", "vmax_label": "Penutup Muda"}
-                items_lain.append({"kind": "patch", "color": "#21918c", "label": "Kronologi Unit Lahan"})
+                cbar_spec = {"colors": bar_colors, "vmin_label": "Batuan Tua", "vmax_label": "Penutup Muda"}
+                items_lain.append({"kind": "patch", "color": "#21918c", "label": "Unit Lahan"})
             elif kode == "7":
                 cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 2)}", "vmax_label": f"{fmt_id(vmax_l, 2)}"}
-                items_lain.append({"kind": "patch", "color": "#e31a1c", "label": "Indeks Gossan / Oksida Besi"})
+                items_lain.append({"kind": "patch", "color": "#e31a1c", "label": "Indeks Gossan"})
             elif kode == "8":
                 cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 2)}", "vmax_label": f"{fmt_id(vmax_l, 2)}"}
-                items_lain.append({"kind": "patch", "color": "#b15928", "label": "Alterasi Argilik / Lempung"})
+                items_lain.append({"kind": "patch", "color": "#b15928", "label": "Alterasi Argilik"})
             elif kode == "9":
                 cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 2)}", "vmax_label": f"{fmt_id(vmax_l, 2)}"}
-                items_lain.append({"kind": "patch", "color": "#cc4c02", "label": "Indeks Kuarsa / Silika Termal"})
+                items_lain.append({"kind": "patch", "color": "#cc4c02", "label": "Indeks Silika"})
             elif kode == "10":
                 cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 1)}", "vmax_label": f"{fmt_id(vmax_l, 1)}"}
-                items_lain.append({"kind": "patch", "color": "#8c510a", "label": "Struktur Tanah & Saprolit"})
+                items_lain.append({"kind": "patch", "color": "#8c510a", "label": "Struktur Tanah"})
             elif kode == "11":
-                cbar_spec = {"colors": bar_colors, "vmin_label": "SPI Rendah", "vmax_label": "SPI Tinggi"}
-                items_lain.append({"kind": "patch", "color": "#2171b5", "label": "Potensi Jebakan Aluvial (SPI)"})
+                cbar_spec = {"colors": bar_colors, "vmin_label": "Rendah", "vmax_label": "Tinggi"}
+                items_lain.append({"kind": "patch", "color": "#2171b5", "label": "Jebakan SPI"})
             elif kode == "12":
                 cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 0)} mdpl", "vmax_label": f"{fmt_id(vmax_l, 0)} mdpl"}
-                items_lain.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Kontur Elevasi (DEM)"})
+                items_lain.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Kontur DEM"})
 
             items_lain.extend(_kumpulkan_items_overlay_aktif(
                 gdf_roi, df_float, df_outcrop, df_recon, df_trap,
@@ -1459,7 +1470,7 @@ def render_peta_pilihan(
                 tampilkan_target=tampilkan_target, mode_bintang=False,
                 tampilkan_polygon_shp=tampilkan_polygon_shp,
                 include_lineaments=(kode in ("2", "3", "5") and bool(lineaments)),
-                lineament_label="Kelurusan Struktur / Sesar",
+                lineament_label="Kelurusan Sesar",
             ))
 
             _susun_layout_svg_style(
