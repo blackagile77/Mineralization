@@ -372,7 +372,7 @@ def _ambil_basemap_satelit_inset(ix0, ix1, iy0, iy1, zoom=7):
     cols = x1 - x0 + 1
     rows = y1 - y0 + 1
     tile_sz = 256
-    canvas = Image.new("RGB", (cols * tile_sz, rows * tile_sz), (24, 46, 66))
+    canvas = Image.new("RGB", (cols * tile_sz, rows * tile_sz), (200, 215, 226))
     berhasil = 0
 
     for ty in range(y0, y1 + 1):
@@ -825,19 +825,19 @@ def _gambar_mini_map_pdf_style(
     inset_labels=None, tampilkan_polygon_shp=True
 ):
     """
-    Mini map diperbesar & proporsional (tanpa stretch):
+    Mini map diperbesar, proporsional (tanpa stretch), & bernuansa warna soft:
     - Koordinat 4 sisi jelas di frame luar.
     - Di dalam peta tidak ada label lain; hanya nama kabupaten pada lokasi kotak merah ROI.
     """
     fx, fy, fw, fh = frame_rect
     ax_frame = fig.add_axes(frame_rect)
-    _style_panel_box(ax_frame, lw=1.3, facecolor="#ffffff")
+    _style_panel_box(ax_frame, lw=1.3, facecolor="#f8fafc")
     ax_frame.set_xlim(0, 1)
     ax_frame.set_ylim(0, 1)
 
     pad_l, pad_r, pad_t, pad_b = 0.145, 0.145, 0.125, 0.125
     ax = fig.add_axes([fx + fw * pad_l, fy + fh * pad_b, fw * (1 - pad_l - pad_r), fh * (1 - pad_t - pad_b)])
-    ax.set_facecolor("#182e42")
+    ax.set_facecolor("#c8d7e2")
 
     left, right, bottom, top = _normalize_bounds(bounds)
     cx, cy = 0.5 * (left + right), 0.5 * (bottom + top)
@@ -884,21 +884,26 @@ def _gambar_mini_map_pdf_style(
 
     sat_arr = _ambil_basemap_satelit_inset(ix0, ix1, iy0, iy1, zoom=7)
     if sat_arr is not None:
-        ax.imshow(sat_arr, extent=[ix0, ix1, iy0, iy1], origin="upper", zorder=1)
+        sat_f = sat_arr.astype(np.float32) / 255.0
+        luma = 0.299 * sat_f[:, :, 0] + 0.587 * sat_f[:, :, 1] + 0.114 * sat_f[:, :, 2]
+        sat_soft = sat_f * 0.68 + luma[:, :, None] * 0.32
+        sat_soft = sat_soft * 0.72 + np.array([0.84, 0.88, 0.90], dtype=np.float32) * 0.28
+        sat_soft = np.clip(sat_soft, 0.0, 1.0)
+        ax.imshow(sat_soft, extent=[ix0, ix1, iy0, iy1], origin="upper", alpha=0.92, zorder=1)
     else:
-        ax.set_facecolor("#cfe2c7")
+        ax.set_facecolor("#d7e4d8")
 
     xticks = np.linspace(ix0, ix1, 4)[1:-1]
     yticks = np.linspace(iy0, iy1, 3)
     for xv in xticks:
-        ax.plot([xv, xv], [iy0, iy1], color="#f8fafc", linestyle="--", linewidth=0.65, alpha=0.78, zorder=3)
+        ax.plot([xv, xv], [iy0, iy1], color="#ffffff", linestyle="--", linewidth=0.55, alpha=0.55, zorder=3)
     for yv in yticks[1:-1]:
-        ax.plot([ix0, ix1], [yv, yv], color="#f8fafc", linestyle="--", linewidth=0.65, alpha=0.78, zorder=3)
+        ax.plot([ix0, ix1], [yv, yv], color="#ffffff", linestyle="--", linewidth=0.55, alpha=0.55, zorder=3)
 
     kab_roi_nama = ""
     if gdf_inset is not None and not getattr(gdf_inset, "empty", True):
-        gdf_inset.boundary.plot(ax=ax, edgecolor="#090d16", linewidth=2.2, zorder=4)
-        gdf_inset.boundary.plot(ax=ax, edgecolor="#fde047", linewidth=1.15, linestyle="-", zorder=5)
+        gdf_inset.boundary.plot(ax=ax, edgecolor="#334155", linewidth=1.7, alpha=0.65, zorder=4)
+        gdf_inset.boundary.plot(ax=ax, edgecolor="#b45309", linewidth=0.95, linestyle="-", alpha=0.88, zorder=5)
         name_col = next((c for c in ("name", "NAMOBJ", "kab_kota", "KAB_KOTA", "WADMKK") if c in gdf_inset.columns), None)
         if name_col:
             for _, row in gdf_inset.iterrows():
@@ -920,8 +925,8 @@ def _gambar_mini_map_pdf_style(
                 for ring in rings:
                     arr = np.asarray(ring, dtype=np.float64)
                     if arr.ndim == 2 and len(arr) >= 2:
-                        ax.plot(arr[:, 0], arr[:, 1], color="#090d16", linewidth=2.1, alpha=0.95, zorder=4, clip_on=True)
-                        ax.plot(arr[:, 0], arr[:, 1], color="#fde047", linewidth=1.1, linestyle="-", alpha=0.98, zorder=5, clip_on=True)
+                        ax.plot(arr[:, 0], arr[:, 1], color="#334155", linewidth=1.65, alpha=0.65, zorder=4, clip_on=True)
+                        ax.plot(arr[:, 0], arr[:, 1], color="#b45309", linewidth=0.95, linestyle="-", alpha=0.88, zorder=5, clip_on=True)
                     if nama and not kab_roi_nama and _ring_memuat_atau_dekat_kotak(ring, left, right, bottom, top, cx, cy):
                         kab_roi_nama = nama.upper()
         else:
@@ -932,15 +937,15 @@ def _gambar_mini_map_pdf_style(
                     arr = np.asarray(ring, dtype=np.float64)
                     if arr.ndim == 2 and len(arr) >= 2:
                         ax.plot(
-                            arr[:, 0], arr[:, 1], color="#090d16",
-                            linewidth=(2.6 if is_prov else 1.8), alpha=0.95, zorder=4, clip_on=True
+                            arr[:, 0], arr[:, 1], color="#334155",
+                            linewidth=(2.0 if is_prov else 1.45), alpha=0.62, zorder=4, clip_on=True
                         )
                         ax.plot(
                             arr[:, 0], arr[:, 1],
-                            color=("#f97316" if is_prov else "#fde047"),
-                            linewidth=(1.35 if is_prov else 1.0),
+                            color=("#c2410c" if is_prov else "#b45309"),
+                            linewidth=(1.15 if is_prov else 0.85),
                             linestyle=("-" if is_prov else "--"),
-                            alpha=0.98, zorder=5, clip_on=True
+                            alpha=0.86, zorder=5, clip_on=True
                         )
                     if nama and not is_prov and not kab_roi_nama and _ring_memuat_atau_dekat_kotak(ring, left, right, bottom, top, cx, cy):
                         kab_roi_nama = nama.upper()
@@ -959,13 +964,13 @@ def _gambar_mini_map_pdf_style(
             kab_roi_nama = terdekat_g[2].upper()
 
     if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
-        gdf_roi.plot(ax=ax, facecolor="#ef4444", edgecolor="#ffffff", linewidth=1.0, alpha=0.65, zorder=6)
+        gdf_roi.plot(ax=ax, facecolor="#ef4444", edgecolor="#ffffff", linewidth=0.95, alpha=0.58, zorder=6)
 
     box_w = max(right - left, (ix1 - ix0) * 0.075)
     box_h = max(top - bottom, (iy1 - iy0) * 0.10)
     ax.add_patch(Rectangle(
         (cx - box_w * 0.5, cy - box_h * 0.5), box_w, box_h,
-        fill=False, edgecolor="#ff1744", linewidth=1.75, zorder=10, clip_on=True
+        fill=False, edgecolor="#dc2626", linewidth=1.65, zorder=10, clip_on=True
     ))
 
     # Tampilkan HANYA nama kabupaten yang berada di lokasi kotak merah ROI
@@ -974,9 +979,9 @@ def _gambar_mini_map_pdf_style(
         lx_lbl = float(np.clip(cx, ix0 + (ix1 - ix0) * 0.18, ix1 - (ix1 - ix0) * 0.18))
         ax.text(
             lx_lbl, ly_lbl, kab_roi_nama,
-            fontsize=5.3, fontweight="bold", color="#fef08a",
+            fontsize=5.3, fontweight="bold", color="#1e293b",
             ha="center", va="bottom", zorder=12, clip_on=True,
-            bbox=dict(boxstyle="round,pad=0.12", fc="#090d16", ec="#fde047", lw=0.65, alpha=0.94),
+            bbox=dict(boxstyle="round,pad=0.14", fc="#fef9c3", ec="#b45309", lw=0.65, alpha=0.94),
         )
 
     ax.set_xlim(ix0, ix1)
@@ -993,24 +998,24 @@ def _gambar_mini_map_pdf_style(
         labelleft=False, labelright=False, labeltop=False, labelbottom=False
     )
     for sp in ax.spines.values():
-        sp.set_linewidth(1.1)
-        sp.set_color("#111827")
+        sp.set_linewidth(1.05)
+        sp.set_color("#334155")
 
     for xv in xticks:
         tx = pad_l + (xv - ix0) / (ix1 - ix0) * (1 - pad_l - pad_r)
         lbl_x = format_dms(xv, is_lat=False, include_sec=False)
-        ax_frame.plot([tx, tx], [1 - pad_t, 1 - pad_t + 0.032], color="#111827", lw=0.85)
-        ax_frame.plot([tx, tx], [pad_b - 0.032, pad_b], color="#111827", lw=0.85)
-        ax_frame.text(tx, 1 - pad_t + 0.046, lbl_x, fontsize=5.1, fontweight="bold", ha="center", va="bottom", color="#111827")
-        ax_frame.text(tx, pad_b - 0.046, lbl_x, fontsize=5.1, fontweight="bold", ha="center", va="top", color="#111827")
+        ax_frame.plot([tx, tx], [1 - pad_t, 1 - pad_t + 0.032], color="#334155", lw=0.8)
+        ax_frame.plot([tx, tx], [pad_b - 0.032, pad_b], color="#334155", lw=0.8)
+        ax_frame.text(tx, 1 - pad_t + 0.046, lbl_x, fontsize=5.1, fontweight="bold", ha="center", va="bottom", color="#1e293b")
+        ax_frame.text(tx, pad_b - 0.046, lbl_x, fontsize=5.1, fontweight="bold", ha="center", va="top", color="#1e293b")
 
     for yv in yticks:
         ty = pad_b + (yv - iy0) / (iy1 - iy0) * (1 - pad_t - pad_b)
         lbl_y = format_dms(yv, is_lat=True, include_sec=False)
-        ax_frame.plot([pad_l - 0.032, pad_l], [ty, ty], color="#111827", lw=0.85)
-        ax_frame.plot([1 - pad_r, 1 - pad_r + 0.032], [ty, ty], color="#111827", lw=0.85)
-        ax_frame.text(pad_l - 0.046, ty, lbl_y, fontsize=5.1, fontweight="bold", ha="right", va="center", rotation=90, color="#111827")
-        ax_frame.text(1 - pad_r + 0.046, ty, lbl_y, fontsize=5.1, fontweight="bold", ha="left", va="center", rotation=90, color="#111827")
+        ax_frame.plot([pad_l - 0.032, pad_l], [ty, ty], color="#334155", lw=0.8)
+        ax_frame.plot([1 - pad_r, 1 - pad_r + 0.032], [ty, ty], color="#334155", lw=0.8)
+        ax_frame.text(pad_l - 0.046, ty, lbl_y, fontsize=5.1, fontweight="bold", ha="right", va="center", rotation=90, color="#1e293b")
+        ax_frame.text(1 - pad_r + 0.046, ty, lbl_y, fontsize=5.1, fontweight="bold", ha="left", va="center", rotation=90, color="#1e293b")
 
 
 def _susun_layout_svg_style(
