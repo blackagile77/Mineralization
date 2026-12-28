@@ -10,7 +10,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.colors import ListedColormap, LinearSegmentedColormap
-from matplotlib.patches import Polygon, Rectangle
+from matplotlib.patches import Circle, Polygon, Rectangle
 from matplotlib.ticker import FuncFormatter
 
 from gee_engine import ekstrak_lineament_hough, hitung_ambang_zonasi_mpi
@@ -151,7 +151,6 @@ def _resolve_alamat_otomatis_shp(nama_proyek, bounds, gdf_roi=None, alamat_lengk
         if key in _CACHE_ALAMAT_SHP:
             return _CACHE_ALAMAT_SHP[key]
 
-        # 1) Nominatim reverse (format ala Google Maps)
         try:
             url_nom = (
                 "https://nominatim.openstreetmap.org/reverse?"
@@ -177,7 +176,6 @@ def _resolve_alamat_otomatis_shp(nama_proyek, bounds, gdf_roi=None, alamat_lengk
         except Exception:
             pass
 
-        # 2) Photon reverse fallback
         try:
             url_pho = (
                 "https://photon.komoot.io/reverse?"
@@ -226,7 +224,6 @@ def _nanmedian_aman(arr, default=0.0):
 
 
 def _siapkan_raster_transparan(arr, cmap_obj):
-    """Mempertahankan piksel NaN/Inf (no-data) agar tampil transparan."""
     masked = np.ma.masked_invalid(_as_float_2d(arr))
     cmap_copy = cmap_obj.copy() if hasattr(cmap_obj, "copy") else plt.get_cmap(cmap_obj).copy()
     cmap_copy.set_bad(alpha=0.0)
@@ -234,7 +231,6 @@ def _siapkan_raster_transparan(arr, cmap_obj):
 
 
 def _gambar_raster_penuh_main(ax, arr, bounds, cmap, vmin=None, vmax=None, zorder=1):
-    """Menggambar raster hasil analisis asli penuh hingga garis batas margin koordinat."""
     left, right, bottom, top = _normalize_bounds(bounds)
     m_base, cm_base = _siapkan_raster_transparan(arr, cmap)
     ax.imshow(
@@ -246,7 +242,6 @@ def _gambar_raster_penuh_main(ax, arr, bounds, cmap, vmin=None, vmax=None, zorde
 
 
 def _hitung_skala_rasio(view_bounds, axes_width_inch):
-    """Menghitung rasio skala kartografi (mis. 1:30.000) dari cakupan tampil aktual."""
     left, right, bottom, top = _normalize_bounds(view_bounds)
     lat_mid = 0.5 * (bottom + top)
     meters_per_deg = 111319.5 * max(np.cos(np.radians(lat_mid)), 1e-3)
@@ -269,7 +264,6 @@ def _fit_text_in_box(
     fontweight="normal", color="#111827", ha="center", va="center",
     linespacing=1.12, uppercase=False, pad_ratio=0.92
 ):
-    """Membungkus teks dan menurunkan ukuran font otomatis agar pas di dalam kotak."""
     raw = " ".join(str(text or "").split())
     if not raw:
         return
@@ -323,7 +317,6 @@ def _fit_text_in_box(
 
 
 def _render_metadata_blocks(fig, ax, blocks, pad_x=0.04, top_y=0.96, bot_y=0.04, gap=0.025):
-    """Menyusun beberapa blok (label + nilai) secara proporsional dengan auto-fit per blok."""
     valid_blocks = [
         (str(lbl), " ".join(str(val or "").split()).strip(), opts)
         for lbl, val, opts in blocks
@@ -364,6 +357,71 @@ def _render_metadata_blocks(fig, ax, blocks, pad_x=0.04, top_y=0.96, bot_y=0.04,
             uppercase=opts.get("upper", False),
         )
         cur_y = y_bot - gap
+
+
+def _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str):
+    """Kompas mata angin estetik, skala batang 4-segmen, dan deskripsi singkat di dalam kotak skala."""
+    ax_scale.set_xlim(0, 1)
+    ax_scale.set_ylim(0, 1)
+
+    # Arah mata angin (kompas bintang 4-arah + cincin luar + panah Utara)
+    cx_n, cy_n = 0.50, 0.74
+    r_ring = 0.145
+    r_tip = 0.180
+    r_wing = 0.042
+
+    ax_scale.add_patch(Circle(
+        (cx_n, cy_n), radius=r_ring,
+        facecolor="#F8FAFC", edgecolor="#64748B", linewidth=0.7, zorder=3
+    ))
+    ax_scale.add_patch(Polygon(
+        [
+            [cx_n - r_ring * 0.96, cy_n],
+            [cx_n, cy_n + r_wing * 0.85],
+            [cx_n + r_ring * 0.96, cy_n],
+            [cx_n, cy_n - r_ring * 0.92],
+        ],
+        closed=True, facecolor="#E2E8F0", edgecolor="#334155", linewidth=0.55, zorder=4
+    ))
+    ax_scale.add_patch(Polygon(
+        [[cx_n, cy_n + r_tip], [cx_n - r_wing * 1.25, cy_n], [cx_n, cy_n + r_wing * 0.35]],
+        closed=True, facecolor="#111827", edgecolor="#111827", linewidth=0.55, zorder=5
+    ))
+    ax_scale.add_patch(Polygon(
+        [[cx_n, cy_n + r_tip], [cx_n + r_wing * 1.25, cy_n], [cx_n, cy_n + r_wing * 0.35]],
+        closed=True, facecolor="#FFFFFF", edgecolor="#111827", linewidth=0.55, zorder=5
+    ))
+    ax_scale.text(cx_n, cy_n + r_tip + 0.02, "N", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="#111827", zorder=6)
+    ax_scale.text(cx_n - r_ring - 0.03, cy_n, "W", ha="right", va="center", fontsize=5.0, fontweight="bold", color="#475569", zorder=6)
+    ax_scale.text(cx_n + r_ring + 0.03, cy_n, "E", ha="left", va="center", fontsize=5.0, fontweight="bold", color="#475569", zorder=6)
+    ax_scale.text(cx_n, cy_n - r_ring - 0.02, "S", ha="center", va="top", fontsize=4.8, color="#64748B", zorder=6)
+
+    # Skala batang
+    vx0, vx1, vy0, vy1 = view_bounds
+    lat_mid = 0.5 * (vy0 + vy1)
+    km_per_deg = max(111.32 * np.cos(np.radians(lat_mid)), 1e-5)
+    lebar_km = (vx1 - vx0) * km_per_deg
+    skala_km = min([0.2, 0.5, 1, 2, 5, 10, 20], key=lambda k: abs(k - lebar_km * 0.35))
+
+    x0, w_bar, y_bar, h_bar = 0.10, 0.80, 0.35, 0.088
+    for i in range(4):
+        ax_scale.add_patch(Rectangle(
+            (x0 + i * w_bar / 4, y_bar), w_bar / 4, h_bar,
+            facecolor=("black" if i % 2 == 0 else "white"), edgecolor="black", lw=0.72, zorder=5
+        ))
+    for i in range(5):
+        xk = x0 + i * w_bar / 4
+        ax_scale.plot([xk, xk], [y_bar - 0.02, y_bar + h_bar + 0.02], color="#111827", lw=0.65, zorder=6)
+
+    mid_val = skala_km / 2.0
+    ax_scale.text(x0, y_bar + h_bar + 0.038, "0", ha="center", fontsize=6.0, color="#111827")
+    ax_scale.text(x0 + w_bar / 2, y_bar + h_bar + 0.038, fmt_id(mid_val, 1 if (skala_km % 2 != 0) else 0), ha="center", fontsize=6.0, color="#111827")
+    ax_scale.text(x0 + w_bar, y_bar + h_bar + 0.038, f"{fmt_id(skala_km, 1 if skala_km < 1 else 0)} km", ha="center", fontsize=6.0, fontweight="bold", color="#111827")
+
+    # Deskripsi singkat skala & sistem koordinat
+    ax_scale.plot([0.12, 0.88], [0.275, 0.275], color="#CBD5E1", lw=0.55)
+    ax_scale.text(0.5, 0.185, f"Skala: {rasio_str}", ha="center", va="center", fontsize=7.0, fontweight="bold", color="#111827")
+    ax_scale.text(0.5, 0.065, "WGS 84 · Grid Geografis", ha="center", va="center", fontsize=4.8, color="#475569")
 
 
 def _ekstrak_lineaments_aman(dem_arr, bounds, struct_arr=None):
@@ -662,7 +720,6 @@ def _susun_layout_svg_style(
     nama_project=None, judul_project=None, nama_peta=None, alamat_lengkap=None,
     tampilkan_polygon_shp=True,
 ):
-    """Layout atlas gaya PDF: raster analisis GEE mengisi penuh 100% bingkai sampai margin koordinat."""
     view_bounds = _normalize_bounds(bounds)
     fig_w, fig_h = fig.get_size_inches()
 
@@ -678,7 +735,6 @@ def _susun_layout_svg_style(
 
     rx, rw = 0.798, 0.172
 
-    # Kotak metadata kanan: Nama Project, Judul Project, Nama Peta, Alamat Lengkap
     title_h = 0.215
     ax_title = fig.add_axes([rx, 0.740, rw, title_h])
     _style_panel_box(ax_title, lw=1.3)
@@ -703,29 +759,8 @@ def _susun_layout_svg_style(
 
     ax_scale = fig.add_axes([rx, 0.618, rw, 0.122])
     _style_panel_box(ax_scale, lw=1.3)
-    ax_scale.set_xlim(0, 1)
-    ax_scale.set_ylim(0, 1)
-    ax_scale.annotate(
-        "N", xy=(0.5, 0.94), xytext=(0.5, 0.65),
-        ha="center", va="bottom", fontsize=8.8, fontweight="bold",
-        arrowprops=dict(arrowstyle="-|>", color="#111827", lw=1.25, mutation_scale=11)
-    )
-    vx0, vx1, vy0, vy1 = view_bounds
-    lat_mid = 0.5 * (vy0 + vy1)
-    km_per_deg = max(111.32 * np.cos(np.radians(lat_mid)), 1e-5)
-    lebar_km = (vx1 - vx0) * km_per_deg
-    skala_km = min([0.2, 0.5, 1, 2, 5, 10, 20], key=lambda k: abs(k - lebar_km * 0.35))
-    x0, w_bar, y_bar, h_bar = 0.10, 0.80, 0.31, 0.11
-    for i in range(4):
-        ax_scale.add_patch(Rectangle(
-            (x0 + i * w_bar / 4, y_bar), w_bar / 4, h_bar,
-            facecolor=("black" if i % 2 == 0 else "white"), edgecolor="black", lw=0.75
-        ))
-    ax_scale.text(x0, y_bar + h_bar + 0.04, "0", ha="center", fontsize=6.4)
-    ax_scale.text(x0 + w_bar / 2, y_bar + h_bar + 0.04, fmt_id(skala_km / 2, 1 if (skala_km % 2 != 0) else 0), ha="center", fontsize=6.4)
-    ax_scale.text(x0 + w_bar, y_bar + h_bar + 0.04, f"{fmt_id(skala_km, 1 if skala_km < 1 else 0)} km", ha="center", fontsize=6.4, fontweight="bold")
     rasio_str = _hitung_skala_rasio(view_bounds, main_rect[2] * fig_w)
-    ax_scale.text(0.5, 0.12, f"Skala: {rasio_str}", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#111827")
+    _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str)
 
     ax_inset_frame = fig.add_axes([rx, 0.423, rw, 0.195])
     _style_panel_box(ax_inset_frame, lw=1.3)
