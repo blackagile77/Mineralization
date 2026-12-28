@@ -40,6 +40,9 @@ _CACHE_BATAS_ADMIN = {}
 _CACHE_BATAS_LOKAL = None
 _CACHE_SATELIT_INSET = {}
 
+# Perkiraan kotak batas administrasi Provinsi Gorontalo (fallback bila ROI berada di Gorontalo)
+_BBOX_PROV_GORONTALO = (121.05, 123.55, 0.28, 1.08)
+
 
 def _normalize_bounds(bounds):
     if hasattr(bounds, "left"):
@@ -263,16 +266,16 @@ def _ambil_batas_lokal():
     return []
 
 
-def _ambil_batas_admin_asli(cx, cy, pad_deg=0.65):
-    """Mengambil poligon batas kabupaten/kota (Overpass/OSM) di sekitar ROI dengan cache."""
-    key = f"{round(cx, 2)}_{round(cy, 2)}_{round(pad_deg, 2)}"
+def _ambil_batas_admin_provinsi(bbox, admin_levels="5|6"):
+    """Mengambil batas kabupaten/kota & provinsi (Overpass/OSM) untuk satu provinsi."""
+    w, e, s, n = [float(v) for v in bbox]
+    key = f"prov_{round(w,2)}_{round(e,2)}_{round(s,2)}_{round(n,2)}_{admin_levels}"
     if key in _CACHE_BATAS_ADMIN:
         return _CACHE_BATAS_ADMIN[key]
 
-    s, w, n, e = cy - pad_deg, cx - pad_deg * 1.35, cy + pad_deg, cx + pad_deg * 1.35
     query = (
-        "[out:json][timeout:6];"
-        f'(relation["boundary"="administrative"]["admin_level"~"^(5|6)$"]({s},{w},{n},{e}););'
+        "[out:json][timeout:8];"
+        f'(relation["boundary"="administrative"]["admin_level"~"^({admin_levels})$"]({s},{w},{n},{e}););'
         "out geom;"
     )
     try:
@@ -281,12 +284,14 @@ def _ambil_batas_admin_asli(cx, cy, pad_deg=0.65):
             data=urllib.parse.urlencode({"data": query}).encode("utf-8"),
             headers={"User-Agent": "GeoProspectKartografi/1.0"},
         )
-        with urllib.request.urlopen(req, timeout=5.0) as resp:
+        with urllib.request.urlopen(req, timeout=6.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
 
         polys = []
         for el in (data.get("elements") or []):
-            nama = ((el.get("tags") or {}).get("name") or "").strip()
+            tags = el.get("tags") or {}
+            nama = str(tags.get("name") or "").strip()
+            lvl = str(tags.get("admin_level") or "")
             coords = []
             for mem in (el.get("members") or []):
                 if mem.get("role") in ("outer", "") and mem.get("geometry"):
@@ -294,7 +299,7 @@ def _ambil_batas_admin_asli(cx, cy, pad_deg=0.65):
                     if len(ring) >= 3:
                         coords.append(ring)
             if coords:
-                polys.append((nama, coords))
+                polys.append((nama, lvl, coords))
         if polys:
             _CACHE_BATAS_ADMIN[key] = polys
             return polys
@@ -314,17 +319,9 @@ def _lonlat_to_tile(lon, lat, z):
     return xtile, ytile
 
 
-def _tile_to_lonlat(xtile, ytile, z):
-    n = 2.0 ** z
-    lon = xtile / n * 360.0 - 180.0
-    lat_rad = math.atan(math.sinh(math.pi * (1.0 - 2.0 * ytile / n)))
-    lat = math.degrees(lat_rad)
-    return lon, lat
-
-
-def _ambil_basemap_satelit_inset(ix0, ix1, iy0, iy1, zoom=8):
-    """Mengambil basemap satelit XYZ (Esri World Imagery) yang di-warp ke extent inset."""
-    key = f"{zoom}_{round(ix0, 3)}_{round(ix1, 3)}_{round(iy0, 3)}_{round(iy1, 3)}"
+def _ambil_basemap_satelit_inset(ix0, ix1, iy0, iy1, zoom=7):
+    """Mengambil basemap satelit XYZ (Esri World Imagery) untuk cakupan 1 provinsi."""
+    key = f"{zoom}_{round(ix0, 2)}_{round(ix1, 2)}_{round(iy0, 2)}_{round(iy1, 2)}"
     if key in _CACHE_SATELIT_INSET:
         return _CACHE_SATELIT_INSET[key]
 
@@ -346,7 +343,7 @@ def _ambil_basemap_satelit_inset(ix0, ix1, iy0, iy1, zoom=8):
     cols = x1 - x0 + 1
     rows = y1 - y0 + 1
     tile_sz = 256
-    canvas = Image.new("RGB", (cols * tile_sz, rows * tile_sz), (28, 48, 66))
+    canvas = Image.new("RGB", (cols * tile_sz, rows * tile_sz), (24, 46, 66))
     berhasil = 0
 
     for ty in range(y0, y1 + 1):
@@ -365,7 +362,6 @@ def _ambil_basemap_satelit_inset(ix0, ix1, iy0, iy1, zoom=8):
         _CACHE_SATELIT_INSET[key] = None
         return None
 
-    # Crop sesuai koordinat Web Mercator inset lalu resize ke ukuran rapi
     px0 = int(round((x_min_f - x0) * tile_sz))
     px1 = int(round((x_max_f - x0) * tile_sz))
     py0 = int(round((y_min_f - y0) * tile_sz))
@@ -376,7 +372,7 @@ def _ambil_basemap_satelit_inset(ix0, ix1, iy0, iy1, zoom=8):
     py0 = max(0, min(py0, canvas.height - 1))
     py1 = max(py0 + 1, min(py1, canvas.height))
 
-    cropped = canvas.crop((px0, py0, px1, py1)).resize((512, 320), Image.Resampling.BILINEAR)
+    cropped = canvas.crop((px0, py0, px1, py1)).resize((640, 360), Image.Resampling.BILINEAR)
     arr = np.asarray(cropped, dtype=np.uint8)
     _CACHE_SATELIT_INSET[key] = arr
     return arr
@@ -800,70 +796,109 @@ def _gambar_mini_map_pdf_style(
     ax, bounds, gdf_roi=None, gdf_inset=None, inset_extent=None,
     inset_labels=None, tampilkan_polygon_shp=True
 ):
-    """Mini map basemap satelit (ala Google Satelit) dengan batas antar-kabupaten yang jelas."""
+    """Mini map basemap satelit 1 provinsi + batas antar-kabupaten tegas + graticule 4 sisi."""
     left, right, bottom, top = _normalize_bounds(bounds)
     cx, cy = 0.5 * (left + right), 0.5 * (bottom + top)
-    ax.set_facecolor("#1e3a52")
+    ax.set_facecolor("#182e42")
 
     if inset_extent is not None and len(inset_extent) == 4:
         ix0, ix1, iy0, iy1 = [float(v) for v in inset_extent]
     elif gdf_inset is not None and not getattr(gdf_inset, "empty", True):
         b_in = gdf_inset.total_bounds
-        pad_x = max((b_in[2] - b_in[0]) * 0.15, (right - left) * 2.2)
-        pad_y = max((b_in[3] - b_in[1]) * 0.15, (top - bottom) * 2.2)
+        pad_x = max((b_in[2] - b_in[0]) * 0.08, (right - left) * 1.5)
+        pad_y = max((b_in[3] - b_in[1]) * 0.12, (top - bottom) * 1.5)
         ix0, ix1 = float(b_in[0]) - pad_x, float(b_in[2]) + pad_x
         iy0, iy1 = float(b_in[1]) - pad_y, float(b_in[3]) + pad_y
     else:
-        span_x = max((right - left) * 8.5, 1.15)
-        span_y = max((top - bottom) * 8.5, 0.72)
-        ix0, ix1 = cx - span_x * 0.5, cx + span_x * 0.5
-        iy0, iy1 = cy - span_y * 0.5, cy + span_y * 0.5
+        # Cakupan 1 provinsi (Gorontalo bila koordinat berada di Sulawesi Utara/Gorontalo)
+        if 120.5 <= cx <= 124.2 and -0.2 <= cy <= 1.6:
+            pw0, pe0, ps0, pn0 = _BBOX_PROV_GORONTALO
+            ix0 = min(pw0, left - 0.12)
+            ix1 = max(pe0, right + 0.12)
+            iy0 = min(ps0, bottom - 0.08)
+            iy1 = max(pn0, top + 0.08)
+        else:
+            span_x = max((right - left) * 14.0, 2.2)
+            span_y = max((top - bottom) * 14.0, 1.1)
+            ix0, ix1 = cx - span_x * 0.5, cx + span_x * 0.5
+            iy0, iy1 = cy - span_y * 0.5, cy + span_y * 0.5
 
-    sat_arr = _ambil_basemap_satelit_inset(ix0, ix1, iy0, iy1, zoom=8)
+    sat_arr = _ambil_basemap_satelit_inset(ix0, ix1, iy0, iy1, zoom=7)
     if sat_arr is not None:
         ax.imshow(sat_arr, extent=[ix0, ix1, iy0, iy1], origin="upper", aspect="auto", zorder=1)
     else:
         ax.set_facecolor("#cfe2c7")
 
-    # Batas antar-kabupaten: prioritaskan gdf_inset, lalu GeoJSON lokal, lalu Overpass/OSM
+    # Garis koordinat (graticule) tipis di atas satelit
+    xticks = np.linspace(ix0, ix1, 5)[1:-1]
+    yticks = np.linspace(iy0, iy1, 4)[1:-1]
+    for xv in xticks:
+        ax.plot([xv, xv], [iy0, iy1], color="#e2e8f0", linestyle=":", linewidth=0.55, alpha=0.65, zorder=3)
+    for yv in yticks:
+        ax.plot([ix0, ix1], [yv, yv], color="#e2e8f0", linestyle=":", linewidth=0.55, alpha=0.65, zorder=3)
+
+    # Batas antar-kabupaten & provinsi
     if gdf_inset is not None and not getattr(gdf_inset, "empty", True):
-        gdf_inset.boundary.plot(ax=ax, edgecolor="#0f172a", linewidth=1.8, zorder=4)
-        gdf_inset.boundary.plot(ax=ax, edgecolor="#fde047", linewidth=0.95, linestyle="--", zorder=5)
+        gdf_inset.boundary.plot(ax=ax, edgecolor="#090d16", linewidth=2.2, zorder=4)
+        gdf_inset.boundary.plot(ax=ax, edgecolor="#fde047", linewidth=1.1, linestyle="-", zorder=5)
     else:
-        polys = _ambil_batas_lokal() or _ambil_batas_admin_asli(cx, cy, pad_deg=0.65)
-        for nama, rings in polys:
-            for ring in rings:
-                arr = np.asarray(ring, dtype=np.float64)
-                if arr.ndim == 2 and len(arr) >= 2:
-                    ax.plot(arr[:, 0], arr[:, 1], color="#0f172a", linewidth=1.6, alpha=0.9, zorder=4, clip_on=True)
-                    ax.plot(arr[:, 0], arr[:, 1], color="#fde047", linewidth=0.85, linestyle="--", alpha=0.95, zorder=5, clip_on=True)
-            if nama and rings:
-                arr0 = np.asarray(rings[0], dtype=np.float64)
-                mx, my = float(np.mean(arr0[:, 0])), float(np.mean(arr0[:, 1]))
-                if ix0 <= mx <= ix1 and iy0 <= my <= iy1:
-                    ax.text(
-                        mx, my, nama.upper(), fontsize=4.2, fontweight="bold",
-                        color="#ffffff", ha="center", va="center", zorder=7, clip_on=True,
-                        bbox=dict(boxstyle="round,pad=0.08", fc="#0f172a", ec="#fde047", lw=0.4, alpha=0.78),
-                    )
+        polys_lokal = _ambil_batas_lokal()
+        if polys_lokal:
+            for nama, rings in polys_lokal:
+                for ring in rings:
+                    arr = np.asarray(ring, dtype=np.float64)
+                    if arr.ndim == 2 and len(arr) >= 2:
+                        ax.plot(arr[:, 0], arr[:, 1], color="#090d16", linewidth=2.1, alpha=0.95, zorder=4, clip_on=True)
+                        ax.plot(arr[:, 0], arr[:, 1], color="#fde047", linewidth=1.05, linestyle="-", alpha=0.98, zorder=5, clip_on=True)
+                if nama and rings:
+                    arr0 = np.asarray(rings[0], dtype=np.float64)
+                    mx, my = float(np.mean(arr0[:, 0])), float(np.mean(arr0[:, 1]))
+                    if ix0 <= mx <= ix1 and iy0 <= my <= iy1:
+                        ax.text(
+                            mx, my, nama.upper(), fontsize=3.8, fontweight="bold",
+                            color="#ffffff", ha="center", va="center", zorder=7, clip_on=True,
+                            bbox=dict(boxstyle="round,pad=0.06", fc="#090d16", ec="#fde047", lw=0.35, alpha=0.78),
+                        )
+        else:
+            polys_osm = _ambil_batas_admin_provinsi((ix0, ix1, iy0, iy1), admin_levels="4|5|6")
+            for nama, lvl, rings in polys_osm:
+                is_prov = (lvl == "4")
+                lw_bg = 2.6 if is_prov else 1.8
+                lw_fg = 1.35 if is_prov else 0.9
+                col_fg = "#f97316" if is_prov else "#fde047"
+                ls_fg = "-" if is_prov else "--"
+                for ring in rings:
+                    arr = np.asarray(ring, dtype=np.float64)
+                    if arr.ndim == 2 and len(arr) >= 2:
+                        ax.plot(arr[:, 0], arr[:, 1], color="#090d16", linewidth=lw_bg, alpha=0.95, zorder=4, clip_on=True)
+                        ax.plot(arr[:, 0], arr[:, 1], color=col_fg, linewidth=lw_fg, linestyle=ls_fg, alpha=0.98, zorder=5, clip_on=True)
+                if nama and rings and not is_prov:
+                    arr0 = np.asarray(rings[0], dtype=np.float64)
+                    mx, my = float(np.mean(arr0[:, 0])), float(np.mean(arr0[:, 1]))
+                    if ix0 <= mx <= ix1 and iy0 <= my <= iy1:
+                        ax.text(
+                            mx, my, nama.upper(), fontsize=3.6, fontweight="bold",
+                            color="#ffffff", ha="center", va="center", zorder=7, clip_on=True,
+                            bbox=dict(boxstyle="round,pad=0.05", fc="#090d16", ec="#fde047", lw=0.3, alpha=0.75),
+                        )
 
     if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
-        gdf_roi.plot(ax=ax, facecolor="#ef4444", edgecolor="#ffffff", linewidth=0.9, alpha=0.45, zorder=6)
+        gdf_roi.plot(ax=ax, facecolor="#ef4444", edgecolor="#ffffff", linewidth=0.95, alpha=0.55, zorder=6)
 
     for item in (inset_labels or []):
         try:
             lx, ly, lbl = float(item[0]), float(item[1]), str(item[2])
             if ix0 <= lx <= ix1 and iy0 <= ly <= iy1:
                 ax.text(
-                    lx, ly, lbl, fontsize=4.2, fontweight="bold", color="#ffffff",
-                    ha="center", va="center", zorder=7, clip_on=True,
-                    bbox=dict(boxstyle="round,pad=0.06", fc="#0f172a", ec="none", alpha=0.72),
+                    lx, ly, lbl, fontsize=3.9, fontweight="bold", color="#ffffff",
+                    ha="center", va="center", zorder=8, clip_on=True,
+                    bbox=dict(boxstyle="round,pad=0.05", fc="#090d16", ec="none", alpha=0.76),
                 )
         except Exception:
             continue
 
-    box_w = max(right - left, (ix1 - ix0) * 0.14)
-    box_h = max(top - bottom, (iy1 - iy0) * 0.18)
+    box_w = max(right - left, (ix1 - ix0) * 0.085)
+    box_h = max(top - bottom, (iy1 - iy0) * 0.12)
     ax.add_patch(Rectangle(
         (cx - box_w * 0.5, cy - box_h * 0.5), box_w, box_h,
         fill=False, edgecolor="#ff1744", linewidth=1.7, zorder=10, clip_on=True
@@ -872,19 +907,19 @@ def _gambar_mini_map_pdf_style(
     ax.set_xlim(ix0, ix1)
     ax.set_ylim(iy0, iy1)
 
-    xticks = np.linspace(ix0, ix1, 4)[1:-1]
-    yticks = np.linspace(iy0, iy1, 4)[1:-1]
     ax.set_xticks(xticks)
     ax.set_yticks(yticks)
     ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: format_dms(x, is_lat=False, include_sec=False)))
     ax.yaxis.set_major_formatter(FuncFormatter(lambda y, _: format_dms(y, is_lat=True, include_sec=False)))
     ax.tick_params(
-        axis="x", labelsize=4.5, top=True, bottom=False, labeltop=True, labelbottom=False,
-        direction="out", length=2.4, width=0.7, pad=1.6, colors="#111827"
+        axis="x", labelsize=4.1,
+        top=True, bottom=True, labeltop=True, labelbottom=True,
+        direction="out", length=2.0, width=0.65, pad=1.3, colors="#111827"
     )
     ax.tick_params(
-        axis="y", labelsize=4.5, left=True, right=False, labelleft=True, labelright=False,
-        direction="out", length=2.4, width=0.7, pad=1.6, colors="#111827"
+        axis="y", labelsize=4.1,
+        left=True, right=True, labelleft=True, labelright=True,
+        direction="out", length=2.0, width=0.65, pad=1.3, colors="#111827"
     )
     for lbl in ax.get_yticklabels():
         lbl.set_rotation(90)
@@ -950,11 +985,11 @@ def _susun_layout_svg_style(
     rasio_str = _hitung_skala_rasio(view_bounds, main_rect[2] * fig_w)
     _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str)
 
-    # Kotak inset tanpa tulisan "Mini Map", ruang cukup untuk label koordinat
+    # Kotak inset tanpa tulisan "Mini Map", margin 4 sisi cukup untuk koordinat atas/bawah/kiri/kanan
     ax_inset_frame = fig.add_axes([rx, 0.423, rw, 0.195])
     _style_panel_box(ax_inset_frame, lw=1.3)
 
-    ax_inset = fig.add_axes([rx + 0.022, 0.433, rw - 0.032, 0.160])
+    ax_inset = fig.add_axes([rx + 0.020, 0.443, rw - 0.040, 0.155])
     _gambar_mini_map_pdf_style(
         ax_inset, view_bounds, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
         inset_extent=inset_extent, inset_labels=inset_labels,
