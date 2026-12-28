@@ -1884,7 +1884,7 @@ if "hasil_prospeksi" in st.session_state:
     # ==========================================================================
     with st.expander("🗺️ Pusat Unduh Peta Kartografi (Pilih Jenis Peta, Format PNG 300 DPI / PDF, atau Semua Peta ZIP)", expanded=False):
         importlib.reload(peta_kartografi)
-        col_p1, col_p2, col_p3 = st.columns([2.4, 1, 1])
+        col_p1, col_p2, col_p3, col_p4 = st.columns([2.2, 0.95, 0.95, 1.05])
         with col_p1:
             pilihan_peta_dl = st.selectbox(
                 "Pilih Jenis Peta yang Ingin Ditampilkan & Diunduh:",
@@ -1901,6 +1901,13 @@ if "hasil_prospeksi" in st.session_state:
         with col_p3:
             st.markdown("<br>", unsafe_allow_html=True)
             tampil_titik_dl = st.checkbox("Tampilkan Titik Target", value=True, key="chk_titik_peta_dl")
+        with col_p4:
+            st.markdown("<br>", unsafe_allow_html=True)
+            tampil_polygon_dl = st.checkbox("Tampilkan Polygon SHP", value=True, key="chk_polygon_shp_dl")
+
+        if st.session_state.get("_last_opt_peta_dl") != (tampil_titik_dl, tampil_polygon_dl):
+            st.session_state["_last_opt_peta_dl"] = (tampil_titik_dl, tampil_polygon_dl)
+            st.session_state.pop("zip_semua_peta", None)
 
         judul_project_kartografi = " ".join(str(judul_project_input or "").split()).strip() or None
         alamat_lengkap_kartografi = _siapkan_alamat_kartografi_sesi(
@@ -1937,6 +1944,7 @@ if "hasil_prospeksi" in st.session_state:
             jalur_lacak=jalur_lacak if has_float else None,
             gdf_roi=res.get("gdf_roi"),
             tampilkan_target=tampil_titik_dl,
+            tampilkan_polygon_shp=tampil_polygon_dl,
             format_file="png",
             dpi=150,
             judul_project=judul_project_kartografi,
@@ -1959,6 +1967,7 @@ if "hasil_prospeksi" in st.session_state:
                 jalur_lacak=jalur_lacak if has_float else None,
                 gdf_roi=res.get("gdf_roi"),
                 tampilkan_target=tampil_titik_dl,
+                tampilkan_polygon_shp=tampil_polygon_dl,
                 format_file=format_peta_dl,
                 dpi=300,
                 judul_project=judul_project_kartografi,
@@ -1988,6 +1997,7 @@ if "hasil_prospeksi" in st.session_state:
                         jalur_lacak=jalur_lacak if has_float else None,
                         gdf_roi=res.get("gdf_roi"),
                         tampilkan_target=tampil_titik_dl,
+                        tampilkan_polygon_shp=tampil_polygon_dl,
                         dpi=300,
                         judul_project=judul_project_kartografi,
                         alamat_lengkap=alamat_lengkap_kartografi,
