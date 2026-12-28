@@ -266,7 +266,7 @@ def _ambil_batas_lokal():
     return []
 
 
-def _ambil_batas_admin_provinsi(bbox, admin_levels="5|6"):
+def _ambil_batas_admin_provinsi(bbox, admin_levels="4|5|6"):
     """Mengambil batas kabupaten/kota & provinsi (Overpass/OSM) untuk satu provinsi."""
     w, e, s, n = [float(v) for v in bbox]
     key = f"prov_{round(w,2)}_{round(e,2)}_{round(s,2)}_{round(n,2)}_{admin_levels}"
@@ -752,12 +752,12 @@ def _format_graticule_main(ax, view_bounds, label_right=True, fontsize=6.8):
         sp.set_color("#111827")
 
 
-def _style_panel_box(ax, lw=1.3):
+def _style_panel_box(ax, lw=1.3, facecolor="#ffffff"):
     ax.set_xticks([])
     ax.set_yticks([])
     ax.set_xlabel("")
     ax.set_ylabel("")
-    ax.set_facecolor("#ffffff")
+    ax.set_facecolor(facecolor)
     for sp in ax.spines.values():
         sp.set_linewidth(lw)
         sp.set_color("#111827")
@@ -796,7 +796,7 @@ def _gambar_mini_map_pdf_style(
     ax, bounds, gdf_roi=None, gdf_inset=None, inset_extent=None,
     inset_labels=None, tampilkan_polygon_shp=True
 ):
-    """Mini map basemap satelit 1 provinsi + batas antar-kabupaten tegas + graticule 4 sisi."""
+    """Mini map basemap satelit 1 provinsi + batas antar-kabupaten + aspek geografis proporsional."""
     left, right, bottom, top = _normalize_bounds(bounds)
     cx, cy = 0.5 * (left + right), 0.5 * (bottom + top)
     ax.set_facecolor("#182e42")
@@ -810,7 +810,6 @@ def _gambar_mini_map_pdf_style(
         ix0, ix1 = float(b_in[0]) - pad_x, float(b_in[2]) + pad_x
         iy0, iy1 = float(b_in[1]) - pad_y, float(b_in[3]) + pad_y
     else:
-        # Cakupan 1 provinsi (Gorontalo bila koordinat berada di Sulawesi Utara/Gorontalo)
         if 120.5 <= cx <= 124.2 and -0.2 <= cy <= 1.6:
             pw0, pe0, ps0, pn0 = _BBOX_PROV_GORONTALO
             ix0 = min(pw0, left - 0.12)
@@ -823,13 +822,27 @@ def _gambar_mini_map_pdf_style(
             ix0, ix1 = cx - span_x * 0.5, cx + span_x * 0.5
             iy0, iy1 = cy - span_y * 0.5, cy + span_y * 0.5
 
+    # Sesuaikan extent secara simetris agar rasio bujur:lintang mengikuti skala geografis asli
+    lat_mid = 0.5 * (iy0 + iy1)
+    cos_lat = max(math.cos(math.radians(lat_mid)), 0.25)
+    span_x = max(ix1 - ix0, 1e-6)
+    span_y = max(iy1 - iy0, 1e-6)
+    target_ratio = 1.45
+    if (span_x * cos_lat) / span_y < target_ratio:
+        need_x = (span_y * target_ratio) / cos_lat
+        pad = 0.5 * (need_x - span_x)
+        ix0, ix1 = ix0 - pad, ix1 + pad
+    else:
+        need_y = (span_x * cos_lat) / target_ratio
+        pad = 0.5 * (need_y - span_y)
+        iy0, iy1 = iy0 - pad, iy1 + pad
+
     sat_arr = _ambil_basemap_satelit_inset(ix0, ix1, iy0, iy1, zoom=7)
     if sat_arr is not None:
-        ax.imshow(sat_arr, extent=[ix0, ix1, iy0, iy1], origin="upper", aspect="auto", zorder=1)
+        ax.imshow(sat_arr, extent=[ix0, ix1, iy0, iy1], origin="upper", zorder=1)
     else:
         ax.set_facecolor("#cfe2c7")
 
-    # Garis koordinat (graticule) tipis di atas satelit
     xticks = np.linspace(ix0, ix1, 5)[1:-1]
     yticks = np.linspace(iy0, iy1, 4)[1:-1]
     for xv in xticks:
@@ -837,7 +850,6 @@ def _gambar_mini_map_pdf_style(
     for yv in yticks:
         ax.plot([ix0, ix1], [yv, yv], color="#e2e8f0", linestyle=":", linewidth=0.55, alpha=0.65, zorder=3)
 
-    # Batas antar-kabupaten & provinsi
     if gdf_inset is not None and not getattr(gdf_inset, "empty", True):
         gdf_inset.boundary.plot(ax=ax, edgecolor="#090d16", linewidth=2.2, zorder=4)
         gdf_inset.boundary.plot(ax=ax, edgecolor="#fde047", linewidth=1.1, linestyle="-", zorder=5)
@@ -906,6 +918,8 @@ def _gambar_mini_map_pdf_style(
 
     ax.set_xlim(ix0, ix1)
     ax.set_ylim(iy0, iy1)
+    ax.set_aspect(1.0 / cos_lat, adjustable="box")
+    ax.set_anchor("C")
 
     ax.set_xticks(xticks)
     ax.set_yticks(yticks)
@@ -927,7 +941,6 @@ def _gambar_mini_map_pdf_style(
 
     ax.set_xlabel("")
     ax.set_ylabel("")
-    ax.set_aspect("auto")
     for sp in ax.spines.values():
         sp.set_linewidth(1.1)
         sp.set_color("#111827")
@@ -985,9 +998,9 @@ def _susun_layout_svg_style(
     rasio_str = _hitung_skala_rasio(view_bounds, main_rect[2] * fig_w)
     _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str)
 
-    # Kotak inset tanpa tulisan "Mini Map", margin 4 sisi cukup untuk koordinat atas/bawah/kiri/kanan
+    # Kotak inset menyatu dengan warna laut basemap satelit, ruang 4 sisi untuk koordinat
     ax_inset_frame = fig.add_axes([rx, 0.423, rw, 0.195])
-    _style_panel_box(ax_inset_frame, lw=1.3)
+    _style_panel_box(ax_inset_frame, lw=1.3, facecolor="#182e42")
 
     ax_inset = fig.add_axes([rx + 0.020, 0.443, rw - 0.040, 0.155])
     _gambar_mini_map_pdf_style(
