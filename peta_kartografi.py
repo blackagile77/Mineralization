@@ -226,6 +226,38 @@ def _resolve_alamat_otomatis_shp(nama_proyek, bounds, gdf_roi=None, alamat_lengk
     return fallback
 
 
+def _sumber_peta_otomatis(kode, sumber_dasar=None):
+    """Menyusun daftar sumber peta yang lengkap dan relevan per lembar."""
+    base = [
+        "RBI / DEMNAS (BIG)",
+        "Sentinel-1 SAR & Sentinel-2 MSI (GEE)",
+        "Landsat 8/9 OLI-TIRS (GEE)",
+        "Esri World Imagery (Inset)",
+        "OSM / Batas SHP & Survei Lapangan",
+    ]
+    spesifik = {
+        "3": "Peta Geologi ESDM",
+        "4": "Multi-Sensor SAR, MSI & TIRS",
+        "5": "Sentinel-1 GRD (Kelurusan Sesar)",
+        "6": "Komposit Kronologi Lahan GEE",
+        "7": "Indeks Gossan / Fe-Oxide",
+        "8": "Rasio SWIR Argilik / Lempung",
+        "9": "TIRS + SWIR Kuarsa/Silika",
+        "10": "ISRIC SoilGrids (Saprolit)",
+        "11": "SPI & Aliran Akumulasi DEM",
+        "12": "DEMNAS & Kontur Elevasi",
+    }
+    teks_ekstra = f"Fokus: {spesifik[kode]}" if kode in spesifik else ""
+    s_clean = " ".join(str(sumber_dasar or "").split()).strip()
+    if s_clean and ("1. Peta RBI" not in s_clean):
+        daftar = [s_clean]
+    else:
+        daftar = list(base)
+    if teks_ekstra:
+        daftar.append(teks_ekstra)
+    return "\n".join(f"{i+1}. {s}" for i, s in enumerate(daftar))
+
+
 def _ekstrak_rings_geojson(geom):
     if not isinstance(geom, dict):
         return []
@@ -485,8 +517,8 @@ def _fit_text_in_box(
     fontweight="normal", color="#111827", ha="center", va="center",
     linespacing=1.12, uppercase=False, pad_ratio=0.92
 ):
-    raw = " ".join(str(text or "").split())
-    if not raw:
+    raw = " ".join(str(text or "").split()) if "\n" not in str(text or "") else "\n".join(" ".join(ln.split()) for ln in str(text).splitlines())
+    if not raw.strip():
         return
     if uppercase:
         raw = raw.upper()
@@ -497,14 +529,17 @@ def _fit_text_in_box(
     box_h_px = max(ax_pos.height * box_h_axes * fig_h * fig.dpi * pad_ratio, 8.0)
     renderer = _get_renderer(fig)
 
-    best_lines = [raw]
+    best_lines = raw.splitlines()
     best_fs = min_fontsize
 
     steps = int(max((max_fontsize - min_fontsize) * 4 + 1, 2))
     for fs in np.linspace(max_fontsize, min_fontsize, steps):
         avg_char_px = max(fs * fig.dpi / 72.0 * (0.60 if uppercase else 0.52), 2.4)
-        wrap_width = max(int(box_w_px / avg_char_px), 12)
-        lines = textwrap.wrap(raw, width=wrap_width) or [raw]
+        wrap_width = max(int(box_w_px / avg_char_px), 14)
+        lines = []
+        for para in raw.splitlines():
+            wrapped = textwrap.wrap(para, width=wrap_width) or [para]
+            lines.extend(wrapped)
         if len(lines) > max_lines:
             lines = lines[:max_lines]
             lines[-1] = lines[-1][: max(len(lines[-1]) - 1, 1)].rstrip() + "…"
@@ -812,10 +847,6 @@ def _style_panel_box(ax, lw=1.3, facecolor="#ffffff"):
 
 
 def _gambar_legenda_manual(ax, legend_items, colorbar_spec=None):
-    """
-    Menggambar kotak Keterangan yang sinkron dengan layer aktif,
-    mendukung patch, garis, marker, bintang, dan mini colorbar gradasi.
-    """
     _style_panel_box(ax, lw=1.3)
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
@@ -825,7 +856,7 @@ def _gambar_legenda_manual(ax, legend_items, colorbar_spec=None):
     has_cbar = isinstance(colorbar_spec, dict) and bool(colorbar_spec.get("colors"))
 
     if has_cbar:
-        cbar_y0, cbar_h = 0.77, 0.065
+        cbar_y0, cbar_h = 0.75, 0.072
         colors = colorbar_spec["colors"]
         cmap_bar = LinearSegmentedColormap.from_list("leg_cbar", colors, N=128)
         grad = np.linspace(0, 1, 128)[None, :]
@@ -834,11 +865,11 @@ def _gambar_legenda_manual(ax, legend_items, colorbar_spec=None):
         lbl_min = str(colorbar_spec.get("vmin_label", "Rendah"))
         lbl_max = str(colorbar_spec.get("vmax_label", "Tinggi"))
         lbl_mid = colorbar_spec.get("vmid_label")
-        ax.text(0.05, cbar_y0 - 0.018, lbl_min, fontsize=5.1, ha="left", va="top", color="#334155")
+        ax.text(0.05, cbar_y0 - 0.022, lbl_min, fontsize=5.1, ha="left", va="top", color="#334155")
         if lbl_mid:
-            ax.text(0.50, cbar_y0 - 0.018, str(lbl_mid), fontsize=5.1, ha="center", va="top", color="#334155")
-        ax.text(0.95, cbar_y0 - 0.018, lbl_max, fontsize=5.1, ha="right", va="top", color="#334155")
-        top_y = 0.655
+            ax.text(0.50, cbar_y0 - 0.022, str(lbl_mid), fontsize=5.1, ha="center", va="top", color="#334155")
+        ax.text(0.95, cbar_y0 - 0.022, lbl_max, fontsize=5.1, ha="right", va="top", color="#334155")
+        top_y = 0.635
         bot_y = 0.045
     else:
         top_y = 0.84
@@ -1074,7 +1105,7 @@ def _susun_layout_svg_style(
     sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
     digambar_oleh="Tim Geologi / Sistem Otomatis",
     nama_project=None, judul_project=None, nama_peta=None, alamat_lengkap=None,
-    tampilkan_polygon_shp=True, colorbar_spec=None,
+    tampilkan_polygon_shp=True, colorbar_spec=None, kode_peta="",
 ):
     view_bounds = _normalize_bounds(bounds)
     fig_w, fig_h = fig.get_size_inches()
@@ -1125,17 +1156,18 @@ def _susun_layout_svg_style(
         tampilkan_polygon_shp=tampilkan_polygon_shp,
     )
 
-    ax_leg = fig.add_axes([rx, 0.210, rw, 0.198])
+    ax_leg = fig.add_axes([rx, 0.236, rw, 0.172])
     _gambar_legenda_manual(ax_leg, legend_items, colorbar_spec=colorbar_spec)
 
-    ax_src = fig.add_axes([rx, 0.104, rw, 0.106])
+    sumber_teks = _sumber_peta_otomatis(kode_peta, sumber_peta)
+    ax_src = fig.add_axes([rx, 0.104, rw, 0.132])
     _style_panel_box(ax_src, lw=1.3)
     ax_src.set_xlim(0, 1)
     ax_src.set_ylim(0, 1)
-    ax_src.text(0.05, 0.88, "SUMBER PETA:", fontsize=6.1, fontweight="bold", style="italic", va="top", clip_on=True)
+    ax_src.text(0.05, 0.92, "SUMBER PETA:", fontsize=5.9, fontweight="bold", style="italic", va="top", clip_on=True)
     _fit_text_in_box(
-        fig, ax_src, sumber_peta, 0.05, 0.66, 0.90, 0.64,
-        max_fontsize=5.8, min_fontsize=4.1, max_lines=4, ha="left", va="top", linespacing=1.18
+        fig, ax_src, sumber_teks, 0.05, 0.78, 0.90, 0.72,
+        max_fontsize=5.4, min_fontsize=4.2, max_lines=6, ha="left", va="top", linespacing=1.14
     )
 
     ax_foot = fig.add_axes([rx, 0.045, rw, 0.059])
@@ -1225,6 +1257,7 @@ def render_peta_pilihan(
     )
     subjudul = judul_project or alamat_final
     nama_peta_final = nama_peta or pilihan_peta
+    sumber_final = _sumber_peta_otomatis(kode, sumber_peta)
 
     if kode == "4":
         fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
@@ -1266,7 +1299,7 @@ def render_peta_pilihan(
             plt.colorbar(im_p, cax=cax)
             cax.tick_params(labelsize=6.5)
 
-        fig.text(0.025, 0.033, f"Sumber: {sumber_peta.replace(chr(10), ' | ')}", fontsize=7.2, color="#374151")
+        fig.text(0.025, 0.033, f"Sumber: {sumber_final.replace(chr(10), ' | ')}", fontsize=7.0, color="#374151")
         fig.text(0.975, 0.033, f"Digambar Oleh: {digambar_oleh}", ha="right", fontsize=7.5, fontweight="bold", color="#111827")
     else:
         fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
@@ -1304,10 +1337,10 @@ def render_peta_pilihan(
                 fig, bounds, f"Lembar (a) Potensi Emas 4 Kelas — {nama_proyek}", subjudul,
                 _plot_1a, items_1a, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
+                sumber_peta=sumber_final, digambar_oleh=digambar_oleh,
                 nama_project=nama_proyek, judul_project=judul_project,
                 nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
-                tampilkan_polygon_shp=tampilkan_polygon_shp,
+                tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode,
             )
 
         elif kode == "1b":
@@ -1338,10 +1371,10 @@ def render_peta_pilihan(
                 fig, bounds, f"Lembar (b) Potensi Emas + Lineaments — {nama_proyek}", subjudul,
                 _plot_1b, items_1b, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
+                sumber_peta=sumber_final, digambar_oleh=digambar_oleh,
                 nama_project=nama_proyek, judul_project=judul_project,
                 nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
-                tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_1b,
+                tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_1b, kode_peta=kode,
             )
 
         else:
@@ -1433,10 +1466,10 @@ def render_peta_pilihan(
                 fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul,
                 _plot_lain, items_lain, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
+                sumber_peta=sumber_final, digambar_oleh=digambar_oleh,
                 nama_project=nama_proyek, judul_project=judul_project,
                 nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
-                tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec,
+                tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode,
             )
 
     buf = io.BytesIO()
