@@ -720,33 +720,34 @@ def _gambar_mini_map_pdf_style(
     ax, bounds, gdf_roi=None, gdf_inset=None, inset_extent=None,
     inset_labels=None, tampilkan_polygon_shp=True
 ):
-    """Inset peta batas wilayah bersih (SHP inset / GeoJSON lokal / OSM) + graticule proporsional."""
+    """Inset peta batas wilayah bersih + graticule koordinat eksplisit (zorder aman)."""
     left, right, bottom, top = _normalize_bounds(bounds)
     cx, cy = 0.5 * (left + right), 0.5 * (bottom + top)
     ax.set_facecolor("#dcecf5")
 
     used_polys = False
+    all_lons, all_lats = [], []
+
     if gdf_inset is not None and not getattr(gdf_inset, "empty", True):
-        gdf_inset.plot(ax=ax, facecolor="#d9e6d2", edgecolor="#2f3e46", linewidth=0.75, zorder=2)
+        gdf_inset.plot(ax=ax, facecolor="#cfe2c7", edgecolor="#263238", linewidth=0.8, zorder=2)
         used_polys = True
         if inset_extent is not None and len(inset_extent) == 4:
             ix0, ix1, iy0, iy1 = [float(v) for v in inset_extent]
         else:
             b_in = gdf_inset.total_bounds
-            pad_x = max((b_in[2] - b_in[0]) * 0.12, (right - left) * 1.4)
-            pad_y = max((b_in[3] - b_in[1]) * 0.12, (top - bottom) * 1.4)
+            pad_x = max((b_in[2] - b_in[0]) * 0.14, (right - left) * 1.6)
+            pad_y = max((b_in[3] - b_in[1]) * 0.14, (top - bottom) * 1.6)
             ix0, ix1 = float(b_in[0]) - pad_x, float(b_in[2]) + pad_x
             iy0, iy1 = float(b_in[1]) - pad_y, float(b_in[3]) + pad_y
     else:
         polys = _ambil_batas_lokal() or _ambil_batas_admin_asli(cx, cy, pad_deg=0.45)
-        all_lons, all_lats = [], []
         for nama, rings in polys:
             for ring in rings:
                 arr = np.asarray(ring, dtype=np.float64)
                 if arr.ndim == 2 and len(arr) >= 3:
                     ax.add_patch(Polygon(
-                        arr, closed=True, facecolor="#d9e6d2",
-                        edgecolor="#2f3e46", linewidth=0.7, alpha=0.95, zorder=2
+                        arr, closed=True, facecolor="#cfe2c7",
+                        edgecolor="#263238", linewidth=0.75, alpha=0.95, zorder=2
                     ))
                     used_polys = True
                     all_lons.extend(arr[:, 0])
@@ -755,57 +756,64 @@ def _gambar_mini_map_pdf_style(
                 arr0 = np.asarray(rings[0], dtype=np.float64)
                 mx, my = float(np.mean(arr0[:, 0])), float(np.mean(arr0[:, 1]))
                 ax.text(
-                    mx, my, nama.upper(), fontsize=4.2, fontweight="bold",
-                    color="#1e293b", ha="center", va="center", zorder=6, clip_on=True,
+                    mx, my, nama.upper(), fontsize=4.0, fontweight="bold",
+                    color="#1e293b", ha="center", va="center", zorder=7, clip_on=True,
+                    bbox=dict(boxstyle="square,pad=0.04", fc="#cfe2c7", ec="none", alpha=0.75),
                 )
 
         if used_polys and all_lons and all_lats:
-            ix0 = min(min(all_lons), left - 0.15)
-            ix1 = max(max(all_lons), right + 0.15)
-            iy0 = min(min(all_lats), bottom - 0.12)
-            iy1 = max(max(all_lats), top + 0.12)
+            span_x = max(max(all_lons) - min(all_lons), (right - left) * 4.0)
+            span_y = max(max(all_lats) - min(all_lats), (top - bottom) * 4.0)
+            ix0 = max(min(all_lons) - 0.08, cx - span_x * 0.65)
+            ix1 = min(max(all_lons) + 0.08, cx + span_x * 0.65)
+            iy0 = max(min(all_lats) - 0.06, cy - span_y * 0.65)
+            iy1 = min(max(all_lats) + 0.06, cy + span_y * 0.65)
         else:
-            span_x = max((right - left) * 3.6, 0.40)
-            span_y = max((top - bottom) * 3.6, 0.28)
+            span_x = max((right - left) * 4.2, 0.45)
+            span_y = max((top - bottom) * 4.2, 0.32)
             ix0, ix1 = cx - span_x * 0.5, cx + span_x * 0.5
             iy0, iy1 = cy - span_y * 0.5, cy + span_y * 0.5
 
     if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
-        gdf_roi.plot(ax=ax, facecolor="#ef4444", edgecolor="#111827", linewidth=0.85, alpha=0.45, zorder=7)
+        gdf_roi.plot(ax=ax, facecolor="#ef4444", edgecolor="#111827", linewidth=0.9, alpha=0.50, zorder=6)
 
     for item in (inset_labels or []):
         try:
             lx, ly, lbl = float(item[0]), float(item[1]), str(item[2])
             if ix0 <= lx <= ix1 and iy0 <= ly <= iy1:
-                ax.text(lx, ly, lbl, fontsize=4.2, color="#0f172a", ha="center", va="center", zorder=8, clip_on=True)
+                ax.text(lx, ly, lbl, fontsize=4.1, color="#0f172a", ha="center", va="center", zorder=7, clip_on=True)
         except Exception:
             continue
 
-    box_w = max(right - left, (ix1 - ix0) * 0.12)
-    box_h = max(top - bottom, (iy1 - iy0) * 0.15)
+    box_w = max(right - left, (ix1 - ix0) * 0.13)
+    box_h = max(top - bottom, (iy1 - iy0) * 0.16)
     ax.add_patch(Rectangle(
         (cx - box_w * 0.5, cy - box_h * 0.5), box_w, box_h,
-        fill=False, edgecolor="#dc2626", linewidth=1.5, zorder=10, clip_on=True
+        fill=False, edgecolor="#dc2626", linewidth=1.6, zorder=11, clip_on=True
     ))
 
     ax.set_xlim(ix0, ix1)
     ax.set_ylim(iy0, iy1)
 
-    # Garis koordinat proporsional di dalam kotak inset
+    # Garis koordinat eksplisit agar pasti terlihat di atas poligon
     xticks = np.linspace(ix0, ix1, 4)[1:-1]
     yticks = np.linspace(iy0, iy1, 4)[1:-1]
+    for xv in xticks:
+        ax.plot([xv, xv], [iy0, iy1], color="#1e293b", linestyle="--", linewidth=0.55, alpha=0.55, zorder=8)
+    for yv in yticks:
+        ax.plot([ix0, ix1], [yv, yv], color="#1e293b", linestyle="--", linewidth=0.55, alpha=0.55, zorder=8)
+
     ax.set_xticks(xticks)
     ax.set_yticks(yticks)
     ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: format_dms(x, is_lat=False, include_sec=False)))
     ax.yaxis.set_major_formatter(FuncFormatter(lambda y, _: format_dms(y, is_lat=True, include_sec=False)))
-    ax.grid(True, linestyle="--", linewidth=0.55, color="#334155", alpha=0.55, zorder=5)
     ax.tick_params(
-        axis="x", labelsize=4.2, top=True, bottom=True, labeltop=True, labelbottom=False,
-        direction="in", length=2.4, width=0.6, pad=1.4, colors="#111827"
+        axis="x", labelsize=4.5, top=True, bottom=False, labeltop=True, labelbottom=False,
+        direction="out", length=2.5, width=0.7, pad=1.8, colors="#111827"
     )
     ax.tick_params(
-        axis="y", labelsize=4.2, left=True, right=True, labelleft=True, labelright=False,
-        direction="in", length=2.4, width=0.6, pad=1.4, colors="#111827"
+        axis="y", labelsize=4.5, left=True, right=False, labelleft=True, labelright=False,
+        direction="out", length=2.5, width=0.7, pad=1.8, colors="#111827"
     )
     for lbl in ax.get_yticklabels():
         lbl.set_rotation(90)
@@ -815,7 +823,7 @@ def _gambar_mini_map_pdf_style(
     ax.set_ylabel("")
     ax.set_aspect("auto")
     for sp in ax.spines.values():
-        sp.set_linewidth(1.0)
+        sp.set_linewidth(1.05)
         sp.set_color("#111827")
 
 
@@ -871,11 +879,11 @@ def _susun_layout_svg_style(
     rasio_str = _hitung_skala_rasio(view_bounds, main_rect[2] * fig_w)
     _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str)
 
-    # Kotak inset tanpa tulisan "Mini Map"
+    # Kotak inset tanpa tulisan "Mini Map", ruang cukup untuk label koordinat
     ax_inset_frame = fig.add_axes([rx, 0.423, rw, 0.195])
     _style_panel_box(ax_inset_frame, lw=1.3)
 
-    ax_inset = fig.add_axes([rx + 0.012, 0.431, rw - 0.024, 0.179])
+    ax_inset = fig.add_axes([rx + 0.022, 0.433, rw - 0.032, 0.160])
     _gambar_mini_map_pdf_style(
         ax_inset, view_bounds, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
         inset_extent=inset_extent, inset_labels=inset_labels,
