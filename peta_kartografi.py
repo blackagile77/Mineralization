@@ -340,7 +340,6 @@ def _render_metadata_blocks(fig, ax, blocks, pad_x=0.04, top_y=0.96, bot_y=0.04,
     cur_y = top_y
     for idx, (lbl, val, opts) in enumerate(valid_blocks):
         y_bot = cur_y - base_h
-        y_mid = 0.5 * (cur_y + y_bot)
         if idx > 0:
             ax.plot([pad_x, 1.0 - pad_x], [cur_y + gap * 0.5, cur_y + gap * 0.5], color="#cbd5e1", lw=0.6)
 
@@ -459,9 +458,9 @@ def _plot_lineaments_clip(ax, lineaments, color="#1f2421", label_first=None, zor
 
 def _plot_overlay_target(
     ax, gdf_roi=None, df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
-    tampilkan_target=True, mode_bintang=False, bounds=None
+    tampilkan_target=True, mode_bintang=False, bounds=None, tampilkan_polygon_shp=True
 ):
-    if gdf_roi is not None and not getattr(gdf_roi, "empty", True):
+    if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
         gdf_roi.boundary.plot(ax=ax, edgecolor="#111827", linewidth=1.6, zorder=8)
     if not tampilkan_target:
         return
@@ -575,7 +574,7 @@ def _gambar_legenda_manual(ax, legend_items):
         ax.text(0.23, y, wrapped, fontsize=6.4, va="center", ha="left", color="#111827", linespacing=1.15)
 
 
-def _gambar_mini_map_pdf_style(ax, bounds, gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None):
+def _gambar_mini_map_pdf_style(ax, bounds, gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None, tampilkan_polygon_shp=True):
     left, right, bottom, top = _normalize_bounds(bounds)
     cx, cy = 0.5 * (left + right), 0.5 * (bottom + top)
 
@@ -624,7 +623,7 @@ def _gambar_mini_map_pdf_style(ax, bounds, gdf_roi=None, gdf_inset=None, inset_e
                 ha="center", va="center", zorder=6, clip_on=True,
             )
 
-    if gdf_roi is not None and not getattr(gdf_roi, "empty", True):
+    if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
         gdf_roi.boundary.plot(ax=ax, edgecolor="#111827", linewidth=0.75, zorder=7)
 
     for item in (inset_labels or []):
@@ -661,6 +660,7 @@ def _susun_layout_svg_style(
     sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
     digambar_oleh="Tim Geologi / Sistem Otomatis",
     nama_project=None, judul_project=None, nama_peta=None, alamat_lengkap=None,
+    tampilkan_polygon_shp=True,
 ):
     """Layout atlas gaya PDF: raster analisis GEE mengisi penuh 100% bingkai sampai margin koordinat."""
     view_bounds = _normalize_bounds(bounds)
@@ -735,7 +735,8 @@ def _susun_layout_svg_style(
     ax_inset.set_facecolor("#dceef8")
     _gambar_mini_map_pdf_style(
         ax_inset, view_bounds, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
-        inset_extent=inset_extent, inset_labels=inset_labels
+        inset_extent=inset_extent, inset_labels=inset_labels,
+        tampilkan_polygon_shp=tampilkan_polygon_shp,
     )
 
     ax_leg = fig.add_axes([rx, 0.210, rw, 0.213])
@@ -771,6 +772,7 @@ def render_peta_pilihan(
     tampilkan_target=True, format_file="png", dpi=300,
     teks_wilayah=None, mode_layout="svg",
     judul_project=None, nama_peta=None, alamat_lengkap=None,
+    tampilkan_polygon_shp=True,
 ):
     left, right, bottom, top = _normalize_bounds(bounds)
     extent = [left, right, bottom, top]
@@ -793,6 +795,8 @@ def render_peta_pilihan(
     )
     subjudul = judul_project or alamat_final
     nama_peta_final = nama_peta or pilihan_peta
+    ada_shp = bool(tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True))
+    item_shp = {"kind": "line", "color": "#111827", "linestyle": "-", "label": "Batas Polygon SHP"}
 
     if kode == "4":
         fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
@@ -821,7 +825,11 @@ def render_peta_pilihan(
             ax_p = fig.add_axes(rect)
             arr_2d = _as_float_2d(arr_p, shape_fallback=mpi_raw.shape)
             _gambar_raster_penuh_main(ax_p, arr_2d, bounds, cmap_p, zorder=1)
-            _plot_overlay_target(ax_p, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=bounds)
+            _plot_overlay_target(
+                ax_p, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
+                tampilkan_target, mode_bintang=True, bounds=bounds,
+                tampilkan_polygon_shp=tampilkan_polygon_shp,
+            )
             _format_graticule_main(ax_p, bounds, label_right=False, fontsize=6.5)
             ax_p.set_title(judul_p, fontsize=8.8, fontweight="bold", pad=22)
             m_p, cm_p = _siapkan_raster_transparan(arr_2d, cmap_p)
@@ -846,7 +854,11 @@ def render_peta_pilihan(
 
             def _plot_1a(ax, v_bounds):
                 _gambar_raster_penuh_main(ax, kelas_mpi, v_bounds, cm_4, vmin=0, vmax=3, zorder=1)
-                _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=v_bounds)
+                _plot_overlay_target(
+                    ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
+                    tampilkan_target, mode_bintang=True, bounds=v_bounds,
+                    tampilkan_polygon_shp=tampilkan_polygon_shp,
+                )
 
             items_1a = [
                 {"kind": "star", "color": "#111827", "label": "Gold Mineralisation"},
@@ -855,6 +867,8 @@ def render_peta_pilihan(
                 {"kind": "patch", "color": "#f4e842", "label": f"High ({fmt_id(t_mod, 3)}–{fmt_id(t_high, 3)})"},
                 {"kind": "patch", "color": "#d73027", "label": f"Very High (≥ {fmt_id(t_high, 3)})"},
             ]
+            if ada_shp:
+                items_1a.append(item_shp)
             _susun_layout_svg_style(
                 fig, bounds, f"Lembar (a) Potensi Emas 4 Kelas — {nama_proyek}", subjudul,
                 _plot_1a, items_1a, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
@@ -862,6 +876,7 @@ def render_peta_pilihan(
                 sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
                 nama_project=nama_proyek, judul_project=judul_project,
                 nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
+                tampilkan_polygon_shp=tampilkan_polygon_shp,
             )
 
         elif kode == "1b":
@@ -870,7 +885,11 @@ def render_peta_pilihan(
             def _plot_1b(ax, v_bounds):
                 _gambar_raster_penuh_main(ax, mpi_raw, v_bounds, cmap_kontinu, vmin=vmin_k, vmax=vmax_k, zorder=1)
                 _plot_lineaments_clip(ax, lineaments, color="#1f2421", label_first="Lineaments / Struktur", zorder=12)
-                _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=v_bounds)
+                _plot_overlay_target(
+                    ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
+                    tampilkan_target, mode_bintang=True, bounds=v_bounds,
+                    tampilkan_polygon_shp=tampilkan_polygon_shp,
+                )
 
             items_1b = [
                 {"kind": "star", "color": "#111827", "label": "Gold Mineralisation"},
@@ -878,6 +897,8 @@ def render_peta_pilihan(
                 {"kind": "patch", "color": "#d7191c", "label": f"High ({fmt_id(vmax_k, 3)})"},
                 {"kind": "patch", "color": "#2c7bb6", "label": f"Low ({fmt_id(vmin_k, 3)})"},
             ]
+            if ada_shp:
+                items_1b.append(item_shp)
             _susun_layout_svg_style(
                 fig, bounds, f"Lembar (b) Potensi Emas + Lineaments — {nama_proyek}", subjudul,
                 _plot_1b, items_1b, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
@@ -885,6 +906,7 @@ def render_peta_pilihan(
                 sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
                 nama_project=nama_proyek, judul_project=judul_project,
                 nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
+                tampilkan_polygon_shp=tampilkan_polygon_shp,
             )
 
         else:
@@ -918,7 +940,11 @@ def render_peta_pilihan(
                 if jalur_lacak:
                     for tr in jalur_lacak:
                         ax.plot(tr["lons"], tr["lats"], color="#e040fb", lw=1.7, clip_on=True, zorder=10)
-                _plot_overlay_target(ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=False, bounds=v_bounds)
+                _plot_overlay_target(
+                    ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
+                    tampilkan_target, mode_bintang=False, bounds=v_bounds,
+                    tampilkan_polygon_shp=tampilkan_polygon_shp,
+                )
 
             items_lain = [
                 {"kind": "patch", "color": "#d73027", "label": "Anomali Tinggi / Prioritas"},
@@ -926,6 +952,8 @@ def render_peta_pilihan(
                 {"kind": "line", "color": "#111111", "linestyle": (0, (4, 2)), "label": "Lineaments / Struktur"},
                 {"kind": "marker", "marker": "^", "color": "#ff1744", "label": "Target Primer"},
             ]
+            if ada_shp:
+                items_lain.append(item_shp)
             _susun_layout_svg_style(
                 fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul,
                 _plot_lain, items_lain, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
@@ -933,6 +961,7 @@ def render_peta_pilihan(
                 sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
                 nama_project=nama_proyek, judul_project=judul_project,
                 nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
+                tampilkan_polygon_shp=tampilkan_polygon_shp,
             )
 
     buf = io.BytesIO()
@@ -1075,6 +1104,7 @@ def ekspor_semua_peta_zip(
     digambar_oleh="Tim Geologi / Sistem Otomatis",
     tampilkan_target=True, dpi=300, teks_wilayah=None,
     judul_project=None, nama_peta=None, alamat_lengkap=None,
+    tampilkan_polygon_shp=True,
 ):
     alamat_zip = _resolve_alamat_otomatis_shp(
         nama_proyek, bounds, gdf_roi=gdf_roi, alamat_lengkap=alamat_lengkap or teks_wilayah
@@ -1093,6 +1123,7 @@ def ekspor_semua_peta_zip(
                 teks_wilayah=teks_wilayah, mode_layout="svg",
                 judul_project=judul_project, nama_peta=item_peta if nama_peta is None else nama_peta,
                 alamat_lengkap=alamat_zip,
+                tampilkan_polygon_shp=tampilkan_polygon_shp,
             )
             slug = item_peta.split(".")[0].strip().replace(" ", "_").replace("/", "-")
             zf.writestr(f"{prefix_proyek}_{slug}.png", png_bytes)
