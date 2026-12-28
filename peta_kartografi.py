@@ -593,43 +593,47 @@ def _fit_text_in_box(
     )
 
 
-def _gambar_digambar_oleh_adaptif(fig, ax_foot, nama_penulis, y_center=0.34, box_h_axes=0.58):
+def _gambar_digambar_oleh_adaptif(fig, ax_foot, nama_penulis, y_center=0.36, box_h_axes=0.66):
     """
     Menggambar teks 'DIGAMBAR OLEH' rata tengah dengan skala adaptif:
-    - Teks pendek: font lebih besar (hingga 9.6 pt)
-    - Teks panjang: otomatis pecah maksimal 2 baris & kecilkan font agar muat rapi
+    - Teks pendek: diperbesar cukup signifikan (hingga 13.8 pt)
+    - Teks sedang (mis. 'Alwi Assalam, S.Ars'): tetap tegas & terbaca
+    - Teks panjang: otomatis pecah 2 baris & perkecil seperlunya
     """
     bersih = _normalisasi_digambar_oleh(nama_penulis)
     ax_pos = ax_foot.get_position()
     fig_w, fig_h = fig.get_size_inches()
-    box_w_px = max(ax_pos.width * 0.92 * fig_w * fig.dpi, 12.0)
+    box_w_px = max(ax_pos.width * 0.96 * fig_w * fig.dpi, 12.0)
     box_h_px = max(ax_pos.height * box_h_axes * fig_h * fig.dpi, 10.0)
     renderer = _get_renderer(fig)
 
-    # Tentukan batas font awal berdasarkan panjang karakter
     n = len(bersih)
-    if n <= 12:
-        max_fs = 9.8
-    elif n <= 18:
-        max_fs = 8.4
-    elif n <= 26:
-        max_fs = 7.3
+    if n <= 8:
+        max_fs, min_fs = 13.8, 8.5
+    elif n <= 13:
+        max_fs, min_fs = 12.2, 7.6
+    elif n <= 20:
+        max_fs, min_fs = 10.6, 6.8
+    elif n <= 28:
+        max_fs, min_fs = 9.0, 5.8
     else:
-        max_fs = 6.5
-    min_fs = 4.6
+        max_fs, min_fs = 7.8, 5.0
 
-    # Kandidat susunan baris: utamakan 1 baris jika muat, lalu 2 baris jika panjang
     candidates = []
-    if n <= 22:
+    if n <= 24:
         candidates.append([bersih])
-    wrapped_2 = textwrap.wrap(bersih, width=max(14, min(24, int(math.ceil(n / 1.8)))), break_long_words=True)
+
+    wrap_w = max(12, min(22, int(math.ceil(n / 1.7))))
+    wrapped_2 = textwrap.wrap(bersih, width=wrap_w, break_long_words=True)
     if len(wrapped_2) >= 2:
         line1 = wrapped_2[0]
         line2 = " ".join(wrapped_2[1:])
         if len(line2) > 26:
             line2 = line2[:25].rstrip() + "…"
         candidates.append([line1, line2])
-    candidates.append([bersih])
+
+    if [bersih] not in candidates:
+        candidates.append([bersih])
 
     best_str = bersih
     best_fs = min_fs
@@ -637,24 +641,24 @@ def _gambar_digambar_oleh_adaptif(fig, ax_foot, nama_penulis, y_center=0.34, box
 
     for lines in candidates:
         txt_cand = "\n".join(lines)
-        linespacing = 1.06 if len(lines) == 2 else 1.0
+        linespacing = 1.02 if len(lines) == 2 else 1.0
         steps = int(max((max_fs - min_fs) * 5 + 1, 2))
         for fs in np.linspace(max_fs, min_fs, steps):
             if renderer is not None:
                 t_tmp = ax_foot.text(
                     0.5, y_center, txt_cand,
                     fontsize=fs, fontweight="bold", fontfamily="DejaVu Sans",
-                    ha="center", va="center", linespacing=linespacing, alpha=0.0, clip_on=True
+                    ha="center", va="center", linespacing=linespacing, alpha=0.0, clip_on=False
                 )
                 bb = t_tmp.get_window_extent(renderer=renderer)
                 t_tmp.remove()
-                if bb.width <= box_w_px and bb.height <= box_h_px:
+                if bb.width <= box_w_px * 1.06 and bb.height <= box_h_px * 1.08:
                     best_str = txt_cand
                     best_fs = float(fs)
                     found = True
                     break
             else:
-                est_w = len(max(lines, key=len)) * (fs * fig.dpi / 72.0) * 0.56
+                est_w = len(max(lines, key=len)) * (fs * fig.dpi / 72.0) * 0.54
                 est_h = len(lines) * (fs * fig.dpi / 72.0) * linespacing
                 if est_w <= box_w_px and est_h <= box_h_px:
                     best_str = txt_cand
@@ -664,7 +668,7 @@ def _gambar_digambar_oleh_adaptif(fig, ax_foot, nama_penulis, y_center=0.34, box
         if found:
             break
 
-    linespacing_final = 1.06 if "\n" in best_str else 1.0
+    linespacing_final = 1.02 if "\n" in best_str else 1.0
     ax_foot.text(
         0.5, y_center, best_str,
         fontsize=best_fs, fontweight="bold", fontfamily="DejaVu Sans",
@@ -1328,11 +1332,11 @@ def _susun_layout_svg_style(
     ax_foot.set_xlim(0, 1)
     ax_foot.set_ylim(0, 1)
     ax_foot.text(
-        0.5, 0.87, "DIGAMBAR OLEH",
-        fontsize=5.2, fontweight="bold", fontfamily="DejaVu Sans",
+        0.5, 0.92, "DIGAMBAR OLEH",
+        fontsize=5.0, fontweight="bold", fontfamily="DejaVu Sans",
         color="#64748b", ha="center", va="top", clip_on=True
     )
-    _gambar_digambar_oleh_adaptif(fig, ax_foot, penulis_bersih, y_center=0.35, box_h_axes=0.60)
+    _gambar_digambar_oleh_adaptif(fig, ax_foot, penulis_bersih, y_center=0.39, box_h_axes=0.70)
 
 
 def _kumpulkan_items_overlay_aktif(
