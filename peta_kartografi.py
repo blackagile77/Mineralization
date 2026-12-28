@@ -360,18 +360,18 @@ def _render_metadata_blocks(fig, ax, blocks, pad_x=0.04, top_y=0.96, bot_y=0.04,
 
 
 def _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str):
-    """Kompas mata angin berjarak nyaman dari garis atas & skala batang, skala batang ringkas, dan info singkat."""
+    """Proporsi vertikal seimbang antara mata angin, skala batang, rasio skala, dan margin bawah."""
     ax_scale.set_xlim(0, 1)
     ax_scale.set_ylim(0, 1)
 
-    # 1. Arah mata angin Utara (digeser turun sedikit agar tidak mepet ke garis atas)
+    # 1. Arah mata angin Utara (margin atas & jarak ke angka skala seimbang)
     cx_n = 0.50
-    y_base = 0.65
+    y_base = 0.67
     y_tip = 0.80
     half_w = 0.044
 
     ax_scale.plot([cx_n - 0.082, cx_n + 0.082], [y_base, y_base], color="#475569", lw=0.65, zorder=3)
-    ax_scale.plot([cx_n, cx_n], [y_base - 0.030, y_tip], color="#111827", lw=0.7, zorder=3)
+    ax_scale.plot([cx_n, cx_n], [y_base - 0.028, y_tip], color="#111827", lw=0.7, zorder=3)
 
     ax_scale.add_patch(Polygon(
         [[cx_n, y_tip], [cx_n - half_w, y_base], [cx_n, y_base + 0.018]],
@@ -381,16 +381,16 @@ def _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str):
         [[cx_n, y_tip], [cx_n + half_w, y_base], [cx_n, y_base + 0.018]],
         closed=True, facecolor="#FFFFFF", edgecolor="#111827", lw=0.6, zorder=5
     ))
-    ax_scale.text(cx_n, y_tip + 0.018, "N", ha="center", va="bottom", fontsize=7.2, fontweight="bold", color="#111827", zorder=6)
+    ax_scale.text(cx_n, y_tip + 0.015, "N", ha="center", va="bottom", fontsize=7.1, fontweight="bold", color="#111827", zorder=6)
 
-    # 2. Skala batang proporsional & berjarak dari simbol mata angin
+    # 2. Skala batang proporsional + label segmen berjarak
     vx0, vx1, vy0, vy1 = view_bounds
     lat_mid = 0.5 * (vy0 + vy1)
     km_per_deg = max(111.32 * np.cos(np.radians(lat_mid)), 1e-5)
     lebar_km = (vx1 - vx0) * km_per_deg
     skala_km = min([0.2, 0.5, 1, 2, 5, 10, 20], key=lambda k: abs(k - lebar_km * 0.35))
 
-    x0, w_bar, y_bar, h_bar = 0.22, 0.56, 0.31, 0.056
+    x0, w_bar, y_bar, h_bar = 0.22, 0.56, 0.36, 0.055
     n_seg = 4
     seg_w = w_bar / n_seg
     for i in range(n_seg):
@@ -401,18 +401,19 @@ def _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str):
         ))
     for i in range(n_seg + 1):
         xk = x0 + i * seg_w
-        ax_scale.plot([xk, xk], [y_bar - 0.015, y_bar + h_bar + 0.015], color="#111827", lw=0.55, zorder=6)
+        ax_scale.plot([xk, xk], [y_bar - 0.014, y_bar + h_bar + 0.014], color="#111827", lw=0.55, zorder=6)
 
     mid_val = skala_km / 2.0
     mid_str = fmt_id(mid_val, 1 if (mid_val % 1 != 0) else 0)
     end_str = f"{fmt_id(skala_km, 1 if skala_km < 1 else 0)} km"
-    ax_scale.text(x0, y_bar + h_bar + 0.035, "0", ha="center", va="bottom", fontsize=5.3, color="#111827")
-    ax_scale.text(x0 + w_bar * 0.5, y_bar + h_bar + 0.035, mid_str, ha="center", va="bottom", fontsize=5.3, color="#111827")
-    ax_scale.text(x0 + w_bar, y_bar + h_bar + 0.035, end_str, ha="center", va="bottom", fontsize=5.3, fontweight="bold", color="#111827")
+    lbl_y = y_bar + h_bar + 0.032
+    ax_scale.text(x0, lbl_y, "0", ha="center", va="bottom", fontsize=5.3, color="#111827")
+    ax_scale.text(x0 + w_bar * 0.5, lbl_y, mid_str, ha="center", va="bottom", fontsize=5.3, color="#111827")
+    ax_scale.text(x0 + w_bar, lbl_y, end_str, ha="center", va="bottom", fontsize=5.3, fontweight="bold", color="#111827")
 
-    # 3. Rasio skala & deskripsi proyeksi singkat
-    ax_scale.text(0.5, 0.175, f"Skala: {rasio_str}", ha="center", va="center", fontsize=6.6, fontweight="bold", color="#111827")
-    ax_scale.text(0.5, 0.058, "WGS 84 · Grid Geografis", ha="center", va="center", fontsize=4.7, color="#475569")
+    # 3. Tulisan skala & deskripsi bawah dengan jarak proporsional
+    ax_scale.text(0.5, 0.215, f"Skala: {rasio_str}", ha="center", va="center", fontsize=6.5, fontweight="bold", color="#111827")
+    ax_scale.text(0.5, 0.085, "WGS 84 · Grid Geografis", ha="center", va="center", fontsize=4.7, color="#475569")
 
 
 def _ekstrak_lineaments_aman(dem_arr, bounds, struct_arr=None):
