@@ -593,6 +593,86 @@ def _fit_text_in_box(
     )
 
 
+def _gambar_digambar_oleh_adaptif(fig, ax_foot, nama_penulis, y_center=0.34, box_h_axes=0.58):
+    """
+    Menggambar teks 'DIGAMBAR OLEH' rata tengah dengan skala adaptif:
+    - Teks pendek: font lebih besar (hingga 9.6 pt)
+    - Teks panjang: otomatis pecah maksimal 2 baris & kecilkan font agar muat rapi
+    """
+    bersih = _normalisasi_digambar_oleh(nama_penulis)
+    ax_pos = ax_foot.get_position()
+    fig_w, fig_h = fig.get_size_inches()
+    box_w_px = max(ax_pos.width * 0.92 * fig_w * fig.dpi, 12.0)
+    box_h_px = max(ax_pos.height * box_h_axes * fig_h * fig.dpi, 10.0)
+    renderer = _get_renderer(fig)
+
+    # Tentukan batas font awal berdasarkan panjang karakter
+    n = len(bersih)
+    if n <= 12:
+        max_fs = 9.8
+    elif n <= 18:
+        max_fs = 8.4
+    elif n <= 26:
+        max_fs = 7.3
+    else:
+        max_fs = 6.5
+    min_fs = 4.6
+
+    # Kandidat susunan baris: utamakan 1 baris jika muat, lalu 2 baris jika panjang
+    candidates = []
+    if n <= 22:
+        candidates.append([bersih])
+    wrapped_2 = textwrap.wrap(bersih, width=max(14, min(24, int(math.ceil(n / 1.8)))), break_long_words=True)
+    if len(wrapped_2) >= 2:
+        line1 = wrapped_2[0]
+        line2 = " ".join(wrapped_2[1:])
+        if len(line2) > 26:
+            line2 = line2[:25].rstrip() + "…"
+        candidates.append([line1, line2])
+    candidates.append([bersih])
+
+    best_str = bersih
+    best_fs = min_fs
+    found = False
+
+    for lines in candidates:
+        txt_cand = "\n".join(lines)
+        linespacing = 1.06 if len(lines) == 2 else 1.0
+        steps = int(max((max_fs - min_fs) * 5 + 1, 2))
+        for fs in np.linspace(max_fs, min_fs, steps):
+            if renderer is not None:
+                t_tmp = ax_foot.text(
+                    0.5, y_center, txt_cand,
+                    fontsize=fs, fontweight="bold", fontfamily="DejaVu Sans",
+                    ha="center", va="center", linespacing=linespacing, alpha=0.0, clip_on=True
+                )
+                bb = t_tmp.get_window_extent(renderer=renderer)
+                t_tmp.remove()
+                if bb.width <= box_w_px and bb.height <= box_h_px:
+                    best_str = txt_cand
+                    best_fs = float(fs)
+                    found = True
+                    break
+            else:
+                est_w = len(max(lines, key=len)) * (fs * fig.dpi / 72.0) * 0.56
+                est_h = len(lines) * (fs * fig.dpi / 72.0) * linespacing
+                if est_w <= box_w_px and est_h <= box_h_px:
+                    best_str = txt_cand
+                    best_fs = float(fs)
+                    found = True
+                    break
+        if found:
+            break
+
+    linespacing_final = 1.06 if "\n" in best_str else 1.0
+    ax_foot.text(
+        0.5, y_center, best_str,
+        fontsize=best_fs, fontweight="bold", fontfamily="DejaVu Sans",
+        color="#0f172a", ha="center", va="center",
+        linespacing=linespacing_final, clip_on=True
+    )
+
+
 def _gambar_daftar_sumber_satu_baris(ax_src, items):
     """Menggambar daftar sumber peta: 1 nama per baris, jelas, tanpa tumpuk."""
     ax_src.set_xlim(0, 1)
@@ -1248,15 +1328,11 @@ def _susun_layout_svg_style(
     ax_foot.set_xlim(0, 1)
     ax_foot.set_ylim(0, 1)
     ax_foot.text(
-        0.045, 0.84, "DIGAMBAR OLEH",
+        0.5, 0.87, "DIGAMBAR OLEH",
         fontsize=5.2, fontweight="bold", fontfamily="DejaVu Sans",
-        color="#64748b", ha="left", va="top", clip_on=True
+        color="#64748b", ha="center", va="top", clip_on=True
     )
-    _fit_text_in_box(
-        fig, ax_foot, penulis_bersih, 0.045, 0.36, 0.91, 0.56,
-        max_fontsize=7.6, min_fontsize=4.6, max_lines=2,
-        fontweight="bold", color="#0f172a", ha="left", va="center"
-    )
+    _gambar_digambar_oleh_adaptif(fig, ax_foot, penulis_bersih, y_center=0.35, box_h_axes=0.60)
 
 
 def _kumpulkan_items_overlay_aktif(
@@ -1393,7 +1469,7 @@ def render_peta_pilihan(
             cax.tick_params(labelsize=6.5)
 
         fig.text(0.025, 0.033, f"Sumber: {' | '.join(sumber_list)}", fontsize=7.0, color="#374151")
-        fig.text(0.975, 0.033, f"Digambar Oleh: {penulis_bersih}", ha="right", fontsize=7.5, fontweight="bold", color="#111827")
+        fig.text(0.50, 0.033, f"Digambar Oleh: {penulis_bersih}", ha="center", fontsize=7.5, fontweight="bold", color="#111827")
     else:
         fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
 
