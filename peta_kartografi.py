@@ -364,7 +364,6 @@ def _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str):
     ax_scale.set_xlim(0, 1)
     ax_scale.set_ylim(0, 1)
 
-    # 1. Arah mata angin Utara (margin atas & jarak ke angka skala seimbang)
     cx_n = 0.50
     y_base = 0.67
     y_tip = 0.80
@@ -383,7 +382,6 @@ def _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str):
     ))
     ax_scale.text(cx_n, y_tip + 0.015, "N", ha="center", va="bottom", fontsize=7.1, fontweight="bold", color="#111827", zorder=6)
 
-    # 2. Skala batang proporsional + label segmen berjarak
     vx0, vx1, vy0, vy1 = view_bounds
     lat_mid = 0.5 * (vy0 + vy1)
     km_per_deg = max(111.32 * np.cos(np.radians(lat_mid)), 1e-5)
@@ -411,7 +409,6 @@ def _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str):
     ax_scale.text(x0 + w_bar * 0.5, lbl_y, mid_str, ha="center", va="bottom", fontsize=5.3, color="#111827")
     ax_scale.text(x0 + w_bar, lbl_y, end_str, ha="center", va="bottom", fontsize=5.3, fontweight="bold", color="#111827")
 
-    # 3. Tulisan skala & deskripsi bawah dengan jarak proporsional
     ax_scale.text(0.5, 0.215, f"Skala: {rasio_str}", ha="center", va="center", fontsize=6.5, fontweight="bold", color="#111827")
     ax_scale.text(0.5, 0.085, "WGS 84 · Grid Geografis", ha="center", va="center", fontsize=4.7, color="#475569")
 
@@ -625,6 +622,7 @@ def _gambar_legenda_manual(ax, legend_items):
 
 
 def _gambar_mini_map_pdf_style(ax, bounds, gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None, tampilkan_polygon_shp=True):
+    """Mini map dengan graticule koordinat tipis, tick derajat-menit, dan indikator blok yang rapi."""
     left, right, bottom, top = _normalize_bounds(bounds)
     cx, cy = 0.5 * (left + right), 0.5 * (bottom + top)
 
@@ -659,18 +657,19 @@ def _gambar_mini_map_pdf_style(ax, bounds, gdf_roi=None, gdf_inset=None, inset_e
         ax.plot(pantai_x, pantai_y, color="#1b4965", linewidth=1.0, zorder=4)
 
         default_labels = [
-            (122.22, 0.62, "DULUPI"),
-            (122.52, 0.60, "TILAMUTA"),
-            (122.82, 0.62, "KAB. GTLO"),
-            (123.16, 0.61, "KOTA GTLO"),
-            (122.82, 0.39, "TELUK TOMINI"),
+            (122.20, 0.64, "DULUPI"),
+            (122.52, 0.62, "TILAMUTA"),
+            (122.82, 0.64, "KAB. GTLO"),
+            (123.22, 0.62, "KOTA GTLO"),
+            (122.82, 0.40, "TELUK TOMINI"),
         ]
         for lx, ly, lbl in default_labels:
             ax.text(
-                lx, ly, lbl, fontsize=4.5, fontweight="bold",
+                lx, ly, lbl, fontsize=4.1, fontweight="bold",
                 color=("#0f3d5e" if "TOMINI" in lbl else "#1e293b"),
                 style=("italic" if "TOMINI" in lbl else "normal"),
                 ha="center", va="center", zorder=6, clip_on=True,
+                bbox=dict(boxstyle="square,pad=0.05", fc="#dceef8" if "TOMINI" in lbl else "#cfe3c2", ec="none", alpha=0.65),
             )
 
     if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
@@ -680,26 +679,45 @@ def _gambar_mini_map_pdf_style(ax, bounds, gdf_roi=None, gdf_inset=None, inset_e
         try:
             lx, ly, lbl = float(item[0]), float(item[1]), str(item[2])
             if ix0 <= lx <= ix1 and iy0 <= ly <= iy1:
-                ax.text(lx, ly, lbl, fontsize=4.4, color="#0f172a", ha="center", va="center", zorder=8, clip_on=True)
+                ax.text(lx, ly, lbl, fontsize=4.1, color="#0f172a", ha="center", va="center", zorder=8, clip_on=True)
         except Exception:
             continue
 
-    box_w = max(right - left, (ix1 - ix0) * 0.13)
-    box_h = max(top - bottom, (iy1 - iy0) * 0.16)
+    box_w = max(right - left, (ix1 - ix0) * 0.12)
+    box_h = max(top - bottom, (iy1 - iy0) * 0.15)
     ax.add_patch(Rectangle(
         (cx - box_w * 0.5, cy - box_h * 0.5), box_w, box_h,
-        fill=False, edgecolor="#dc2626", linewidth=1.5, zorder=10, clip_on=True
+        fill=False, edgecolor="#dc2626", linewidth=1.4, zorder=10, clip_on=True
     ))
 
     ax.set_xlim(ix0, ix1)
     ax.set_ylim(iy0, iy1)
-    ax.set_xticks([])
-    ax.set_yticks([])
+
+    # Graticule / garis koordinat mini map
+    xticks = np.linspace(ix0, ix1, 4)[1:-1]
+    yticks = np.linspace(iy0, iy1, 4)[1:-1]
+    ax.set_xticks(xticks)
+    ax.set_yticks(yticks)
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: format_dms(x, is_lat=False, include_sec=False)))
+    ax.yaxis.set_major_formatter(FuncFormatter(lambda y, _: format_dms(y, is_lat=True, include_sec=False)))
+    ax.grid(True, linestyle=":", linewidth=0.55, color="#334155", alpha=0.65, zorder=5)
+    ax.tick_params(
+        axis="x", labelsize=4.2, top=True, bottom=False, labeltop=True, labelbottom=False,
+        direction="in", length=2.4, width=0.55, pad=1.4, colors="#111827"
+    )
+    ax.tick_params(
+        axis="y", labelsize=4.2, left=True, right=False, labelleft=True, labelright=False,
+        direction="in", length=2.4, width=0.55, pad=1.4, colors="#111827"
+    )
+    for lbl in ax.get_yticklabels():
+        lbl.set_rotation(90)
+        lbl.set_va("center")
+
     ax.set_xlabel("")
     ax.set_ylabel("")
     ax.set_aspect("auto")
     for sp in ax.spines.values():
-        sp.set_linewidth(0.9)
+        sp.set_linewidth(0.95)
         sp.set_color("#111827")
 
 
@@ -757,9 +775,9 @@ def _susun_layout_svg_style(
 
     ax_inset_frame = fig.add_axes([rx, 0.423, rw, 0.195])
     _style_panel_box(ax_inset_frame, lw=1.3)
-    ax_inset_frame.text(0.5, 0.955, "Mini Map", ha="center", va="top", fontsize=7.4, fontweight="bold", color="#111827")
+    ax_inset_frame.text(0.5, 0.965, "Mini Map", ha="center", va="top", fontsize=7.2, fontweight="bold", color="#111827")
 
-    ax_inset = fig.add_axes([rx + 0.012, 0.437, rw - 0.024, 0.146])
+    ax_inset = fig.add_axes([rx + 0.015, 0.433, rw - 0.022, 0.140])
     ax_inset.set_facecolor("#dceef8")
     _gambar_mini_map_pdf_style(
         ax_inset, view_bounds, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
