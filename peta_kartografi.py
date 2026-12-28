@@ -360,59 +360,59 @@ def _render_metadata_blocks(fig, ax, blocks, pad_x=0.04, top_y=0.96, bot_y=0.04,
 
 
 def _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str):
-    """Kompas mata angin bersih tanpa tabrakan, skala batang proporsional, dan info singkat."""
+    """Kompas mata angin bersih tanpa tabrakan, skala batang lebih ringkas, dan info singkat."""
     ax_scale.set_xlim(0, 1)
     ax_scale.set_ylim(0, 1)
 
-    # 1. Arah mata angin Utara (panah lancip 2-sisi + garis salib tipis di pangkal, tanpa sayap menabrak)
+    # 1. Arah mata angin Utara (dinaikkan sedikit agar berjarak nyaman dari skala batang)
     cx_n = 0.50
-    y_base = 0.67
-    y_tip = 0.87
-    half_w = 0.055
+    y_base = 0.72
+    y_tip = 0.89
+    half_w = 0.046
 
-    ax_scale.plot([cx_n - 0.11, cx_n + 0.11], [y_base, y_base], color="#475569", lw=0.7, zorder=3)
-    ax_scale.plot([cx_n, cx_n], [y_base - 0.045, y_tip], color="#111827", lw=0.75, zorder=3)
+    ax_scale.plot([cx_n - 0.085, cx_n + 0.085], [y_base, y_base], color="#475569", lw=0.65, zorder=3)
+    ax_scale.plot([cx_n, cx_n], [y_base - 0.032, y_tip], color="#111827", lw=0.7, zorder=3)
 
     ax_scale.add_patch(Polygon(
-        [[cx_n, y_tip], [cx_n - half_w, y_base], [cx_n, y_base + 0.025]],
-        closed=True, facecolor="#111827", edgecolor="#111827", lw=0.65, zorder=5
+        [[cx_n, y_tip], [cx_n - half_w, y_base], [cx_n, y_base + 0.020]],
+        closed=True, facecolor="#111827", edgecolor="#111827", lw=0.6, zorder=5
     ))
     ax_scale.add_patch(Polygon(
-        [[cx_n, y_tip], [cx_n + half_w, y_base], [cx_n, y_base + 0.025]],
-        closed=True, facecolor="#FFFFFF", edgecolor="#111827", lw=0.65, zorder=5
+        [[cx_n, y_tip], [cx_n + half_w, y_base], [cx_n, y_base + 0.020]],
+        closed=True, facecolor="#FFFFFF", edgecolor="#111827", lw=0.6, zorder=5
     ))
-    ax_scale.text(cx_n, y_tip + 0.025, "N", ha="center", va="bottom", fontsize=7.6, fontweight="bold", color="#111827", zorder=6)
+    ax_scale.text(cx_n, y_tip + 0.022, "N", ha="center", va="bottom", fontsize=7.2, fontweight="bold", color="#111827", zorder=6)
 
-    # 2. Skala batang proporsional (lebih ramping & berjarak dari panah)
+    # 2. Skala batang diperkecil sedikit agar proporsional & tidak mepet simbol mata angin
     vx0, vx1, vy0, vy1 = view_bounds
     lat_mid = 0.5 * (vy0 + vy1)
     km_per_deg = max(111.32 * np.cos(np.radians(lat_mid)), 1e-5)
     lebar_km = (vx1 - vx0) * km_per_deg
     skala_km = min([0.2, 0.5, 1, 2, 5, 10, 20], key=lambda k: abs(k - lebar_km * 0.35))
 
-    x0, w_bar, y_bar, h_bar = 0.17, 0.66, 0.34, 0.068
+    x0, w_bar, y_bar, h_bar = 0.22, 0.56, 0.31, 0.056
     n_seg = 4
     seg_w = w_bar / n_seg
     for i in range(n_seg):
         ax_scale.add_patch(Rectangle(
             (x0 + i * seg_w, y_bar), seg_w, h_bar,
             facecolor=("#111827" if i % 2 == 0 else "#FFFFFF"),
-            edgecolor="#111827", lw=0.7, zorder=5
+            edgecolor="#111827", lw=0.65, zorder=5
         ))
     for i in range(n_seg + 1):
         xk = x0 + i * seg_w
-        ax_scale.plot([xk, xk], [y_bar - 0.018, y_bar + h_bar + 0.018], color="#111827", lw=0.6, zorder=6)
+        ax_scale.plot([xk, xk], [y_bar - 0.015, y_bar + h_bar + 0.015], color="#111827", lw=0.55, zorder=6)
 
     mid_val = skala_km / 2.0
     mid_str = fmt_id(mid_val, 1 if (mid_val % 1 != 0) else 0)
     end_str = f"{fmt_id(skala_km, 1 if skala_km < 1 else 0)} km"
-    ax_scale.text(x0, y_bar + h_bar + 0.036, "0", ha="center", va="bottom", fontsize=5.6, color="#111827")
-    ax_scale.text(x0 + w_bar * 0.5, y_bar + h_bar + 0.036, mid_str, ha="center", va="bottom", fontsize=5.6, color="#111827")
-    ax_scale.text(x0 + w_bar, y_bar + h_bar + 0.036, end_str, ha="center", va="bottom", fontsize=5.6, fontweight="bold", color="#111827")
+    ax_scale.text(x0, y_bar + h_bar + 0.035, "0", ha="center", va="bottom", fontsize=5.3, color="#111827")
+    ax_scale.text(x0 + w_bar * 0.5, y_bar + h_bar + 0.035, mid_str, ha="center", va="bottom", fontsize=5.3, color="#111827")
+    ax_scale.text(x0 + w_bar, y_bar + h_bar + 0.035, end_str, ha="center", va="bottom", fontsize=5.3, fontweight="bold", color="#111827")
 
     # 3. Rasio skala & deskripsi proyeksi singkat
-    ax_scale.text(0.5, 0.195, f"Skala: {rasio_str}", ha="center", va="center", fontsize=6.8, fontweight="bold", color="#111827")
-    ax_scale.text(0.5, 0.065, "WGS 84 · Grid Geografis", ha="center", va="center", fontsize=4.8, color="#475569")
+    ax_scale.text(0.5, 0.175, f"Skala: {rasio_str}", ha="center", va="center", fontsize=6.6, fontweight="bold", color="#111827")
+    ax_scale.text(0.5, 0.058, "WGS 84 · Grid Geografis", ha="center", va="center", fontsize=4.7, color="#475569")
 
 
 def _ekstrak_lineaments_aman(dem_arr, bounds, struct_arr=None):
