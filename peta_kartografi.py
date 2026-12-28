@@ -413,7 +413,6 @@ def _mask_daratan_dari_satelit(sat_arr):
         return None
     f = sat_arr.astype(np.float32) / 255.0
     r, g, b = f[:, :, 0], f[:, :, 1], f[:, :, 2]
-    # Laut cenderung dominan biru/gelap dengan selisih (b - r) lebih besar
     is_sea = (b > r + 0.04) & (b > g - 0.02) & (r < 0.42)
     return ~is_sea
 
@@ -837,7 +836,7 @@ def _gambar_mini_map_pdf_style(
 ):
     """
     Mini map diperbesar, proporsional, warna soft, batas antar-kabupaten tipis (tanpa garis di laut),
-    dan koordinat 4 sisi rapi seperti main map.
+    minimal 3 garis & label koordinat di tiap sisi, dan rapi seperti main map.
     """
     fx, fy, fw, fh = frame_rect
     ax_frame = fig.add_axes(frame_rect)
@@ -845,7 +844,7 @@ def _gambar_mini_map_pdf_style(
     ax_frame.set_xlim(0, 1)
     ax_frame.set_ylim(0, 1)
 
-    pad_l, pad_r, pad_t, pad_b = 0.125, 0.125, 0.115, 0.115
+    pad_l, pad_r, pad_t, pad_b = 0.135, 0.135, 0.115, 0.115
     ax = fig.add_axes([fx + fw * pad_l, fy + fh * pad_b, fw * (1 - pad_l - pad_r), fh * (1 - pad_t - pad_b)])
     ax.set_facecolor("#c8d7e2")
 
@@ -904,14 +903,9 @@ def _gambar_mini_map_pdf_style(
     else:
         ax.set_facecolor("#d7e4d8")
 
-    # Overlay layer batas antar-kabupaten yang di-clip ke daratan agar tidak ada garis cokelat di laut
-    land_rgba = None
-    if land_mask is not None:
-        land_rgba = np.zeros((land_mask.shape[0], land_mask.shape[1], 4), dtype=np.float32)
-        land_rgba[land_mask, 3] = 1.0
-
-    xticks = np.linspace(ix0, ix1, 4)[1:-1]
-    yticks = np.linspace(iy0, iy1, 4)[1:-1]
+    # Minimal 3 garis & label koordinat di tiap sisi (atas, bawah, kiri, kanan)
+    xticks = np.linspace(ix0, ix1, 5)[1:-1]
+    yticks = np.linspace(iy0, iy1, 5)[1:-1]
     for xv in xticks:
         ax.plot([xv, xv], [iy0, iy1], color="#ffffff", linestyle="--", linewidth=0.45, alpha=0.45, zorder=3)
     for yv in yticks:
@@ -956,7 +950,6 @@ def _gambar_mini_map_pdf_style(
                     if nama and not kab_roi_nama and _ring_memuat_atau_dekat_kotak(ring, left, right, bottom, top, cx, cy):
                         kab_roi_nama = nama.upper()
 
-    # Masking laut di atas garis batas (hanya jika memakai fallback batas tanpa shapefile daratan)
     if land_mask is not None and (gdf_inset is None or getattr(gdf_inset, "empty", True)):
         sea_mask = ~land_mask
         sea_img = np.zeros((sea_mask.shape[0], sea_mask.shape[1], 4), dtype=np.float32)
@@ -1020,16 +1013,16 @@ def _gambar_mini_map_pdf_style(
         lbl_x = format_dms(xv, is_lat=False, include_sec=False)
         ax_frame.plot([tx, tx], [1 - pad_t, 1 - pad_t + 0.030], color="#334155", lw=0.75)
         ax_frame.plot([tx, tx], [pad_b - 0.030, pad_b], color="#334155", lw=0.75)
-        ax_frame.text(tx, 1 - pad_t + 0.044, lbl_x, fontsize=4.3, fontweight="bold", ha="center", va="bottom", color="#1e293b")
-        ax_frame.text(tx, pad_b - 0.044, lbl_x, fontsize=4.3, fontweight="bold", ha="center", va="top", color="#1e293b")
+        ax_frame.text(tx, 1 - pad_t + 0.044, lbl_x, fontsize=4.0, fontweight="bold", ha="center", va="bottom", color="#1e293b")
+        ax_frame.text(tx, pad_b - 0.044, lbl_x, fontsize=4.0, fontweight="bold", ha="center", va="top", color="#1e293b")
 
     for yv in yticks:
         ty = pad_b + (yv - iy0) / (iy1 - iy0) * (1 - pad_t - pad_b)
         lbl_y = format_dms(yv, is_lat=True, include_sec=False)
         ax_frame.plot([pad_l - 0.030, pad_l], [ty, ty], color="#334155", lw=0.75)
         ax_frame.plot([1 - pad_r, 1 - pad_r + 0.030], [ty, ty], color="#334155", lw=0.75)
-        ax_frame.text(pad_l - 0.044, ty, lbl_y, fontsize=4.3, fontweight="bold", ha="right", va="center", rotation=90, color="#1e293b")
-        ax_frame.text(1 - pad_r + 0.044, ty, lbl_y, fontsize=4.3, fontweight="bold", ha="left", va="center", rotation=90, color="#1e293b")
+        ax_frame.text(pad_l - 0.044, ty, lbl_y, fontsize=4.0, fontweight="bold", ha="right", va="center", rotation=90, color="#1e293b")
+        ax_frame.text(1 - pad_r + 0.044, ty, lbl_y, fontsize=4.0, fontweight="bold", ha="left", va="center", rotation=90, color="#1e293b")
 
 
 def _susun_layout_svg_style(
