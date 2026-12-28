@@ -43,6 +43,16 @@ _CACHE_SATELIT_INSET = {}
 # Perkiraan kotak batas administrasi Provinsi Gorontalo (fallback bila ROI berada di Gorontalo)
 _BBOX_PROV_GORONTALO = (121.05, 123.55, 0.28, 1.08)
 
+# Koordinat perkiraan pusat daratan kabupaten/kota di Provinsi Gorontalo (fallback label)
+_LABEL_KAB_GORONTALO = [
+    (121.48, 0.56, "POHUWATO"),
+    (122.05, 0.56, "BOALEMO"),
+    (122.42, 0.84, "GORONTALO UTARA"),
+    (122.72, 0.63, "KAB. GORONTALO"),
+    (123.06, 0.56, "KOTA GTLO"),
+    (123.22, 0.68, "BONE BOLANGO"),
+]
+
 
 def _normalize_bounds(bounds):
     if hasattr(bounds, "left"):
@@ -230,6 +240,27 @@ def _ekstrak_rings_geojson(geom):
             if poly:
                 rings.append([(float(x), float(y)) for x, y in poly[0] if len((x, y)) == 2])
     return [r for r in rings if len(r) >= 3]
+
+
+def _pusat_ring_terbesar(rings):
+    """Mengambil titik tengah dari ring terluas agar label tidak nyasar ke pulau kecil/laut."""
+    best_ring = None
+    best_area = -1.0
+    for ring in rings or []:
+        arr = np.asarray(ring, dtype=np.float64)
+        if arr.ndim != 2 or len(arr) < 3:
+            continue
+        x, y = arr[:, 0], arr[:, 1]
+        area = 0.5 * abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))
+        if area > best_area:
+            best_area = area
+            best_ring = arr
+    if best_ring is None:
+        return None
+    # Bounding-box center lebih stabil untuk polygon memanjang (seperti kabupaten di pesisir)
+    return 0.5 * (float(np.min(best_ring[:, 0])) + float(np.max(best_ring[:, 0]))), 0.5 * (
+        float(np.min(best_ring[:, 1])) + float(np.max(best_ring[:, 1]))
+    )
 
 
 def _ambil_batas_lokal():
@@ -793,13 +824,27 @@ def _gambar_legenda_manual(ax, legend_items):
 
 
 def _gambar_mini_map_pdf_style(
-    ax, bounds, gdf_roi=None, gdf_inset=None, inset_extent=None,
+    fig, frame_rect, bounds, gdf_roi=None, gdf_inset=None, inset_extent=None,
     inset_labels=None, tampilkan_polygon_shp=True
 ):
-    """Mini map basemap satelit 1 provinsi + batas antar-kabupaten + aspek geografis proporsional."""
+    """
+    Mini map proporsional (tanpa stretch):
+    - Frame luar menggambar garis & label koordinat lengkap 4 sisi (atas, bawah, kiri, kanan).
+    - Axes peta di dalam mengikuti skala geografis asli (1/cos(lat_mid)) & membesar/mengecil sesuai extent.
+    """
+    fx, fy, fw, fh = frame_rect
+    ax_frame = fig.add_axes(frame_rect)
+    _style_panel_box(ax_frame, lw=1.3, facecolor="#ffffff")
+    ax_frame.set_xlim(0, 1)
+    ax_frame.set_ylim(0, 1)
+
+    # Ruang dalam untuk label koordinat 4 sisi
+    pad_l, pad_r, pad_t, pad_b = 0.14, 0.14, 0.13, 0.13
+    ax = fig.add_axes([fx + fw * pad_l, fy + fh * pad_b, fw * (1 - pad_l - pad_r), fh * (1 - pad_t - pad_b)])
+    ax.set_facecolor("#182e42")
+
     left, right, bottom, top = _normalize_bounds(bounds)
     cx, cy = 0.5 * (left + right), 0.5 * (bottom + top)
-    ax.set_facecolor("#182e42")
 
     if inset_extent is not None and len(inset_extent) == 4:
         ix0, ix1, iy0, iy1 = [float(v) for v in inset_extent]
@@ -822,18 +867,23 @@ def _gambar_mini_map_pdf_style(
             ix0, ix1 = cx - span_x * 0.5, cx + span_x * 0.5
             iy0, iy1 = cy - span_y * 0.5, cy + span_y * 0.5
 
-    # Sesuaikan extent secara simetris agar rasio bujur:lintang mengikuti skala geografis asli
+    # Skala geografis asli: sesuaikan salah satu sisi secara simetris agar rasio pas dengan kotak
     lat_mid = 0.5 * (iy0 + iy1)
     cos_lat = max(math.cos(math.radians(lat_mid)), 0.25)
+    fig_w, fig_h = fig.get_size_inches()
+    box_w_in = max(fw * (1 - pad_l - pad_r) * fig_w, 1e-4)
+    box_h_in = max(fh * (1 - pad_t - pad_b) * fig_h, 1e-4)
+    box_ratio = box_w_in / box_h_in
+
     span_x = max(ix1 - ix0, 1e-6)
     span_y = max(iy1 - iy0, 1e-6)
-    target_ratio = 1.45
-    if (span_x * cos_lat) / span_y < target_ratio:
-        need_x = (span_y * target_ratio) / cos_lat
+    geo_ratio = (span_x * cos_lat) / span_y
+    if geo_ratio < box_ratio:
+        need_x = (span_y * box_ratio) / cos_lat
         pad = 0.5 * (need_x - span_x)
         ix0, ix1 = ix0 - pad, ix1 + pad
     else:
-        need_y = (span_x * cos_lat) / target_ratio
+        need_y = (span_x * cos_lat) / box_ratio
         pad = 0.5 * (need_y - span_y)
         iy0, iy1 = iy0 - pad, iy1 + pad
 
@@ -843,16 +893,27 @@ def _gambar_mini_map_pdf_style(
     else:
         ax.set_facecolor("#cfe2c7")
 
-    xticks = np.linspace(ix0, ix1, 5)[1:-1]
-    yticks = np.linspace(iy0, iy1, 4)[1:-1]
+    # Garis koordinat (graticule) di atas basemap
+    xticks = np.linspace(ix0, ix1, 4)[1:-1]
+    yticks = np.linspace(iy0, iy1, 3)
     for xv in xticks:
-        ax.plot([xv, xv], [iy0, iy1], color="#e2e8f0", linestyle=":", linewidth=0.55, alpha=0.65, zorder=3)
-    for yv in yticks:
-        ax.plot([ix0, ix1], [yv, yv], color="#e2e8f0", linestyle=":", linewidth=0.55, alpha=0.65, zorder=3)
+        ax.plot([xv, xv], [iy0, iy1], color="#e2e8f0", linestyle="--", linewidth=0.55, alpha=0.72, zorder=3)
+    for yv in yticks[1:-1]:
+        ax.plot([ix0, ix1], [yv, yv], color="#e2e8f0", linestyle="--", linewidth=0.55, alpha=0.72, zorder=3)
 
+    # Batas kabupaten & label terukur
+    label_candidates = []
     if gdf_inset is not None and not getattr(gdf_inset, "empty", True):
-        gdf_inset.boundary.plot(ax=ax, edgecolor="#090d16", linewidth=2.2, zorder=4)
-        gdf_inset.boundary.plot(ax=ax, edgecolor="#fde047", linewidth=1.1, linestyle="-", zorder=5)
+        gdf_inset.boundary.plot(ax=ax, edgecolor="#090d16", linewidth=2.1, zorder=4)
+        gdf_inset.boundary.plot(ax=ax, edgecolor="#fde047", linewidth=1.05, linestyle="-", zorder=5)
+        name_col = next((c for c in ("name", "NAMOBJ", "kab_kota", "KAB_KOTA", "WADMKK") if c in gdf_inset.columns), None)
+        if name_col:
+            for _, row in gdf_inset.iterrows():
+                nm = str(row.get(name_col) or "").strip()
+                geom = row.geometry
+                if nm and geom is not None and not geom.is_empty:
+                    pt = geom.representative_point()
+                    label_candidates.append((float(pt.x), float(pt.y), nm.upper()))
     else:
         polys_lokal = _ambil_batas_lokal()
         if polys_lokal:
@@ -860,90 +921,92 @@ def _gambar_mini_map_pdf_style(
                 for ring in rings:
                     arr = np.asarray(ring, dtype=np.float64)
                     if arr.ndim == 2 and len(arr) >= 2:
-                        ax.plot(arr[:, 0], arr[:, 1], color="#090d16", linewidth=2.1, alpha=0.95, zorder=4, clip_on=True)
-                        ax.plot(arr[:, 0], arr[:, 1], color="#fde047", linewidth=1.05, linestyle="-", alpha=0.98, zorder=5, clip_on=True)
-                if nama and rings:
-                    arr0 = np.asarray(rings[0], dtype=np.float64)
-                    mx, my = float(np.mean(arr0[:, 0])), float(np.mean(arr0[:, 1]))
-                    if ix0 <= mx <= ix1 and iy0 <= my <= iy1:
-                        ax.text(
-                            mx, my, nama.upper(), fontsize=3.8, fontweight="bold",
-                            color="#ffffff", ha="center", va="center", zorder=7, clip_on=True,
-                            bbox=dict(boxstyle="round,pad=0.06", fc="#090d16", ec="#fde047", lw=0.35, alpha=0.78),
-                        )
+                        ax.plot(arr[:, 0], arr[:, 1], color="#090d16", linewidth=2.0, alpha=0.95, zorder=4, clip_on=True)
+                        ax.plot(arr[:, 0], arr[:, 1], color="#fde047", linewidth=1.0, linestyle="-", alpha=0.98, zorder=5, clip_on=True)
+                pt_c = _pusat_ring_terbesar(rings)
+                if nama and pt_c is not None:
+                    label_candidates.append((pt_c[0], pt_c[1], nama.upper()))
         else:
             polys_osm = _ambil_batas_admin_provinsi((ix0, ix1, iy0, iy1), admin_levels="4|5|6")
             for nama, lvl, rings in polys_osm:
                 is_prov = (lvl == "4")
-                lw_bg = 2.6 if is_prov else 1.8
-                lw_fg = 1.35 if is_prov else 0.9
-                col_fg = "#f97316" if is_prov else "#fde047"
-                ls_fg = "-" if is_prov else "--"
                 for ring in rings:
                     arr = np.asarray(ring, dtype=np.float64)
                     if arr.ndim == 2 and len(arr) >= 2:
-                        ax.plot(arr[:, 0], arr[:, 1], color="#090d16", linewidth=lw_bg, alpha=0.95, zorder=4, clip_on=True)
-                        ax.plot(arr[:, 0], arr[:, 1], color=col_fg, linewidth=lw_fg, linestyle=ls_fg, alpha=0.98, zorder=5, clip_on=True)
-                if nama and rings and not is_prov:
-                    arr0 = np.asarray(rings[0], dtype=np.float64)
-                    mx, my = float(np.mean(arr0[:, 0])), float(np.mean(arr0[:, 1]))
-                    if ix0 <= mx <= ix1 and iy0 <= my <= iy1:
-                        ax.text(
-                            mx, my, nama.upper(), fontsize=3.6, fontweight="bold",
-                            color="#ffffff", ha="center", va="center", zorder=7, clip_on=True,
-                            bbox=dict(boxstyle="round,pad=0.05", fc="#090d16", ec="#fde047", lw=0.3, alpha=0.75),
+                        ax.plot(
+                            arr[:, 0], arr[:, 1], color="#090d16",
+                            linewidth=(2.5 if is_prov else 1.7), alpha=0.95, zorder=4, clip_on=True
                         )
+                        ax.plot(
+                            arr[:, 0], arr[:, 1],
+                            color=("#f97316" if is_prov else "#fde047"),
+                            linewidth=(1.3 if is_prov else 0.9),
+                            linestyle=("-" if is_prov else "--"),
+                            alpha=0.98, zorder=5, clip_on=True
+                        )
+                pt_c = _pusat_ring_terbesar(rings)
+                if nama and not is_prov and pt_c is not None:
+                    label_candidates.append((pt_c[0], pt_c[1], nama.upper()))
+            if not label_candidates and 120.5 <= cx <= 124.2 and -0.2 <= cy <= 1.6:
+                label_candidates.extend(_LABEL_KAB_GORONTALO)
+
+    if inset_labels:
+        label_candidates = [
+            (float(it[0]), float(it[1]), str(it[2]).upper())
+            for it in inset_labels if len(it) >= 3
+        ]
+
+    # Plot label kabupaten dengan anti-overlap sederhana di dalam extent
+    placed = []
+    min_d = max(ix1 - ix0, iy1 - iy0) * 0.11
+    for lx, ly, lbl in label_candidates:
+        if not (ix0 + 0.06 <= lx <= ix1 - 0.06 and iy0 + 0.05 <= ly <= iy1 - 0.05):
+            continue
+        if any(np.hypot(lx - px, ly - py) < min_d for px, py in placed):
+            continue
+        placed.append((lx, ly))
+        ax.text(
+            lx, ly, lbl, fontsize=3.8, fontweight="bold", color="#ffffff",
+            ha="center", va="center", zorder=8, clip_on=True,
+            bbox=dict(boxstyle="round,pad=0.06", fc="#090d16", ec="#fde047", lw=0.35, alpha=0.80),
+        )
 
     if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
-        gdf_roi.plot(ax=ax, facecolor="#ef4444", edgecolor="#ffffff", linewidth=0.95, alpha=0.55, zorder=6)
+        gdf_roi.plot(ax=ax, facecolor="#ef4444", edgecolor="#ffffff", linewidth=0.95, alpha=0.60, zorder=6)
 
-    for item in (inset_labels or []):
-        try:
-            lx, ly, lbl = float(item[0]), float(item[1]), str(item[2])
-            if ix0 <= lx <= ix1 and iy0 <= ly <= iy1:
-                ax.text(
-                    lx, ly, lbl, fontsize=3.9, fontweight="bold", color="#ffffff",
-                    ha="center", va="center", zorder=8, clip_on=True,
-                    bbox=dict(boxstyle="round,pad=0.05", fc="#090d16", ec="none", alpha=0.76),
-                )
-        except Exception:
-            continue
-
-    box_w = max(right - left, (ix1 - ix0) * 0.085)
-    box_h = max(top - bottom, (iy1 - iy0) * 0.12)
+    box_w = max(right - left, (ix1 - ix0) * 0.075)
+    box_h = max(top - bottom, (iy1 - iy0) * 0.10)
     ax.add_patch(Rectangle(
         (cx - box_w * 0.5, cy - box_h * 0.5), box_w, box_h,
-        fill=False, edgecolor="#ff1744", linewidth=1.7, zorder=10, clip_on=True
+        fill=False, edgecolor="#ff1744", linewidth=1.6, zorder=10, clip_on=True
     ))
 
     ax.set_xlim(ix0, ix1)
     ax.set_ylim(iy0, iy1)
     ax.set_aspect(1.0 / cos_lat, adjustable="box")
     ax.set_anchor("C")
-
-    ax.set_xticks(xticks)
-    ax.set_yticks(yticks)
-    ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: format_dms(x, is_lat=False, include_sec=False)))
-    ax.yaxis.set_major_formatter(FuncFormatter(lambda y, _: format_dms(y, is_lat=True, include_sec=False)))
-    ax.tick_params(
-        axis="x", labelsize=4.1,
-        top=True, bottom=True, labeltop=True, labelbottom=True,
-        direction="out", length=2.0, width=0.65, pad=1.3, colors="#111827"
-    )
-    ax.tick_params(
-        axis="y", labelsize=4.1,
-        left=True, right=True, labelleft=True, labelright=True,
-        direction="out", length=2.0, width=0.65, pad=1.3, colors="#111827"
-    )
-    for lbl in ax.get_yticklabels():
-        lbl.set_rotation(90)
-        lbl.set_va("center")
-
-    ax.set_xlabel("")
-    ax.set_ylabel("")
+    ax.set_xticks([])
+    ax.set_yticks([])
     for sp in ax.spines.values():
-        sp.set_linewidth(1.1)
+        sp.set_linewidth(1.0)
         sp.set_color("#111827")
+
+    # Gambar label koordinat 4 sisi secara eksplisit di ax_frame agar tidak pernah hilang
+    for xv in xticks:
+        tx = pad_l + (xv - ix0) / (ix1 - ix0) * (1 - pad_l - pad_r)
+        lbl_x = format_dms(xv, is_lat=False, include_sec=False)
+        ax_frame.plot([tx, tx], [1 - pad_t, 1 - pad_t + 0.03], color="#111827", lw=0.7)
+        ax_frame.plot([tx, tx], [pad_b - 0.03, pad_b], color="#111827", lw=0.7)
+        ax_frame.text(tx, 1 - pad_t + 0.045, lbl_x, fontsize=3.9, ha="center", va="bottom", color="#111827")
+        ax_frame.text(tx, pad_b - 0.045, lbl_x, fontsize=3.9, ha="center", va="top", color="#111827")
+
+    for yv in yticks:
+        ty = pad_b + (yv - iy0) / (iy1 - iy0) * (1 - pad_t - pad_b)
+        lbl_y = format_dms(yv, is_lat=True, include_sec=False)
+        ax_frame.plot([pad_l - 0.03, pad_l], [ty, ty], color="#111827", lw=0.7)
+        ax_frame.plot([1 - pad_r, 1 - pad_r + 0.03], [ty, ty], color="#111827", lw=0.7)
+        ax_frame.text(pad_l - 0.045, ty, lbl_y, fontsize=3.9, ha="right", va="center", rotation=90, color="#111827")
+        ax_frame.text(1 - pad_r + 0.045, ty, lbl_y, fontsize=3.9, ha="left", va="center", rotation=90, color="#111827")
 
 
 def _susun_layout_svg_style(
@@ -998,13 +1061,9 @@ def _susun_layout_svg_style(
     rasio_str = _hitung_skala_rasio(view_bounds, main_rect[2] * fig_w)
     _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str)
 
-    # Kotak inset menyatu dengan warna laut basemap satelit, ruang 4 sisi untuk koordinat
-    ax_inset_frame = fig.add_axes([rx, 0.423, rw, 0.195])
-    _style_panel_box(ax_inset_frame, lw=1.3, facecolor="#182e42")
-
-    ax_inset = fig.add_axes([rx + 0.020, 0.443, rw - 0.040, 0.155])
     _gambar_mini_map_pdf_style(
-        ax_inset, view_bounds, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
+        fig, [rx, 0.423, rw, 0.195], view_bounds,
+        gdf_roi=gdf_roi, gdf_inset=gdf_inset,
         inset_extent=inset_extent, inset_labels=inset_labels,
         tampilkan_polygon_shp=tampilkan_polygon_shp,
     )
