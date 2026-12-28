@@ -2,6 +2,8 @@ import io
 import json
 import math
 import os
+import ssl
+import time
 import zipfile
 import textwrap
 import urllib.parse
@@ -58,15 +60,6 @@ ALIAS_TO_KODE_REGULASI = {
     "16": "16", "pippib": "16",
     "17": "17", "pptpkh": "17",
     "18": "18", "rtrw": "18", "pola_ruang": "18",
-}
-
-FALLBACK_KEY_REGULASI = {
-    "13": "geo",
-    "14": "geo",
-    "15": "history",
-    "16": "struct",
-    "17": "soil",
-    "18": "geo",
 }
 
 CMAP_MAP_REGULASI = {
@@ -135,6 +128,37 @@ LEGENDA_REGULASI = {
     ],
 }
 
+# Endpoint web regulasi (WMS / ArcGIS REST MapServer export) via env/secrets
+ENDPOINT_WEB_REGULASI = {
+    "13": [
+        {"type": "arcgis_export", "url": os.environ.get("SIGAP_KH_EXPORT_URL", ""), "layers": "show:0"},
+        {"type": "wms", "url": os.environ.get("SIGAP_KH_WMS_URL", ""), "layers": "kawasan_hutan"},
+    ],
+    "14": [
+        {"type": "arcgis_export", "url": os.environ.get("SIGAP_APL_EXPORT_URL", ""), "layers": "show:0"},
+        {"type": "wms", "url": os.environ.get("SIGAP_APL_WMS_URL", ""), "layers": "apl"},
+    ],
+    "15": [
+        {"type": "arcgis_export", "url": os.environ.get("SIGAP_PIAPS_EXPORT_URL", ""), "layers": "show:0"},
+        {"type": "wms", "url": os.environ.get("SIGAP_PIAPS_WMS_URL", ""), "layers": "piaps"},
+    ],
+    "16": [
+        {"type": "arcgis_export", "url": os.environ.get("SIGAP_PIPPIB_EXPORT_URL", ""), "layers": "show:0"},
+        {"type": "wms", "url": os.environ.get("SIGAP_PIPPIB_WMS_URL", ""), "layers": "pippib"},
+    ],
+    "17": [
+        {"type": "arcgis_export", "url": os.environ.get("SIGAP_PPTPKH_EXPORT_URL", ""), "layers": "show:0"},
+        {"type": "wms", "url": os.environ.get("SIGAP_PPTPKH_WMS_URL", ""), "layers": "pptpkh"},
+    ],
+    "18": [
+        {"type": "arcgis_export", "url": os.environ.get("RTRW_EXPORT_URL", ""), "layers": "show:0"},
+        {"type": "wms", "url": os.environ.get("GISTARU_WMS_URL", ""), "layers": "rtrw"},
+    ],
+}
+
+_CACHE_WEB_REGULASI = {}
+_TTL_WEB_DETIK = 6 * 3600
+
 _CACHE_ALAMAT_SHP = {}
 _CACHE_BATAS_ADMIN = {}
 _CACHE_BATAS_LOKAL = None
@@ -152,11 +176,90 @@ _LABEL_KAB_GORONTALO = [
 ]
 
 
+def clear_cache_web_regulasi():
+    _CACHE_WEB_REGULASI.clear()
+
+
 def _normalize_bounds(bounds):
     if hasattr(bounds, "left"):
         return float(bounds.left), float(bounds.right), float(bounds.bottom), float(bounds.top)
     left, right, bottom, top = [float(x) for x in bounds]
     return left, right, bottom, top
+
+
+def _fetch_bytes_aman(url: str, timeout: float = 5.5, allow_insecure_ssl: bool = False):
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "GeoProspectKartografi/1.0",
+            "Accept": "image/png,image/*,*/*;q=0.8",
+        },
+    )
+    ctx = ssl._create_unverified_context() if allow_insecure_ssl else None
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        data = resp.read()
+        if "image" not in ctype and not data.startswith(b"\x89PNG"):
+            return None
+        return data
+
+
+def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int = 900, ttl_detik: int = _TTL_WEB_DETIK):
+    left, right, bottom, top = _normalize_bounds(bounds)
+    key = f"{kode}_{round(left, 4)}_{round(right, 4)}_{round(bottom, 4)}_{round(top, 4)}_{width}x{height}"
+    now = time.time()
+    cached = _CACHE_WEB_REGULASI.get(key)
+    if cached and (now - cached["ts"]) < ttl_detik:
+        return cached["img"], cached["status"]
+
+    bbox_str = f"{left},{bottom},{right},{top}"
+    for cfg in ENDPOINT_WEB_REGULASI.get(kode, []):
+        base_url = (cfg.get("url") or "").strip()
+        if not base_url:
+            continue
+        kind = cfg.get("type", "wms")
+        if kind == "arcgis_export":
+            params = {
+                "bbox": bbox_str,
+                "bboxSR": "4326",
+                "imageSR": "4326",
+                "size": f"{width},{height}",
+                "format": "png32",
+                "transparent": "true",
+                "f": "image",
+            }
+            if cfg.get("layers"):
+                params["layers"] = cfg["layers"]
+        else:
+            params = {
+                "SERVICE": "WMS",
+                "VERSION": "1.3.0",
+                "REQUEST": "GetMap",
+                "LAYERS": cfg.get("layers", ""),
+                "STYLES": "",
+                "CRS": "EPSG:4326",
+                "BBOX": f"{bottom},{left},{top},{right}",
+                "WIDTH": str(width),
+                "HEIGHT": str(height),
+                "FORMAT": "image/png",
+                "TRANSPARENT": "TRUE",
+            }
+
+        sep = "&" if "?" in base_url else "?"
+        url = f"{base_url}{sep}{urllib.parse.urlencode(params)}"
+        for insecure in (False, True):
+            try:
+                raw = _fetch_bytes_aman(url, timeout=5.5, allow_insecure_ssl=insecure)
+                if raw:
+                    arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"), dtype=np.uint8)
+                    status = "live_insecure_ssl" if insecure else "live_ok"
+                    _CACHE_WEB_REGULASI[key] = {"ts": now, "img": arr, "status": status}
+                    return arr, status
+            except Exception:
+                continue
+
+    _CACHE_WEB_REGULASI[key] = {"ts": now, "img": None, "status": "unavailable"}
+    return None, "unavailable"
 
 
 def fmt_id(val, dec=2):
@@ -295,9 +398,9 @@ def _ada_data_survei(df_float=None, df_outcrop=None, df_recon=None, df_trap=None
 
 def _daftar_sumber_peta(kode, gdf_roi=None, tampilkan_polygon_shp=True, ada_survei=False, jaringan_osm=None):
     if kode in KEY_MAP_REGULASI:
-        sumber = ["KLHK / Web SIGAP", "BIG RBI & DEMNAS", "Esri World Imagery"]
+        sumber = ["KLHK / Web SIGAP (Live)", "BIG RBI & DEMNAS", "Esri World Imagery"]
         if kode == "18":
-            sumber.insert(1, "ATR/BPN RTRW & GISTARU")
+            sumber.insert(1, "ATR/BPN RTRW & GISTARU (Live)")
     else:
         sumber = [
             "BIG RBI & DEMNAS", "ESA Sentinel-1 SAR (GEE)", "ESA Sentinel-2 MSI (GEE)",
@@ -424,7 +527,8 @@ def _lonlat_to_tile(lon, lat, z):
     lat_c = max(min(lat, 85.05112878), -85.05112878)
     n = 2.0 ** z
     xtile = (lon + 180.0) / 360.0 * n
-    ytile = (1.0 - math.asinh(math.tan(math.radians(lat_c))) / math.pi) / 2.0 * n
+    lat_rad = math.radians(lat_c)
+    ytile = (1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n
     return xtile, ytile
 
 
@@ -977,6 +1081,8 @@ def _gambar_mini_map_pdf_style(
     ax.set_ylim(iy0, iy1)
     ax.set_aspect(1.0 / cos_lat, adjustable="box")
     ax.set_anchor("C")
+    ax.set_xlabel("")
+    ax.set_ylabel("")
     ax.set_xticks([])
     ax.set_yticks([])
     for sp in ax.spines.values():
@@ -1113,27 +1219,6 @@ def _kumpulkan_items_overlay_aktif(
     return items
 
 
-def _warna_dari_atribut_regulasi(val, kode: str):
-    s = str(val or "").strip().lower()
-    if kode == "13":
-        if "lindung" in s or s == "hl":
-            return WARNA_KAWASAN_HUTAN["hl"]
-        if "produksi terbatas" in s or s == "hpt":
-            return WARNA_KAWASAN_HUTAN["hpt"]
-        if "konversi" in s or s == "hpk":
-            return WARNA_KAWASAN_HUTAN["hpk"]
-        if "produksi" in s or s == "hp":
-            return WARNA_KAWASAN_HUTAN["hp"]
-        if any(k in s for k in ("konservasi", "cagar", "suaka", "taman", "ca", "sm", "tn", "twa")):
-            return WARNA_KAWASAN_HUTAN["ca"]
-        if "apl" in s or "penggunaan lain" in s:
-            return WARNA_KAWASAN_HUTAN["apl"]
-    cmap = PALET_REGULASI_LIST.get(kode)
-    if cmap is not None:
-        return cmap(abs(hash(s)) % max(cmap.N, 1))
-    return "#90a4ae"
-
-
 def _siapkan_gdf_4326(gdf):
     if gdf is None or getattr(gdf, "empty", True):
         return None
@@ -1148,40 +1233,6 @@ def _siapkan_gdf_4326(gdf):
     except Exception:
         pass
     return out
-
-
-def _cari_layer_regulasi(layers_vektor, kode):
-    if not isinstance(layers_vektor, dict):
-        return None
-    for k, v in layers_vektor.items():
-        k_norm = ALIAS_TO_KODE_REGULASI.get(str(k).strip().lower(), str(k).strip().lower())
-        if k_norm == kode:
-            gdf_ok = _siapkan_gdf_4326(v)
-            if gdf_ok is not None:
-                return gdf_ok
-    return None
-
-
-def _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds):
-    gdf_layer = _cari_layer_regulasi(layers_vektor, kode)
-    if gdf_layer is None:
-        return False
-
-    left, right, bottom, top = _normalize_bounds(v_bounds)
-    try:
-        gdf_clip = gdf_layer.cx[left:right, bottom:top]
-        if gdf_clip is None or getattr(gdf_clip, "empty", True):
-            gdf_clip = gdf_layer
-    except Exception:
-        gdf_clip = gdf_layer
-
-    kol_nama = next((c for c in ("namobj", "NAMOBJ", "fungsi_kws", "fungsikws", "keterangan", "kelas", "nama") if c in gdf_clip.columns), None)
-    if kol_nama:
-        for val, grp in gdf_clip.groupby(kol_nama, dropna=False):
-            grp.plot(ax=ax, facecolor=_warna_dari_atribut_regulasi(val, kode), alpha=0.72, edgecolor="#111827", linewidth=0.85, zorder=4)
-    else:
-        gdf_clip.plot(ax=ax, facecolor=_warna_dari_atribut_regulasi("", kode), alpha=0.55, edgecolor="#111827", linewidth=0.90, zorder=4)
-    return True
 
 
 def render_peta_pilihan(
@@ -1291,27 +1342,25 @@ def render_peta_pilihan(
         cmap_map = {"2": "turbo", "3": "Set2", "5": "inferno", "6": "viridis", "7": "YlOrRd", "8": "YlOrBr", "9": "plasma", "10": "YlOrBr", "11": "Blues", "12": "terrain", **CMAP_MAP_REGULASI}
         r_key = key_map.get(kode, "mpi")
         is_regulasi = kode in KEY_MAP_REGULASI
-        fallback_key = FALLBACK_KEY_REGULASI.get(kode, "geo")
-        arr_reg = _as_float_2d(rasters.get(r_key), shape_fallback=mpi_raw.shape) if (is_regulasi and rasters.get(r_key) is not None) else None
-        arr_fb = _as_float_2d(rasters.get(fallback_key, dem_raw), shape_fallback=mpi_raw.shape)
-        arr_l = arr_reg if is_regulasi else _as_float_2d(rasters.get(r_key, mpi_raw), shape_fallback=mpi_raw.shape)
+        arr_l = _as_float_2d(rasters.get(r_key, mpi_raw), shape_fallback=mpi_raw.shape)
         cmap_l = PALET_REGULASI_LIST.get(kode, cmap_map.get(kode, "turbo"))
-        vmin_l, vmax_l = _minmax_aman(arr_l if arr_l is not None else arr_fb, 0.0, 1.0)
+        vmin_l, vmax_l = _minmax_aman(arr_l, 0.0, 1.0)
+        web_img, web_status = _ambil_layer_web_regulasi(kode, bounds) if is_regulasi else (None, "n/a")
 
         def _plot_lain(ax, v_bounds):
             ax.set_facecolor("#f8fafc" if is_regulasi else "#ffffff")
             if is_regulasi:
-                has_vektor = _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds)
-                if arr_reg is not None:
-                    _gambar_raster_penuh_main(ax, arr_reg, v_bounds, cmap_l, zorder=(0 if has_vektor else 1))
-                    if has_vektor:
-                        ax.images[-1].set_alpha(0.25)
-                elif not has_vektor:
-                    # Fallback visual: tampilkan latar geologi/DEM tipis + arsir batas SHP agar peta tetap terbaca
-                    _gambar_raster_penuh_main(ax, arr_fb, v_bounds, "Set2" if fallback_key == "geo" else "terrain", zorder=1)
-                    ax.images[-1].set_alpha(0.24)
-                    if gdf_roi_4326 is not None:
-                        gdf_roi_4326.plot(ax=ax, facecolor="#e2e8f0", edgecolor="#111827", linewidth=1.3, alpha=0.45, zorder=3)
+                if web_img is not None:
+                    ax.imshow(web_img, extent=[left, right, bottom, top], origin="upper", aspect="auto", zorder=3)
+                else:
+                    ax.text(
+                        0.5 * (left + right), 0.5 * (bottom + top),
+                        f"Koneksi web regulasi ({kode}) tidak tersedia\n(cek URL/SSL/akses server)",
+                        ha="center", va="center", fontsize=8.8, fontweight="bold",
+                        color="#0f172a",
+                        bbox=dict(boxstyle="round,pad=0.4", fc="#ffffff", ec="#dc2626", lw=0.9, alpha=0.92),
+                        zorder=11,
+                    )
             else:
                 _gambar_raster_penuh_main(ax, arr_l, v_bounds, cmap_l, zorder=1)
 
@@ -1364,8 +1413,8 @@ def render_peta_pilihan(
             items_lain.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Kontur DEM"})
         elif kode in LEGENDA_REGULASI:
             items_lain = list(LEGENDA_REGULASI[kode])
-            if _cari_layer_regulasi(layers_vektor, kode) is None:
-                items_lain.append({"kind": "patch", "color": "#e2e8f0", "label": "Fallback Geologi/SHP"})
+            status_lbl = "Live Web" if web_status.startswith("live") else "Web Offline"
+            items_lain.append({"kind": "patch", "color": ("#2e7d32" if web_status.startswith("live") else "#dc2626"), "label": f"Status: {status_lbl}"})
 
         items_lain.extend(_kumpulkan_items_overlay_aktif(gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, jaringan_alur_dem, jaringan_osm, jalur_lacak, tampilkan_target=tampilkan_target, mode_bintang=False, tampilkan_polygon_shp=tampilkan_polygon_shp, include_lineaments=(kode in ("2", "3", "5") and bool(lineaments)), lineament_label="Kelurusan Sesar"))
         _susun_layout_svg_style(fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul, _plot_lain, items_lain, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm)
