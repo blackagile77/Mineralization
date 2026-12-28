@@ -8,6 +8,7 @@ import zipfile
 import textwrap
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 import numpy as np
 import matplotlib
 
@@ -128,35 +129,72 @@ LEGENDA_REGULASI = {
     ],
 }
 
-# Endpoint web regulasi (WMS / ArcGIS REST MapServer export) via env/secrets
+SIGAP_TATAK_WMS_URL = os.environ.get(
+    "SIGAP_TATAK_WMS_URL",
+    "https://sigap.kehutanan.go.id/sigap-forge-geoserver-2026/tatak/wms",
+)
+GISTARU_REST_BASE = os.environ.get(
+    "GISTARU_REST_BASE",
+    "https://gistaru.atrbpn.go.id/arcgis/rest/services",
+).rstrip("/")
+
 ENDPOINT_WEB_REGULASI = {
     "13": [
+        {
+            "type": "wms",
+            "url": os.environ.get("SIGAP_KH_WMS_URL", SIGAP_TATAK_WMS_URL),
+            "layers": os.environ.get("SIGAP_KH_LAYERS", "tatak:kawasan_hutan,kawasan_hutan,KH"),
+        },
         {"type": "arcgis_export", "url": os.environ.get("SIGAP_KH_EXPORT_URL", ""), "layers": "show:0"},
-        {"type": "wms", "url": os.environ.get("SIGAP_KH_WMS_URL", ""), "layers": "kawasan_hutan"},
     ],
     "14": [
+        {
+            "type": "wms",
+            "url": os.environ.get("SIGAP_APL_WMS_URL", SIGAP_TATAK_WMS_URL),
+            "layers": os.environ.get("SIGAP_APL_LAYERS", "tatak:apl,apl,APL"),
+        },
         {"type": "arcgis_export", "url": os.environ.get("SIGAP_APL_EXPORT_URL", ""), "layers": "show:0"},
-        {"type": "wms", "url": os.environ.get("SIGAP_APL_WMS_URL", ""), "layers": "apl"},
     ],
     "15": [
+        {
+            "type": "wms",
+            "url": os.environ.get("SIGAP_PIAPS_WMS_URL", SIGAP_TATAK_WMS_URL),
+            "layers": os.environ.get("SIGAP_PIAPS_LAYERS", "tatak:piaps,piaps,PIAPS"),
+        },
         {"type": "arcgis_export", "url": os.environ.get("SIGAP_PIAPS_EXPORT_URL", ""), "layers": "show:0"},
-        {"type": "wms", "url": os.environ.get("SIGAP_PIAPS_WMS_URL", ""), "layers": "piaps"},
     ],
     "16": [
+        {
+            "type": "wms",
+            "url": os.environ.get("SIGAP_PIPPIB_WMS_URL", SIGAP_TATAK_WMS_URL),
+            "layers": os.environ.get("SIGAP_PIPPIB_LAYERS", "tatak:pippib,pippib,PIPPIB"),
+        },
         {"type": "arcgis_export", "url": os.environ.get("SIGAP_PIPPIB_EXPORT_URL", ""), "layers": "show:0"},
-        {"type": "wms", "url": os.environ.get("SIGAP_PIPPIB_WMS_URL", ""), "layers": "pippib"},
     ],
     "17": [
+        {
+            "type": "wms",
+            "url": os.environ.get("SIGAP_PPTPKH_WMS_URL", SIGAP_TATAK_WMS_URL),
+            "layers": os.environ.get("SIGAP_PPTPKH_LAYERS", "tatak:pptpkh,pptpkh,PPTPKH"),
+        },
         {"type": "arcgis_export", "url": os.environ.get("SIGAP_PPTPKH_EXPORT_URL", ""), "layers": "show:0"},
-        {"type": "wms", "url": os.environ.get("SIGAP_PPTPKH_WMS_URL", ""), "layers": "pptpkh"},
     ],
     "18": [
-        {"type": "arcgis_export", "url": os.environ.get("RTRW_EXPORT_URL", ""), "layers": "show:0"},
-        {"type": "wms", "url": os.environ.get("GISTARU_WMS_URL", ""), "layers": "rtrw"},
+        {
+            "type": "arcgis_export",
+            "url": os.environ.get("RTRW_EXPORT_URL", f"{GISTARU_REST_BASE}/RTRW_Provinsi/MapServer/export"),
+            "layers": os.environ.get("RTRW_LAYERS", ""),
+        },
+        {
+            "type": "wms",
+            "url": os.environ.get("GISTARU_WMS_URL", ""),
+            "layers": os.environ.get("GISTARU_WMS_LAYERS", "rtrw"),
+        },
     ],
 }
 
 _CACHE_WEB_REGULASI = {}
+_CACHE_WMS_CAPABILITIES = {}
 _TTL_WEB_DETIK = 6 * 3600
 
 _CACHE_ALAMAT_SHP = {}
@@ -178,6 +216,7 @@ _LABEL_KAB_GORONTALO = [
 
 def clear_cache_web_regulasi():
     _CACHE_WEB_REGULASI.clear()
+    _CACHE_WMS_CAPABILITIES.clear()
 
 
 def _normalize_bounds(bounds):
@@ -187,7 +226,7 @@ def _normalize_bounds(bounds):
     return left, right, bottom, top
 
 
-def _fetch_bytes_aman(url: str, timeout: float = 5.5, allow_insecure_ssl: bool = False):
+def _fetch_bytes_aman(url: str, timeout: float = 6.5, allow_insecure_ssl: bool = False):
     req = urllib.request.Request(
         url,
         headers={
@@ -204,6 +243,38 @@ def _fetch_bytes_aman(url: str, timeout: float = 5.5, allow_insecure_ssl: bool =
         return data
 
 
+def _discover_wms_layers(base_url: str, keyword: str):
+    key = base_url.strip()
+    now = time.time()
+    cached = _CACHE_WMS_CAPABILITIES.get(key)
+    if cached and (now - cached["ts"]) < _TTL_WEB_DETIK:
+        names = cached["names"]
+    else:
+        sep = "&" if "?" in key else "?"
+        cap_url = f"{key}{sep}SERVICE=WMS&REQUEST=GetCapabilities"
+        names = []
+        for insecure in (False, True):
+            try:
+                req = urllib.request.Request(cap_url, headers={"User-Agent": "GeoProspectKartografi/1.0"})
+                ctx = ssl._create_unverified_context() if insecure else None
+                with urllib.request.urlopen(req, timeout=6.0, context=ctx) as resp:
+                    xml_bytes = resp.read()
+                root = ET.fromstring(xml_bytes)
+                for elem in root.iter():
+                    if elem.tag.endswith("Name") and elem.text:
+                        t = elem.text.strip()
+                        if t and t not in names:
+                            names.append(t)
+                break
+            except Exception:
+                continue
+        _CACHE_WMS_CAPABILITIES[key] = {"ts": now, "names": names}
+
+    kw = (keyword or "").lower()
+    matched = [n for n in names if kw and kw in n.lower()]
+    return matched[:2] if matched else names[:1]
+
+
 def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int = 900, ttl_detik: int = _TTL_WEB_DETIK):
     left, right, bottom, top = _normalize_bounds(bounds)
     key = f"{kode}_{round(left, 4)}_{round(right, 4)}_{round(bottom, 4)}_{round(top, 4)}_{width}x{height}"
@@ -213,12 +284,24 @@ def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int 
         return cached["img"], cached["status"]
 
     bbox_str = f"{left},{bottom},{right},{top}"
+    keyword_kode = {
+        "13": "kawasan",
+        "14": "apl",
+        "15": "piaps",
+        "16": "pippib",
+        "17": "pptpkh",
+        "18": "rtrw",
+    }.get(kode, "")
+
     for cfg in ENDPOINT_WEB_REGULASI.get(kode, []):
         base_url = (cfg.get("url") or "").strip()
         if not base_url:
             continue
         kind = cfg.get("type", "wms")
+
         if kind == "arcgis_export":
+            if base_url.rstrip("/").endswith("/rest/services"):
+                continue
             params = {
                 "bbox": bbox_str,
                 "bboxSR": "4326",
@@ -230,33 +313,46 @@ def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int 
             }
             if cfg.get("layers"):
                 params["layers"] = cfg["layers"]
+            sep = "&" if "?" in base_url else "?"
+            candidates = [f"{base_url}{sep}{urllib.parse.urlencode(params)}"]
         else:
-            params = {
-                "SERVICE": "WMS",
-                "VERSION": "1.3.0",
-                "REQUEST": "GetMap",
-                "LAYERS": cfg.get("layers", ""),
-                "STYLES": "",
-                "CRS": "EPSG:4326",
-                "BBOX": f"{bottom},{left},{top},{right}",
-                "WIDTH": str(width),
-                "HEIGHT": str(height),
-                "FORMAT": "image/png",
-                "TRANSPARENT": "TRUE",
-            }
+            raw_layers = [x.strip() for x in str(cfg.get("layers") or "").split(",") if x.strip()]
+            discovered = _discover_wms_layers(base_url, keyword_kode)
+            layer_candidates = raw_layers + [d for d in discovered if d not in raw_layers]
+            candidates = []
+            for lyr in layer_candidates[:4]:
+                for ver, crs_key, bbox_val in [
+                    ("1.3.0", "CRS", f"{bottom},{left},{top},{right}"),
+                    ("1.1.1", "SRS", f"{left},{bottom},{right},{top}"),
+                ]:
+                    params = {
+                        "SERVICE": "WMS",
+                        "VERSION": ver,
+                        "REQUEST": "GetMap",
+                        "LAYERS": lyr,
+                        "STYLES": "",
+                        crs_key: "EPSG:4326",
+                        "BBOX": bbox_val,
+                        "WIDTH": str(width),
+                        "HEIGHT": str(height),
+                        "FORMAT": "image/png",
+                        "TRANSPARENT": "TRUE",
+                    }
+                    sep = "&" if "?" in base_url else "?"
+                    candidates.append(f"{base_url}{sep}{urllib.parse.urlencode(params)}")
 
-        sep = "&" if "?" in base_url else "?"
-        url = f"{base_url}{sep}{urllib.parse.urlencode(params)}"
-        for insecure in (False, True):
-            try:
-                raw = _fetch_bytes_aman(url, timeout=5.5, allow_insecure_ssl=insecure)
-                if raw:
-                    arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"), dtype=np.uint8)
-                    status = "live_insecure_ssl" if insecure else "live_ok"
-                    _CACHE_WEB_REGULASI[key] = {"ts": now, "img": arr, "status": status}
-                    return arr, status
-            except Exception:
-                continue
+        for url in candidates:
+            for insecure in (False, True):
+                try:
+                    raw = _fetch_bytes_aman(url, timeout=6.5, allow_insecure_ssl=insecure)
+                    if raw:
+                        arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"), dtype=np.uint8)
+                        if np.any(arr[:, :, 3] > 0):
+                            status = "live_insecure_ssl" if insecure else "live_ok"
+                            _CACHE_WEB_REGULASI[key] = {"ts": now, "img": arr, "status": status}
+                            return arr, status
+                except Exception:
+                    continue
 
     _CACHE_WEB_REGULASI[key] = {"ts": now, "img": None, "status": "unavailable"}
     return None, "unavailable"
