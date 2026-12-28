@@ -226,36 +226,48 @@ def _resolve_alamat_otomatis_shp(nama_proyek, bounds, gdf_roi=None, alamat_lengk
     return fallback
 
 
-def _sumber_peta_otomatis(kode, sumber_dasar=None):
-    """Menyusun daftar sumber peta yang lengkap dan relevan per lembar."""
-    base = [
-        "RBI / DEMNAS (BIG)",
-        "Sentinel-1 SAR & Sentinel-2 MSI (GEE)",
-        "Landsat 8/9 OLI-TIRS (GEE)",
-        "Esri World Imagery (Inset)",
-        "OSM / Batas SHP & Survei Lapangan",
+def _ada_data_survei(
+    df_float=None, df_outcrop=None, df_recon=None, df_trap=None, jalur_lacak=None
+):
+    for df in (df_float, df_outcrop, df_recon, df_trap):
+        if df is not None and not getattr(df, "empty", True):
+            return True
+    if jalur_lacak:
+        return True
+    return False
+
+
+def _daftar_sumber_peta(
+    kode,
+    gdf_roi=None,
+    tampilkan_polygon_shp=True,
+    ada_survei=False,
+    jaringan_osm=None,
+):
+    """Menyusun daftar sumber peta (1 nama per baris) secara kondisional."""
+    sumber = [
+        "BIG RBI & DEMNAS",
+        "ESA Sentinel-1 SAR (GEE)",
+        "ESA Sentinel-2 MSI (GEE)",
+        "USGS Landsat 8/9 OLI-TIRS",
+        "Esri World Imagery",
     ]
-    spesifik = {
-        "3": "Peta Geologi ESDM",
-        "4": "Multi-Sensor SAR, MSI & TIRS",
-        "5": "Sentinel-1 GRD (Kelurusan Sesar)",
-        "6": "Komposit Kronologi Lahan GEE",
-        "7": "Indeks Gossan / Fe-Oxide",
-        "8": "Rasio SWIR Argilik / Lempung",
-        "9": "TIRS + SWIR Kuarsa/Silika",
-        "10": "ISRIC SoilGrids (Saprolit)",
-        "11": "SPI & Aliran Akumulasi DEM",
-        "12": "DEMNAS & Kontur Elevasi",
-    }
-    teks_ekstra = f"Fokus: {spesifik[kode]}" if kode in spesifik else ""
-    s_clean = " ".join(str(sumber_dasar or "").split()).strip()
-    if s_clean and ("1. Peta RBI" not in s_clean):
-        daftar = [s_clean]
-    else:
-        daftar = list(base)
-    if teks_ekstra:
-        daftar.append(teks_ekstra)
-    return "\n".join(f"{i+1}. {s}" for i, s in enumerate(daftar))
+    if kode in ("3", "4"):
+        sumber.insert(1, "ESDM Geologi Indonesia")
+    elif kode == "10":
+        sumber.append("ISRIC SoilGrids")
+
+    if jaringan_osm and (jaringan_osm.get("jalan_utama_lon") or jaringan_osm.get("jalan_lon")):
+        sumber.append("OpenStreetMap (OSM)")
+
+    if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
+        sumber.append("Polygon SHP Proyek")
+
+    if ada_survei:
+        sumber.append("Survei Lapangan (GPS/Sampel)")
+
+    # Batasi maksimal 7 baris agar tetap terbaca jelas tanpa tumpuk
+    return sumber[:7]
 
 
 def _ekstrak_rings_geojson(geom):
@@ -572,6 +584,37 @@ def _fit_text_in_box(
     )
 
 
+def _gambar_daftar_sumber_satu_baris(ax_src, items):
+    """Menggambar daftar sumber peta: 1 nama per baris, jelas, tanpa tumpuk."""
+    ax_src.set_xlim(0, 1)
+    ax_src.set_ylim(0, 1)
+    ax_src.text(
+        0.045, 0.945, "SUMBER PETA",
+        fontsize=7.6, fontweight="bold", fontfamily="DejaVu Sans",
+        va="top", ha="left", color="#0f172a", clip_on=True
+    )
+
+    bersih = [" ".join(str(s).split()).strip() for s in (items or []) if str(s or "").strip()]
+    if not bersih:
+        return
+
+    top_y = 0.79
+    bot_y = 0.05
+    step = (top_y - bot_y) / max(len(bersih), 1)
+    fs = 7.1 if len(bersih) <= 5 else (6.6 if len(bersih) <= 6 else 6.2)
+
+    for i, nama in enumerate(bersih):
+        y = top_y - (i + 0.45) * step
+        teks = f"{i + 1}. {nama}"
+        if len(teks) > 36:
+            teks = teks[:35].rstrip() + "…"
+        ax_src.text(
+            0.045, y, teks,
+            fontsize=fs, fontweight="medium", fontfamily="DejaVu Sans",
+            va="center", ha="left", color="#0f172a", clip_on=True
+        )
+
+
 def _render_metadata_blocks(fig, ax, blocks, pad_x=0.04, top_y=0.96, bot_y=0.04, gap=0.025):
     valid_blocks = [
         (str(lbl), " ".join(str(val or "").split()).strip(), opts)
@@ -864,7 +907,7 @@ def _gambar_legenda_manual(ax, legend_items, colorbar_spec=None):
     has_cbar = isinstance(colorbar_spec, dict) and bool(colorbar_spec.get("colors"))
 
     if has_cbar:
-        cbar_y0, cbar_h = 0.77, 0.068
+        cbar_y0, cbar_h = 0.76, 0.068
         colors = colorbar_spec["colors"]
         cmap_bar = LinearSegmentedColormap.from_list("leg_cbar", colors, N=128)
         grad = np.linspace(0, 1, 128)[None, :]
@@ -877,7 +920,7 @@ def _gambar_legenda_manual(ax, legend_items, colorbar_spec=None):
         if lbl_mid:
             ax.text(0.50, cbar_y0 - 0.025, str(lbl_mid), fontsize=5.8, fontfamily="DejaVu Sans", ha="center", va="top", color="#1e293b")
         ax.text(0.955, cbar_y0 - 0.025, lbl_max, fontsize=5.8, fontfamily="DejaVu Sans", ha="right", va="top", color="#1e293b")
-        top_y = 0.655
+        top_y = 0.645
         bot_y = 0.035
     else:
         top_y = 0.855
@@ -890,7 +933,7 @@ def _gambar_legenda_manual(ax, legend_items, colorbar_spec=None):
     shown = items[:max_items]
     avail = max(top_y - bot_y, 0.12)
     step = avail / max(len(shown), 1)
-    fs = 7.6 if len(shown) <= 5 else (7.1 if len(shown) <= 7 else 6.7)
+    fs = 7.5 if len(shown) <= 5 else (7.0 if len(shown) <= 7 else 6.6)
 
     for i, item in enumerate(shown):
         y = top_y - (i + 0.5) * step
@@ -1113,10 +1156,11 @@ def _susun_layout_svg_style(
     fig, bounds, judul_lembar, subjudul_lembar,
     plot_main_fn, legend_items, gdf_roi=None,
     gdf_inset=None, inset_extent=None, inset_labels=None,
-    sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
+    sumber_peta=None,
     digambar_oleh="Tim Geologi / Sistem Otomatis",
     nama_project=None, judul_project=None, nama_peta=None, alamat_lengkap=None,
     tampilkan_polygon_shp=True, colorbar_spec=None, kode_peta="",
+    ada_survei=False, jaringan_osm=None,
 ):
     view_bounds = _normalize_bounds(bounds)
     fig_w, fig_h = fig.get_size_inches()
@@ -1167,19 +1211,25 @@ def _susun_layout_svg_style(
         tampilkan_polygon_shp=tampilkan_polygon_shp,
     )
 
-    ax_leg = fig.add_axes([rx, 0.224, rw, 0.194])
+    ax_leg = fig.add_axes([rx, 0.252, rw, 0.166])
     _gambar_legenda_manual(ax_leg, legend_items, colorbar_spec=colorbar_spec)
 
-    sumber_teks = _sumber_peta_otomatis(kode_peta, sumber_peta)
-    ax_src = fig.add_axes([rx, 0.104, rw, 0.120])
+    if isinstance(sumber_peta, (list, tuple)):
+        daftar_sumber = list(sumber_peta)
+    elif isinstance(sumber_peta, str) and sumber_peta.strip():
+        daftar_sumber = [ln.strip() for ln in sumber_peta.splitlines() if ln.strip()]
+    else:
+        daftar_sumber = _daftar_sumber_peta(
+            kode_peta,
+            gdf_roi=gdf_roi,
+            tampilkan_polygon_shp=tampilkan_polygon_shp,
+            ada_survei=ada_survei,
+            jaringan_osm=jaringan_osm,
+        )
+
+    ax_src = fig.add_axes([rx, 0.104, rw, 0.148])
     _style_panel_box(ax_src, lw=1.3)
-    ax_src.set_xlim(0, 1)
-    ax_src.set_ylim(0, 1)
-    ax_src.text(0.05, 0.92, "SUMBER PETA:", fontsize=6.1, fontweight="bold", style="italic", va="top", clip_on=True)
-    _fit_text_in_box(
-        fig, ax_src, sumber_teks, 0.05, 0.78, 0.90, 0.72,
-        max_fontsize=5.5, min_fontsize=4.3, max_lines=6, ha="left", va="top", linespacing=1.14
-    )
+    _gambar_daftar_sumber_satu_baris(ax_src, daftar_sumber)
 
     ax_foot = fig.add_axes([rx, 0.045, rw, 0.059])
     _style_panel_box(ax_foot, lw=1.3)
@@ -1240,7 +1290,7 @@ def render_peta_pilihan(
     df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
     jaringan_alur_dem=None, jaringan_osm=None, jalur_lacak=None,
     gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None,
-    sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
+    sumber_peta=None,
     digambar_oleh="Tim Geologi / Sistem Otomatis",
     tampilkan_target=True, format_file="png", dpi=300,
     teks_wilayah=None, mode_layout="svg",
@@ -1268,7 +1318,20 @@ def render_peta_pilihan(
     )
     subjudul = judul_project or alamat_final
     nama_peta_final = nama_peta or pilihan_peta
-    sumber_final = _sumber_peta_otomatis(kode, sumber_peta)
+    ada_survei = _ada_data_survei(df_float, df_outcrop, df_recon, df_trap, jalur_lacak)
+
+    if isinstance(sumber_peta, (list, tuple)):
+        sumber_list = list(sumber_peta)
+    elif isinstance(sumber_peta, str) and sumber_peta.strip():
+        sumber_list = [ln.strip() for ln in sumber_peta.splitlines() if ln.strip()]
+    else:
+        sumber_list = _daftar_sumber_peta(
+            kode,
+            gdf_roi=gdf_roi,
+            tampilkan_polygon_shp=tampilkan_polygon_shp,
+            ada_survei=ada_survei,
+            jaringan_osm=jaringan_osm,
+        )
 
     if kode == "4":
         fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
@@ -1310,7 +1373,7 @@ def render_peta_pilihan(
             plt.colorbar(im_p, cax=cax)
             cax.tick_params(labelsize=6.5)
 
-        fig.text(0.025, 0.033, f"Sumber: {sumber_final.replace(chr(10), ' | ')}", fontsize=7.0, color="#374151")
+        fig.text(0.025, 0.033, f"Sumber: {' | '.join(sumber_list)}", fontsize=7.0, color="#374151")
         fig.text(0.975, 0.033, f"Digambar Oleh: {digambar_oleh}", ha="right", fontsize=7.5, fontweight="bold", color="#111827")
     else:
         fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
@@ -1348,10 +1411,11 @@ def render_peta_pilihan(
                 fig, bounds, f"Lembar (a) Potensi Emas 4 Kelas — {nama_proyek}", subjudul,
                 _plot_1a, items_1a, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_final, digambar_oleh=digambar_oleh,
+                sumber_peta=sumber_list, digambar_oleh=digambar_oleh,
                 nama_project=nama_proyek, judul_project=judul_project,
                 nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
                 tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode,
+                ada_survei=ada_survei, jaringan_osm=jaringan_osm,
             )
 
         elif kode == "1b":
@@ -1382,10 +1446,11 @@ def render_peta_pilihan(
                 fig, bounds, f"Lembar (b) Potensi Emas + Lineaments — {nama_proyek}", subjudul,
                 _plot_1b, items_1b, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_final, digambar_oleh=digambar_oleh,
+                sumber_peta=sumber_list, digambar_oleh=digambar_oleh,
                 nama_project=nama_proyek, judul_project=judul_project,
                 nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
                 tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_1b, kode_peta=kode,
+                ada_survei=ada_survei, jaringan_osm=jaringan_osm,
             )
 
         else:
@@ -1477,10 +1542,11 @@ def render_peta_pilihan(
                 fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul,
                 _plot_lain, items_lain, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_final, digambar_oleh=digambar_oleh,
+                sumber_peta=sumber_list, digambar_oleh=digambar_oleh,
                 nama_project=nama_proyek, judul_project=judul_project,
                 nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
                 tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode,
+                ada_survei=ada_survei, jaringan_osm=jaringan_osm,
             )
 
     buf = io.BytesIO()
@@ -1619,7 +1685,7 @@ def ekspor_semua_peta_zip(
     df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
     jaringan_alur_dem=None, jaringan_osm=None, jalur_lacak=None,
     gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None,
-    sumber_peta="1. Peta RBI / DEMNAS\n2. Sentinel-1 & 2 / GEE",
+    sumber_peta=None,
     digambar_oleh="Tim Geologi / Sistem Otomatis",
     tampilkan_target=True, dpi=300, teks_wilayah=None,
     judul_project=None, nama_peta=None, alamat_lengkap=None,
