@@ -88,6 +88,16 @@ def format_dms(val, is_lat=True, include_sec=True):
     return f"{deg}°{mnt}'{arah}"
 
 
+def _normalisasi_digambar_oleh(digambar_oleh):
+    teks = " ".join(str(digambar_oleh or "").split()).strip()
+    if not teks:
+        return "Tim Geologi / Sistem Otomatis"
+    low = teks.lower()
+    if low.startswith("digambar oleh:"):
+        teks = teks.split(":", 1)[1].strip()
+    return teks or "Tim Geologi / Sistem Otomatis"
+
+
 def _format_alamat_ala_gmaps(addr: dict, display_name: str = "") -> str:
     if not isinstance(addr, dict):
         return " ".join(str(display_name or "").split()).strip()
@@ -266,7 +276,6 @@ def _daftar_sumber_peta(
     if ada_survei:
         sumber.append("Survei Lapangan (GPS/Sampel)")
 
-    # Batasi maksimal 7 baris agar tetap terbaca jelas tanpa tumpuk
     return sumber[:7]
 
 
@@ -1164,12 +1173,14 @@ def _susun_layout_svg_style(
 ):
     view_bounds = _normalize_bounds(bounds)
     fig_w, fig_h = fig.get_size_inches()
+    penulis_bersih = _normalisasi_digambar_oleh(digambar_oleh)
 
     fig.patches.append(Rectangle(
         (0.015, 0.020), 0.970, 0.960,
         transform=fig.transFigure, fill=False, edgecolor="#111827", linewidth=2.0, zorder=100
     ))
 
+    # Main map: y_bot=0.062, h=0.876 -> y_top=0.938
     main_rect = [0.072, 0.062, 0.702, 0.876]
     ax_main = fig.add_axes(main_rect)
     plot_main_fn(ax_main, view_bounds)
@@ -1178,7 +1189,7 @@ def _susun_layout_svg_style(
     rx, rw = 0.798, 0.172
 
     title_h = 0.192
-    ax_title = fig.add_axes([rx, 0.748, rw, title_h])
+    ax_title = fig.add_axes([rx, 0.746, rw, title_h])
     _style_panel_box(ax_title, lw=1.3)
     ax_title.set_xlim(0, 1)
     ax_title.set_ylim(0, 1)
@@ -1199,19 +1210,19 @@ def _susun_layout_svg_style(
         pad_x=0.045, top_y=0.96, bot_y=0.04, gap=0.025,
     )
 
-    ax_scale = fig.add_axes([rx, 0.653, rw, 0.095])
+    ax_scale = fig.add_axes([rx, 0.651, rw, 0.095])
     _style_panel_box(ax_scale, lw=1.3)
     rasio_str = _hitung_skala_rasio(view_bounds, main_rect[2] * fig_w)
     _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str)
 
     _gambar_mini_map_pdf_style(
-        fig, [rx, 0.418, rw, 0.235], view_bounds,
+        fig, [rx, 0.418, rw, 0.233], view_bounds,
         gdf_roi=gdf_roi, gdf_inset=gdf_inset,
         inset_extent=inset_extent, inset_labels=inset_labels,
         tampilkan_polygon_shp=tampilkan_polygon_shp,
     )
 
-    ax_leg = fig.add_axes([rx, 0.252, rw, 0.166])
+    ax_leg = fig.add_axes([rx, 0.262, rw, 0.156])
     _gambar_legenda_manual(ax_leg, legend_items, colorbar_spec=colorbar_spec)
 
     if isinstance(sumber_peta, (list, tuple)):
@@ -1227,17 +1238,24 @@ def _susun_layout_svg_style(
             jaringan_osm=jaringan_osm,
         )
 
-    ax_src = fig.add_axes([rx, 0.104, rw, 0.148])
+    ax_src = fig.add_axes([rx, 0.126, rw, 0.136])
     _style_panel_box(ax_src, lw=1.3)
     _gambar_daftar_sumber_satu_baris(ax_src, daftar_sumber)
 
-    ax_foot = fig.add_axes([rx, 0.045, rw, 0.059])
+    # Garis bawah sejajar dengan main map (y_bot = 0.062)
+    ax_foot = fig.add_axes([rx, 0.062, rw, 0.064])
     _style_panel_box(ax_foot, lw=1.3)
     ax_foot.set_xlim(0, 1)
     ax_foot.set_ylim(0, 1)
+    ax_foot.text(
+        0.045, 0.84, "DIGAMBAR OLEH",
+        fontsize=5.2, fontweight="bold", fontfamily="DejaVu Sans",
+        color="#64748b", ha="left", va="top", clip_on=True
+    )
     _fit_text_in_box(
-        fig, ax_foot, f"Digambar Oleh: {digambar_oleh}", 0.05, 0.50, 0.90, 0.84,
-        max_fontsize=6.6, min_fontsize=4.2, max_lines=2, fontweight="bold", ha="left", va="center"
+        fig, ax_foot, penulis_bersih, 0.045, 0.36, 0.91, 0.56,
+        max_fontsize=7.6, min_fontsize=4.6, max_lines=2,
+        fontweight="bold", color="#0f172a", ha="left", va="center"
     )
 
 
@@ -1319,6 +1337,7 @@ def render_peta_pilihan(
     subjudul = judul_project or alamat_final
     nama_peta_final = nama_peta or pilihan_peta
     ada_survei = _ada_data_survei(df_float, df_outcrop, df_recon, df_trap, jalur_lacak)
+    penulis_bersih = _normalisasi_digambar_oleh(digambar_oleh)
 
     if isinstance(sumber_peta, (list, tuple)):
         sumber_list = list(sumber_peta)
@@ -1374,7 +1393,7 @@ def render_peta_pilihan(
             cax.tick_params(labelsize=6.5)
 
         fig.text(0.025, 0.033, f"Sumber: {' | '.join(sumber_list)}", fontsize=7.0, color="#374151")
-        fig.text(0.975, 0.033, f"Digambar Oleh: {digambar_oleh}", ha="right", fontsize=7.5, fontweight="bold", color="#111827")
+        fig.text(0.975, 0.033, f"Digambar Oleh: {penulis_bersih}", ha="right", fontsize=7.5, fontweight="bold", color="#111827")
     else:
         fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
 
@@ -1411,7 +1430,7 @@ def render_peta_pilihan(
                 fig, bounds, f"Lembar (a) Potensi Emas 4 Kelas — {nama_proyek}", subjudul,
                 _plot_1a, items_1a, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_list, digambar_oleh=digambar_oleh,
+                sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
                 nama_project=nama_proyek, judul_project=judul_project,
                 nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
                 tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode,
@@ -1446,7 +1465,7 @@ def render_peta_pilihan(
                 fig, bounds, f"Lembar (b) Potensi Emas + Lineaments — {nama_proyek}", subjudul,
                 _plot_1b, items_1b, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_list, digambar_oleh=digambar_oleh,
+                sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
                 nama_project=nama_proyek, judul_project=judul_project,
                 nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
                 tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_1b, kode_peta=kode,
@@ -1542,7 +1561,7 @@ def render_peta_pilihan(
                 fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul,
                 _plot_lain, items_lain, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
                 inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_list, digambar_oleh=digambar_oleh,
+                sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
                 nama_project=nama_proyek, judul_project=judul_project,
                 nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
                 tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode,
@@ -1694,6 +1713,7 @@ def ekspor_semua_peta_zip(
     alamat_zip = _resolve_alamat_otomatis_shp(
         nama_proyek, bounds, gdf_roi=gdf_roi, alamat_lengkap=alamat_lengkap or teks_wilayah
     )
+    penulis_bersih = _normalisasi_digambar_oleh(digambar_oleh)
     zip_buf = io.BytesIO()
     prefix_proyek = nama_proyek.replace(" ", "_")
     with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -1703,7 +1723,7 @@ def ekspor_semua_peta_zip(
                 df_float=df_float, df_outcrop=df_outcrop, df_recon=df_recon, df_trap=df_trap,
                 jaringan_alur_dem=jaringan_alur_dem, jaringan_osm=jaringan_osm, jalur_lacak=jalur_lacak,
                 gdf_roi=gdf_roi, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels,
-                sumber_peta=sumber_peta, digambar_oleh=digambar_oleh,
+                sumber_peta=sumber_peta, digambar_oleh=penulis_bersih,
                 tampilkan_target=tampilkan_target, format_file="png", dpi=dpi,
                 teks_wilayah=teks_wilayah, mode_layout="svg",
                 judul_project=judul_project, nama_peta=item_peta if nama_peta is None else nama_peta,
