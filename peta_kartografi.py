@@ -939,7 +939,7 @@ def _plot_overlay_target(
         _anotasi_stasiun_anti_tumpuk(ax, semua_label, bounds=bounds)
 
 
-def _format_graticule_main(ax, view_bounds, label_right=True, fontsize=6.8):
+def _format_graticule_main(ax, view_bounds, label_right=True, fontsize=6.8, keep_aspect=False):
     vx0, vx1, vy0, vy1 = _normalize_bounds(view_bounds)
     ax.set_xlim(vx0, vx1)
     ax.set_ylim(vy0, vy1)
@@ -965,7 +965,12 @@ def _format_graticule_main(ax, view_bounds, label_right=True, fontsize=6.8):
         lbl.set_va("center")
     ax.set_xlabel("")
     ax.set_ylabel("")
-    ax.set_aspect("auto")
+    if keep_aspect:
+        lat_mid = 0.5 * (vy0 + vy1)
+        cos_lat = max(math.cos(math.radians(lat_mid)), 0.25)
+        ax.set_aspect(1.0 / cos_lat, adjustable="box")
+    else:
+        ax.set_aspect("auto")
     ax.grid(True, linestyle="-", linewidth=0.5, alpha=0.36, color="#111827")
     for sp in ax.spines.values():
         sp.set_linewidth(1.5)
@@ -1269,7 +1274,7 @@ def _susun_layout_svg_style(
     main_rect = [0.072, 0.062, 0.702, 0.876]
     ax_main = fig.add_axes(main_rect)
     plot_main_fn(ax_main, view_bounds)
-    _format_graticule_main(ax_main, view_bounds, label_right=True, fontsize=6.8)
+    _format_graticule_main(ax_main, view_bounds, label_right=True, fontsize=6.8, keep_aspect=False)
 
     rx, rw = 0.798, 0.172
 
@@ -1450,11 +1455,12 @@ def render_peta_pilihan(
         )
 
         panels = [
-            ("(a) Hierarki Sesar & Kelurusan (SAR)", rasters.get("struct"), "inferno", [0.075, 0.525, 0.370, 0.340]),
-            ("(b) Indeks Gossan / Oksida Besi", rasters.get("iron"), "YlOrRd", [0.545, 0.525, 0.370, 0.340]),
-            ("(c) Alterasi Argilik / Lempung", rasters.get("clay"), "YlOrBr", [0.075, 0.105, 0.370, 0.340]),
-            ("(d) Indeks Kuarsa / Silika Termal (OLI-TIRS)", rasters.get("silica"), "plasma", [0.545, 0.105, 0.370, 0.340]),
+            ("(a) Hierarki Sesar & Kelurusan (SAR)", rasters.get("struct"), "inferno", [0.070, 0.520, 0.375, 0.335]),
+            ("(b) Indeks Gossan / Oksida Besi", rasters.get("iron"), "YlOrRd", [0.540, 0.520, 0.375, 0.335]),
+            ("(c) Alterasi Argilik / Lempung", rasters.get("clay"), "YlOrBr", [0.070, 0.105, 0.375, 0.335]),
+            ("(d) Indeks Kuarsa / Silika Termal (OLI-TIRS)", rasters.get("silica"), "plasma", [0.540, 0.105, 0.375, 0.335]),
         ]
+        renderer = _get_renderer(fig)
         for judul_p, arr_p, cmap_p, rect in panels:
             ax_p = fig.add_axes(rect)
             arr_2d = _as_float_2d(arr_p, shape_fallback=mpi_raw.shape)
@@ -1465,14 +1471,20 @@ def render_peta_pilihan(
                 tampilkan_target, mode_bintang=True, bounds=bounds,
                 tampilkan_polygon_shp=tampilkan_polygon_shp,
             )
-            _format_graticule_main(ax_p, bounds, label_right=False, fontsize=6.5)
-            ax_p.set_title(judul_p, fontsize=8.8, fontweight="bold", pad=22)
+            _format_graticule_main(ax_p, bounds, label_right=False, fontsize=6.5, keep_aspect=True)
+            ax_p.set_anchor("W")
+
+            if renderer is not None:
+                fig.canvas.draw()
+            pos_p = ax_p.get_position()
+            ax_p.set_title(judul_p, fontsize=8.8, fontweight="bold", pad=22, loc="center")
 
             cm_bar = plt.get_cmap(cmap_p).copy()
             cm_bar.set_bad("#e2e8f0")
             sm = ScalarMappable(norm=Normalize(vmin=vmin_p, vmax=vmax_p), cmap=cm_bar)
             sm.set_array([])
-            cax = fig.add_axes([rect[0] + rect[2] + 0.008, rect[1], 0.013, rect[3]])
+            cax_x = min(pos_p.x1 + 0.008, 0.945)
+            cax = fig.add_axes([cax_x, pos_p.y0, 0.013, pos_p.height])
             cbar = plt.colorbar(sm, cax=cax)
             cbar.ax.tick_params(labelsize=6.5)
             for sp in cax.spines.values():
