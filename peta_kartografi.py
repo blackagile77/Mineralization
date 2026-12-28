@@ -34,7 +34,67 @@ DAFTAR_PILIHAN_PETA = [
     "10. Peta Struktur Tanah & Ketebalan Saprolit (SoilGrids)",
     "11. Peta Potensi Jebakan Aluvial Sungai (SPI)",
     "12. Peta Topografi & Kontur Elevasi (DEM)",
+    "13. Peta Kawasan Hutan",
+    "14. Peta Kawasan Lain di Sekitar",
+    "15. Peta PIAPS",
+    "16. Peta PIPPIB",
+    "17. Peta PPTPKH",
+    "18. Peta RTRW",
 ]
+
+KEY_MAP_REGULASI = {
+    "13": "kawasan_hutan",
+    "14": "kawasan_lain",
+    "15": "piaps",
+    "16": "pippib",
+    "17": "pptpkh",
+    "18": "rtrw",
+}
+
+FALLBACK_KEY_REGULASI = {
+    "13": "geo",
+    "14": "geo",
+    "15": "history",
+    "16": "struct",
+    "17": "soil",
+    "18": "geo",
+}
+
+CMAP_MAP_REGULASI = {
+    "13": "Set1",
+    "14": "Pastel1",
+    "15": "PuBuGn",
+    "16": "OrRd",
+    "17": "YlGnBu",
+    "18": "tab20",
+}
+
+LEGENDA_REGULASI = {
+    "13": [
+        {"kind": "patch", "color": "#1b5e20", "label": "Hutan Lindung / Konservasi"},
+        {"kind": "patch", "color": "#66bb6a", "label": "Hutan Produksi (HP/HPT)"},
+    ],
+    "14": [
+        {"kind": "patch", "color": "#f4a261", "label": "APL / Area Sekitar"},
+        {"kind": "patch", "color": "#90be6d", "label": "Tutupan / Penggunaan Lain"},
+    ],
+    "15": [
+        {"kind": "patch", "color": "#0288d1", "label": "Indikasi PIAPS"},
+        {"kind": "patch", "color": "#b3e5fc", "label": "Non-PIAPS / Buffer"},
+    ],
+    "16": [
+        {"kind": "patch", "color": "#d84315", "label": "Indikasi PIPPIB"},
+        {"kind": "patch", "color": "#ffccbc", "label": "Luar PIPPIB"},
+    ],
+    "17": [
+        {"kind": "patch", "color": "#6a1b9a", "label": "Usulan / Kawasan PPTPKH"},
+        {"kind": "patch", "color": "#e1bee7", "label": "Zona Penyangga"},
+    ],
+    "18": [
+        {"kind": "patch", "color": "#fbc02d", "label": "Pola Ruang RTRW"},
+        {"kind": "patch", "color": "#455a64", "label": "Batas Zona / NAMOBJ"},
+    ],
+}
 
 _CACHE_ALAMAT_SHP = {}
 _CACHE_BATAS_ADMIN = {}
@@ -49,7 +109,7 @@ _LABEL_KAB_GORONTALO = [
     (121.48, 0.56, "POHUWATO"),
     (122.02, 0.55, "BOALEMO"),
     (122.42, 0.85, "GORONTALO UTARA"),
-    (122.72, 0.65, "PROVINSI"),
+    (122.72, 0.65, "PROV. GORONTALO"),
     (123.06, 0.54, "KOTA GTLO"),
     (123.25, 0.72, "BONE BOLANGO"),
 ]
@@ -256,17 +316,26 @@ def _daftar_sumber_peta(
     jaringan_osm=None,
 ):
     """Menyusun daftar sumber peta (1 nama per baris) secara kondisional."""
-    sumber = [
-        "BIG RBI & DEMNAS",
-        "ESA Sentinel-1 SAR (GEE)",
-        "ESA Sentinel-2 MSI (GEE)",
-        "USGS Landsat 8/9 OLI-TIRS",
-        "Esri World Imagery",
-    ]
-    if kode in ("3", "4"):
-        sumber.insert(1, "ESDM Geologi Indonesia")
-    elif kode == "10":
-        sumber.append("ISRIC SoilGrids")
+    if kode in KEY_MAP_REGULASI:
+        sumber = [
+            "KLHK / Web SIGAP",
+            "BIG RBI & DEMNAS",
+            "Esri World Imagery",
+        ]
+        if kode == "18":
+            sumber.insert(1, "ATR/BPN RTRW & GISTARU")
+    else:
+        sumber = [
+            "BIG RBI & DEMNAS",
+            "ESA Sentinel-1 SAR (GEE)",
+            "ESA Sentinel-2 MSI (GEE)",
+            "USGS Landsat 8/9 OLI-TIRS",
+            "Esri World Imagery",
+        ]
+        if kode in ("3", "4"):
+            sumber.insert(1, "ESDM Geologi Indonesia")
+        elif kode == "10":
+            sumber.append("ISRIC SoilGrids")
 
     if jaringan_osm and (jaringan_osm.get("jalan_utama_lon") or jaringan_osm.get("jalan_lon")):
         sumber.append("OpenStreetMap (OSM)")
@@ -1054,10 +1123,12 @@ def _gambar_legenda_manual(ax, legend_items, colorbar_spec=None):
         )
 
 
-def _normalisasi_label_inset(nama_lbl: str) -> str:
+def _normalisasi_label_inset(nama_lbl: str, default_prov: str = "PROV. GORONTALO") -> str:
     bersih = " ".join(str(nama_lbl or "").split()).strip().upper()
-    if bersih in ("KAB. GORONTALO", "KABUPATEN GORONTALO"):
-        return "PROVINSI"
+    if not bersih:
+        return default_prov
+    if bersih in ("KAB. GORONTALO", "KABUPATEN GORONTALO", "PROVINSI"):
+        return default_prov
     return bersih
 
 
@@ -1272,7 +1343,6 @@ def _susun_layout_svg_style(
         transform=fig.transFigure, fill=False, edgecolor="#111827", linewidth=2.0, zorder=100
     ))
 
-    # Main map: y_bot=0.062, h=0.876 -> y_top=0.938
     main_rect = [0.072, 0.062, 0.702, 0.876]
     ax_main = fig.add_axes(main_rect)
     plot_main_fn(ax_main, view_bounds)
@@ -1337,7 +1407,6 @@ def _susun_layout_svg_style(
     _style_panel_box(ax_src, lw=1.3)
     _gambar_daftar_sumber_satu_baris(ax_src, daftar_sumber)
 
-    # Garis bawah sejajar dengan main map (y_bot = 0.062)
     ax_foot = fig.add_axes([rx, 0.062, rw, 0.064])
     _style_panel_box(ax_foot, lw=1.3)
     ax_foot.set_xlim(0, 1)
@@ -1394,6 +1463,38 @@ def _kumpulkan_items_overlay_aktif(
     return items
 
 
+def _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds):
+    if not isinstance(layers_vektor, dict):
+        return False
+    gdf_layer = layers_vektor.get(kode) or layers_vektor.get(KEY_MAP_REGULASI.get(kode, ""))
+    if gdf_layer is None or getattr(gdf_layer, "empty", True):
+        return False
+
+    left, right, bottom, top = _normalize_bounds(v_bounds)
+    try:
+        gdf_clip = gdf_layer.cx[left:right, bottom:top]
+        if gdf_clip is None or getattr(gdf_clip, "empty", True):
+            gdf_clip = gdf_layer
+    except Exception:
+        gdf_clip = gdf_layer
+
+    kol_nama = next(
+        (c for c in ("namobj", "NAMOBJ", "fungsi_kws", "keterangan", "kelas", "nama") if c in gdf_clip.columns),
+        None,
+    )
+    if kol_nama:
+        gdf_clip.plot(
+            ax=ax, column=kol_nama, categorical=True,
+            alpha=0.45, edgecolor="#111827", linewidth=0.80, zorder=4
+        )
+    else:
+        gdf_clip.plot(
+            ax=ax, facecolor="#f59e0b", alpha=0.35,
+            edgecolor="#111827", linewidth=0.85, zorder=4
+        )
+    return True
+
+
 def render_peta_pilihan(
     pilihan_peta, nama_proyek, bounds, rasters,
     df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
@@ -1404,9 +1505,10 @@ def render_peta_pilihan(
     tampilkan_target=True, format_file="png", dpi=300,
     teks_wilayah=None, mode_layout="svg",
     judul_project=None, nama_peta=None, alamat_lengkap=None,
-    tampilkan_polygon_shp=True,
+    tampilkan_polygon_shp=True, layers_vektor=None,
 ):
     left, right, bottom, top = _normalize_bounds(bounds)
+    rasters = rasters or {}
     mpi_raw = _as_float_2d(rasters.get("mpi"))
     dem_raw = _as_float_2d(rasters.get("dem"), shape_fallback=mpi_raw.shape)
     struct_raw = (
@@ -1589,19 +1691,32 @@ def render_peta_pilihan(
     else:
         key_map = {
             "2": "mpi", "3": "geo", "5": "struct", "6": "history",
-            "7": "iron", "8": "clay", "9": "silica", "10": "soil", "11": "spi", "12": "dem"
+            "7": "iron", "8": "clay", "9": "silica", "10": "soil", "11": "spi", "12": "dem",
+            **KEY_MAP_REGULASI,
         }
         cmap_map = {
             "2": "turbo", "3": "Set2", "5": "inferno", "6": "viridis",
-            "7": "YlOrRd", "8": "YlOrBr", "9": "plasma", "10": "YlOrBr", "11": "Blues", "12": "terrain"
+            "7": "YlOrRd", "8": "YlOrBr", "9": "plasma", "10": "YlOrBr", "11": "Blues", "12": "terrain",
+            **CMAP_MAP_REGULASI,
         }
         r_key = key_map.get(kode, "mpi")
-        arr_l = _as_float_2d(rasters.get(r_key, mpi_raw), shape_fallback=mpi_raw.shape)
+        if kode in KEY_MAP_REGULASI and rasters.get(r_key) is None:
+            fb_key = FALLBACK_KEY_REGULASI.get(kode, "geo")
+            arr_l = _as_float_2d(rasters.get(fb_key, mpi_raw), shape_fallback=mpi_raw.shape)
+        else:
+            arr_l = _as_float_2d(rasters.get(r_key, mpi_raw), shape_fallback=mpi_raw.shape)
         cmap_l = cmap_map.get(kode, "turbo")
         vmin_l, vmax_l = _minmax_aman(arr_l, 0.0, 1.0)
 
         def _plot_lain(ax, v_bounds):
-            _gambar_raster_penuh_main(ax, arr_l, v_bounds, cmap_l, zorder=1)
+            has_vektor = kode in KEY_MAP_REGULASI and _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds)
+            if not has_vektor:
+                _gambar_raster_penuh_main(ax, arr_l, v_bounds, cmap_l, zorder=1)
+            else:
+                _gambar_raster_penuh_main(ax, arr_l, v_bounds, cmap_l, zorder=0)
+                ax.images[-1].set_alpha(0.22)
+                _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds)
+
             if kode == "12" and np.isfinite(dem_raw).any():
                 dem_c = np.nan_to_num(dem_raw, nan=_nanmedian_aman(dem_raw))
                 ax.contour(
@@ -1661,6 +1776,8 @@ def render_peta_pilihan(
         elif kode == "12":
             cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 0)} mdpl", "vmax_label": f"{fmt_id(vmax_l, 0)} mdpl"}
             items_lain.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Kontur DEM"})
+        elif kode in LEGENDA_REGULASI:
+            items_lain = list(LEGENDA_REGULASI[kode])
 
         items_lain.extend(_kumpulkan_items_overlay_aktif(
             gdf_roi, df_float, df_outcrop, df_recon, df_trap,
@@ -1822,7 +1939,7 @@ def ekspor_semua_peta_zip(
     digambar_oleh="Tim Geologi / Sistem Otomatis",
     tampilkan_target=True, dpi=300, teks_wilayah=None,
     judul_project=None, nama_peta=None, alamat_lengkap=None,
-    tampilkan_polygon_shp=True,
+    tampilkan_polygon_shp=True, layers_vektor=None,
 ):
     alamat_zip = _resolve_alamat_otomatis_shp(
         nama_proyek, bounds, gdf_roi=gdf_roi, alamat_lengkap=alamat_lengkap or teks_wilayah
@@ -1831,7 +1948,7 @@ def ekspor_semua_peta_zip(
     zip_buf = io.BytesIO()
     prefix_proyek = nama_proyek.replace(" ", "_")
     with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for item_peta in DAFTAR_PILIHAN_PETA:
+        for idx_peta, item_peta in enumerate(DAFTAR_PILIHAN_PETA, start=1):
             png_bytes = render_peta_pilihan(
                 item_peta, nama_proyek, bounds, rasters,
                 df_float=df_float, df_outcrop=df_outcrop, df_recon=df_recon, df_trap=df_trap,
@@ -1843,8 +1960,9 @@ def ekspor_semua_peta_zip(
                 judul_project=judul_project, nama_peta=item_peta if nama_peta is None else nama_peta,
                 alamat_lengkap=alamat_zip,
                 tampilkan_polygon_shp=tampilkan_polygon_shp,
+                layers_vektor=layers_vektor,
             )
             slug = item_peta.split(".")[0].strip().replace(" ", "_").replace("/", "-")
-            zf.writestr(f"{prefix_proyek}_{slug}.png", png_bytes)
+            zf.writestr(f"{prefix_proyek}_{idx_peta:02d}_{slug}.png", png_bytes)
     zip_buf.seek(0)
     return zip_buf.getvalue()
