@@ -826,6 +826,7 @@ def _gambar_mini_map_pdf_style(
 ):
     """
     Mini map diperbesar, proporsional (tanpa stretch), & bernuansa warna soft:
+    - Garis batas kabupaten/provinsi dibuat tipis dan kalem.
     - Koordinat 4 sisi jelas di frame luar.
     - Di dalam peta tidak ada label lain; hanya nama kabupaten pada lokasi kotak merah ROI.
     """
@@ -896,14 +897,14 @@ def _gambar_mini_map_pdf_style(
     xticks = np.linspace(ix0, ix1, 4)[1:-1]
     yticks = np.linspace(iy0, iy1, 3)
     for xv in xticks:
-        ax.plot([xv, xv], [iy0, iy1], color="#ffffff", linestyle="--", linewidth=0.55, alpha=0.55, zorder=3)
+        ax.plot([xv, xv], [iy0, iy1], color="#ffffff", linestyle="--", linewidth=0.5, alpha=0.50, zorder=3)
     for yv in yticks[1:-1]:
-        ax.plot([ix0, ix1], [yv, yv], color="#ffffff", linestyle="--", linewidth=0.55, alpha=0.55, zorder=3)
+        ax.plot([ix0, ix1], [yv, yv], color="#ffffff", linestyle="--", linewidth=0.5, alpha=0.50, zorder=3)
 
     kab_roi_nama = ""
     if gdf_inset is not None and not getattr(gdf_inset, "empty", True):
-        gdf_inset.boundary.plot(ax=ax, edgecolor="#334155", linewidth=1.7, alpha=0.65, zorder=4)
-        gdf_inset.boundary.plot(ax=ax, edgecolor="#b45309", linewidth=0.95, linestyle="-", alpha=0.88, zorder=5)
+        gdf_inset.boundary.plot(ax=ax, edgecolor="#475569", linewidth=0.95, alpha=0.35, zorder=4)
+        gdf_inset.boundary.plot(ax=ax, edgecolor="#b45309", linewidth=0.55, linestyle="-", alpha=0.72, zorder=5)
         name_col = next((c for c in ("name", "NAMOBJ", "kab_kota", "KAB_KOTA", "WADMKK") if c in gdf_inset.columns), None)
         if name_col:
             for _, row in gdf_inset.iterrows():
@@ -925,8 +926,8 @@ def _gambar_mini_map_pdf_style(
                 for ring in rings:
                     arr = np.asarray(ring, dtype=np.float64)
                     if arr.ndim == 2 and len(arr) >= 2:
-                        ax.plot(arr[:, 0], arr[:, 1], color="#334155", linewidth=1.65, alpha=0.65, zorder=4, clip_on=True)
-                        ax.plot(arr[:, 0], arr[:, 1], color="#b45309", linewidth=0.95, linestyle="-", alpha=0.88, zorder=5, clip_on=True)
+                        ax.plot(arr[:, 0], arr[:, 1], color="#475569", linewidth=0.95, alpha=0.35, zorder=4, clip_on=True)
+                        ax.plot(arr[:, 0], arr[:, 1], color="#b45309", linewidth=0.55, linestyle="-", alpha=0.72, zorder=5, clip_on=True)
                     if nama and not kab_roi_nama and _ring_memuat_atau_dekat_kotak(ring, left, right, bottom, top, cx, cy):
                         kab_roi_nama = nama.upper()
         else:
@@ -937,15 +938,15 @@ def _gambar_mini_map_pdf_style(
                     arr = np.asarray(ring, dtype=np.float64)
                     if arr.ndim == 2 and len(arr) >= 2:
                         ax.plot(
-                            arr[:, 0], arr[:, 1], color="#334155",
-                            linewidth=(2.0 if is_prov else 1.45), alpha=0.62, zorder=4, clip_on=True
+                            arr[:, 0], arr[:, 1], color="#475569",
+                            linewidth=(1.15 if is_prov else 0.85), alpha=0.32, zorder=4, clip_on=True
                         )
                         ax.plot(
                             arr[:, 0], arr[:, 1],
                             color=("#c2410c" if is_prov else "#b45309"),
-                            linewidth=(1.15 if is_prov else 0.85),
+                            linewidth=(0.72 if is_prov else 0.45),
                             linestyle=("-" if is_prov else "--"),
-                            alpha=0.86, zorder=5, clip_on=True
+                            alpha=0.72, zorder=5, clip_on=True
                         )
                     if nama and not is_prov and not kab_roi_nama and _ring_memuat_atau_dekat_kotak(ring, left, right, bottom, top, cx, cy):
                         kab_roi_nama = nama.upper()
@@ -964,13 +965,13 @@ def _gambar_mini_map_pdf_style(
             kab_roi_nama = terdekat_g[2].upper()
 
     if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
-        gdf_roi.plot(ax=ax, facecolor="#ef4444", edgecolor="#ffffff", linewidth=0.95, alpha=0.58, zorder=6)
+        gdf_roi.plot(ax=ax, facecolor="#ef4444", edgecolor="#ffffff", linewidth=0.85, alpha=0.58, zorder=6)
 
     box_w = max(right - left, (ix1 - ix0) * 0.075)
     box_h = max(top - bottom, (iy1 - iy0) * 0.10)
     ax.add_patch(Rectangle(
         (cx - box_w * 0.5, cy - box_h * 0.5), box_w, box_h,
-        fill=False, edgecolor="#dc2626", linewidth=1.65, zorder=10, clip_on=True
+        fill=False, edgecolor="#dc2626", linewidth=1.45, zorder=10, clip_on=True
     ))
 
     # Tampilkan HANYA nama kabupaten yang berada di lokasi kotak merah ROI
@@ -979,9 +980,9 @@ def _gambar_mini_map_pdf_style(
         lx_lbl = float(np.clip(cx, ix0 + (ix1 - ix0) * 0.18, ix1 - (ix1 - ix0) * 0.18))
         ax.text(
             lx_lbl, ly_lbl, kab_roi_nama,
-            fontsize=5.3, fontweight="bold", color="#1e293b",
+            fontsize=5.2, fontweight="bold", color="#1e293b",
             ha="center", va="bottom", zorder=12, clip_on=True,
-            bbox=dict(boxstyle="round,pad=0.14", fc="#fef9c3", ec="#b45309", lw=0.65, alpha=0.94),
+            bbox=dict(boxstyle="round,pad=0.13", fc="#fef9c3", ec="#b45309", lw=0.45, alpha=0.94),
         )
 
     ax.set_xlim(ix0, ix1)
