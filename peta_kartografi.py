@@ -51,6 +51,15 @@ KEY_MAP_REGULASI = {
     "18": "rtrw",
 }
 
+ALIAS_TO_KODE_REGULASI = {
+    "13": "13", "kawasan_hutan": "13", "kh": "13", "sigap": "13", "klhk": "13",
+    "14": "14", "kawasan_lain": "14", "apl": "14", "sekitar": "14",
+    "15": "15", "piaps": "15",
+    "16": "16", "pippib": "16",
+    "17": "17", "pptpkh": "17",
+    "18": "18", "rtrw": "18", "pola_ruang": "18",
+}
+
 FALLBACK_KEY_REGULASI = {
     "13": "geo",
     "14": "geo",
@@ -70,15 +79,15 @@ CMAP_MAP_REGULASI = {
 }
 
 WARNA_KAWASAN_HUTAN = {
-    "hl": "#2e7d32",      # Hutan Lindung
-    "hpt": "#8bc34a",     # Hutan Produksi Terbatas
-    "hp": "#c0ca33",      # Hutan Produksi Tetap
-    "hpk": "#dce775",     # Hutan Produksi Konversi
-    "ca": "#6a1b9a",      # Cagar Alam
-    "sm": "#8e24aa",      # Suaka Margasatwa
-    "tn": "#4a148c",      # Taman Nasional
-    "twa": "#ab47bc",     # Taman Wisata Alam
-    "apl": "#f5f5f5",     # Areal Penggunaan Lain
+    "hl": "#2e7d32",
+    "hpt": "#8bc34a",
+    "hp": "#c0ca33",
+    "hpk": "#dce775",
+    "ca": "#6a1b9a",
+    "sm": "#8e24aa",
+    "tn": "#4a148c",
+    "twa": "#ab47bc",
+    "apl": "#f5f5f5",
 }
 
 PALET_REGULASI_LIST = {
@@ -131,10 +140,8 @@ _CACHE_BATAS_ADMIN = {}
 _CACHE_BATAS_LOKAL = None
 _CACHE_SATELIT_INSET = {}
 
-# Perkiraan kotak batas administrasi Provinsi Gorontalo (fallback bila ROI berada di Gorontalo)
 _BBOX_PROV_GORONTALO = (121.05, 123.55, 0.28, 1.08)
 
-# Koordinat perkiraan pusat daratan kabupaten/kota di Provinsi Gorontalo (fallback label)
 _LABEL_KAB_GORONTALO = [
     (121.48, 0.56, "POHUWATO"),
     (122.02, 0.55, "BOALEMO"),
@@ -153,7 +160,6 @@ def _normalize_bounds(bounds):
 
 
 def fmt_id(val, dec=2):
-    """Formatter angka standar Indonesia: titik ribuan, koma desimal."""
     if val is None or (isinstance(val, (float, np.floating)) and np.isnan(val)):
         return "-"
     s = f"{float(val):,.{dec}f}"
@@ -161,7 +167,6 @@ def fmt_id(val, dec=2):
 
 
 def format_dms(val, is_lat=True, include_sec=True):
-    """Mengubah koordinat desimal menjadi format derajat-menit(-detik)."""
     arah = ("N" if val >= 0 else "S") if is_lat else ("E" if val >= 0 else "W")
     v = abs(float(val))
     deg = int(v)
@@ -183,8 +188,7 @@ def _normalisasi_digambar_oleh(digambar_oleh):
     teks = " ".join(str(digambar_oleh or "").split()).strip()
     if not teks:
         return "Tim Geologi / Sistem Otomatis"
-    low = teks.lower()
-    if low.startswith("digambar oleh:"):
+    if teks.lower().startswith("digambar oleh:"):
         teks = teks.split(":", 1)[1].strip()
     return teks or "Tim Geologi / Sistem Otomatis"
 
@@ -192,20 +196,8 @@ def _normalisasi_digambar_oleh(digambar_oleh):
 def _format_alamat_ala_gmaps(addr: dict, display_name: str = "") -> str:
     if not isinstance(addr, dict):
         return " ".join(str(display_name or "").split()).strip()
-    desa = (
-        addr.get("village")
-        or addr.get("hamlet")
-        or addr.get("suburb")
-        or addr.get("neighbourhood")
-        or ""
-    )
-    kec = (
-        addr.get("district")
-        or addr.get("subdistrict")
-        or addr.get("city_district")
-        or addr.get("county")
-        or ""
-    )
+    desa = addr.get("village") or addr.get("hamlet") or addr.get("suburb") or addr.get("neighbourhood") or ""
+    kec = addr.get("district") or addr.get("subdistrict") or addr.get("city_district") or addr.get("county") or ""
     kab = addr.get("city") or addr.get("regency") or addr.get("state_district") or ""
     prov = addr.get("state") or ""
     negara = addr.get("country") or "Indonesia"
@@ -270,23 +262,15 @@ def _resolve_alamat_otomatis_shp(nama_proyek, bounds, gdf_roi=None, alamat_lengk
         key = f"{round(lat_c, 3)}_{round(lon_c, 3)}"
         if key in _CACHE_ALAMAT_SHP:
             return _CACHE_ALAMAT_SHP[key]
-
         try:
             url_nom = (
                 "https://nominatim.openstreetmap.org/reverse?"
                 + urllib.parse.urlencode({
-                    "lat": round(lat_c, 4),
-                    "lon": round(lon_c, 4),
-                    "format": "jsonv2",
-                    "zoom": 10,
-                    "addressdetails": 1,
-                    "accept-language": "id",
+                    "lat": round(lat_c, 4), "lon": round(lon_c, 4),
+                    "format": "jsonv2", "zoom": 10, "addressdetails": 1, "accept-language": "id",
                 })
             )
-            req = urllib.request.Request(
-                url_nom,
-                headers={"User-Agent": "GeoProspectKartografi/1.0 (contact@example.com)"},
-            )
+            req = urllib.request.Request(url_nom, headers={"User-Agent": "GeoProspectKartografi/1.0"})
             with urllib.request.urlopen(req, timeout=3.5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             alamat = _format_alamat_ala_gmaps(data.get("address") or {}, data.get("display_name") or "")
@@ -296,71 +280,28 @@ def _resolve_alamat_otomatis_shp(nama_proyek, bounds, gdf_roi=None, alamat_lengk
         except Exception:
             pass
 
-        try:
-            url_pho = (
-                "https://photon.komoot.io/reverse?"
-                + urllib.parse.urlencode({"lat": round(lat_c, 4), "lon": round(lon_c, 4)})
-            )
-            req = urllib.request.Request(url_pho, headers={"User-Agent": "GeoProspectKartografi/1.0"})
-            with urllib.request.urlopen(req, timeout=3.5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            feats = data.get("features") or []
-            if feats:
-                props = (feats[0] or {}).get("properties") or {}
-                addr_p = {
-                    "village": props.get("name") or props.get("locality"),
-                    "district": props.get("district"),
-                    "city": props.get("city") or props.get("county"),
-                    "state": props.get("state"),
-                    "country": props.get("country") or "Indonesia",
-                }
-                alamat = _format_alamat_ala_gmaps(addr_p)
-                if alamat:
-                    _CACHE_ALAMAT_SHP[key] = alamat
-                    return alamat
-        except Exception:
-            pass
-
     lon_u, lat_u = titik[0]
     fallback = f"Blok {nama_proyek} ({format_dms(lat_u, True, False)}, {format_dms(lon_u, False, False)})"
     _CACHE_ALAMAT_SHP[f"{round(lat_u, 3)}_{round(lon_u, 3)}"] = fallback
     return fallback
 
 
-def _ada_data_survei(
-    df_float=None, df_outcrop=None, df_recon=None, df_trap=None, jalur_lacak=None
-):
+def _ada_data_survei(df_float=None, df_outcrop=None, df_recon=None, df_trap=None, jalur_lacak=None):
     for df in (df_float, df_outcrop, df_recon, df_trap):
         if df is not None and not getattr(df, "empty", True):
             return True
-    if jalur_lacak:
-        return True
-    return False
+    return bool(jalur_lacak)
 
 
-def _daftar_sumber_peta(
-    kode,
-    gdf_roi=None,
-    tampilkan_polygon_shp=True,
-    ada_survei=False,
-    jaringan_osm=None,
-):
-    """Menyusun daftar sumber peta (1 nama per baris) secara kondisional."""
+def _daftar_sumber_peta(kode, gdf_roi=None, tampilkan_polygon_shp=True, ada_survei=False, jaringan_osm=None):
     if kode in KEY_MAP_REGULASI:
-        sumber = [
-            "KLHK / Web SIGAP",
-            "BIG RBI & DEMNAS",
-            "Esri World Imagery",
-        ]
+        sumber = ["KLHK / Web SIGAP", "BIG RBI & DEMNAS", "Esri World Imagery"]
         if kode == "18":
             sumber.insert(1, "ATR/BPN RTRW & GISTARU")
     else:
         sumber = [
-            "BIG RBI & DEMNAS",
-            "ESA Sentinel-1 SAR (GEE)",
-            "ESA Sentinel-2 MSI (GEE)",
-            "USGS Landsat 8/9 OLI-TIRS",
-            "Esri World Imagery",
+            "BIG RBI & DEMNAS", "ESA Sentinel-1 SAR (GEE)", "ESA Sentinel-2 MSI (GEE)",
+            "USGS Landsat 8/9 OLI-TIRS", "Esri World Imagery",
         ]
         if kode in ("3", "4"):
             sumber.insert(1, "ESDM Geologi Indonesia")
@@ -369,13 +310,10 @@ def _daftar_sumber_peta(
 
     if jaringan_osm and (jaringan_osm.get("jalan_utama_lon") or jaringan_osm.get("jalan_lon")):
         sumber.append("OpenStreetMap (OSM)")
-
     if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
         sumber.append("Polygon SHP Proyek")
-
     if ada_survei:
         sumber.append("Survei Lapangan (GPS/Sampel)")
-
     return sumber[:7]
 
 
@@ -385,9 +323,8 @@ def _ekstrak_rings_geojson(geom):
     gtype = geom.get("type")
     coords = geom.get("coordinates") or []
     rings = []
-    if gtype == "Polygon":
-        if coords:
-            rings.append([(float(x), float(y)) for x, y in coords[0] if len((x, y)) == 2])
+    if gtype == "Polygon" and coords:
+        rings.append([(float(x), float(y)) for x, y in coords[0] if len((x, y)) == 2])
     elif gtype == "MultiPolygon":
         for poly in coords:
             if poly:
@@ -401,8 +338,7 @@ def _ring_memuat_atau_dekat_kotak(ring, x0, x1, y0, y1, cx, cy, margin_deg=0.12)
         return False
     rx0, rx1 = float(np.min(arr[:, 0])), float(np.max(arr[:, 0]))
     ry0, ry1 = float(np.min(arr[:, 1])), float(np.max(arr[:, 1]))
-    overlap = not (rx1 < x0 - margin_deg or rx0 > x1 + margin_deg or ry1 < y0 - margin_deg or ry0 > y1 + margin_deg)
-    if not overlap:
+    if rx1 < x0 - margin_deg or rx0 > x1 + margin_deg or ry1 < y0 - margin_deg or ry0 > y1 + margin_deg:
         return False
     inside = False
     n = len(arr)
@@ -418,14 +354,12 @@ def _ambil_batas_lokal():
     global _CACHE_BATAS_LOKAL
     if _CACHE_BATAS_LOKAL is not None:
         return _CACHE_BATAS_LOKAL
-
-    kandidat_file = [
+    for path in (
         "data/batas_inset_gorontalo.geojson",
         "data/batas_admin.geojson",
         "assets/batas_inset.geojson",
         "batas_inset_gorontalo.geojson",
-    ]
-    for path in kandidat_file:
+    ):
         if os.path.exists(path):
             try:
                 with open(path, "r", encoding="utf-8") as f:
@@ -442,7 +376,6 @@ def _ambil_batas_lokal():
                     return polys
             except Exception:
                 continue
-
     _CACHE_BATAS_LOKAL = []
     return []
 
@@ -452,7 +385,6 @@ def _ambil_batas_admin_provinsi(bbox, admin_levels="5|6"):
     key = f"prov_{round(w,2)}_{round(e,2)}_{round(s,2)}_{round(n,2)}_{admin_levels}"
     if key in _CACHE_BATAS_ADMIN:
         return _CACHE_BATAS_ADMIN[key]
-
     query = (
         "[out:json][timeout:8];"
         f'(relation["boundary"="administrative"]["admin_level"~"^({admin_levels})$"]({s},{w},{n},{e}););'
@@ -466,18 +398,17 @@ def _ambil_batas_admin_provinsi(bbox, admin_levels="5|6"):
         )
         with urllib.request.urlopen(req, timeout=6.0) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-
         polys = []
         for el in (data.get("elements") or []):
             tags = el.get("tags") or {}
             nama = str(tags.get("name") or "").strip()
             lvl = str(tags.get("admin_level") or "")
-            coords = []
-            for mem in (el.get("members") or []):
-                if mem.get("role") in ("outer", "") and mem.get("geometry"):
-                    ring = [(pt["lon"], pt["lat"]) for pt in mem["geometry"] if "lon" in pt and "lat" in pt]
-                    if len(ring) >= 3:
-                        coords.append(ring)
+            coords = [
+                [(pt["lon"], pt["lat"]) for pt in mem["geometry"] if "lon" in pt and "lat" in pt]
+                for mem in (el.get("members") or [])
+                if mem.get("role") in ("outer", "") and mem.get("geometry")
+            ]
+            coords = [c for c in coords if len(c) >= 3]
             if coords:
                 polys.append((nama, lvl, coords))
         if polys:
@@ -485,7 +416,6 @@ def _ambil_batas_admin_provinsi(bbox, admin_levels="5|6"):
             return polys
     except Exception:
         pass
-
     _CACHE_BATAS_ADMIN[key] = []
     return []
 
@@ -494,8 +424,7 @@ def _lonlat_to_tile(lon, lat, z):
     lat_c = max(min(lat, 85.05112878), -85.05112878)
     n = 2.0 ** z
     xtile = (lon + 180.0) / 360.0 * n
-    lat_rad = math.radians(lat_c)
-    ytile = (1.0 - math.asinh(math.tan(lat_rad)) / math.pi) / 2.0 * n
+    ytile = (1.0 - math.asinh(math.tan(math.radians(lat_c))) / math.pi) / 2.0 * n
     return xtile, ytile
 
 
@@ -503,28 +432,19 @@ def _ambil_basemap_satelit_inset(ix0, ix1, iy0, iy1, zoom=7):
     key = f"{zoom}_{round(ix0, 2)}_{round(ix1, 2)}_{round(iy0, 2)}_{round(iy1, 2)}"
     if key in _CACHE_SATELIT_INSET:
         return _CACHE_SATELIT_INSET[key]
-
     x_min_f, y_max_f = _lonlat_to_tile(ix0, iy0, zoom)
     x_max_f, y_min_f = _lonlat_to_tile(ix1, iy1, zoom)
-
-    x0 = int(math.floor(x_min_f))
-    x1 = int(math.floor(x_max_f))
-    y0 = int(math.floor(y_min_f))
-    y1 = int(math.floor(y_max_f))
-
+    x0, x1 = int(math.floor(x_min_f)), int(math.floor(x_max_f))
+    y0, y1 = int(math.floor(y_min_f)), int(math.floor(y_max_f))
     if (x1 - x0 + 1) > 8 or (y1 - y0 + 1) > 8:
         zoom = max(6, zoom - 1)
         x_min_f, y_max_f = _lonlat_to_tile(ix0, iy0, zoom)
         x_max_f, y_min_f = _lonlat_to_tile(ix1, iy1, zoom)
         x0, x1 = int(math.floor(x_min_f)), int(math.floor(x_max_f))
         y0, y1 = int(math.floor(y_min_f)), int(math.floor(y_max_f))
-
-    cols = x1 - x0 + 1
-    rows = y1 - y0 + 1
-    tile_sz = 256
+    cols, rows, tile_sz = x1 - x0 + 1, y1 - y0 + 1, 256
     canvas = Image.new("RGB", (cols * tile_sz, rows * tile_sz), (200, 215, 226))
     berhasil = 0
-
     for ty in range(y0, y1 + 1):
         for tx in range(x0, x1 + 1):
             url = f"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{zoom}/{ty}/{tx}"
@@ -536,23 +456,14 @@ def _ambil_basemap_satelit_inset(ix0, ix1, iy0, iy1, zoom=7):
                 berhasil += 1
             except Exception:
                 continue
-
     if berhasil == 0:
         _CACHE_SATELIT_INSET[key] = None
         return None
-
-    px0 = int(round((x_min_f - x0) * tile_sz))
-    px1 = int(round((x_max_f - x0) * tile_sz))
-    py0 = int(round((y_min_f - y0) * tile_sz))
-    py1 = int(round((y_max_f - y0) * tile_sz))
-
-    px0 = max(0, min(px0, canvas.width - 1))
-    px1 = max(px0 + 1, min(px1, canvas.width))
-    py0 = max(0, min(py0, canvas.height - 1))
-    py1 = max(py0 + 1, min(py1, canvas.height))
-
-    cropped = canvas.crop((px0, py0, px1, py1)).resize((640, 360), Image.Resampling.BILINEAR)
-    arr = np.asarray(cropped, dtype=np.uint8)
+    px0 = max(0, min(int(round((x_min_f - x0) * tile_sz)), canvas.width - 1))
+    px1 = max(px0 + 1, min(int(round((x_max_f - x0) * tile_sz)), canvas.width))
+    py0 = max(0, min(int(round((y_min_f - y0) * tile_sz)), canvas.height - 1))
+    py1 = max(py0 + 1, min(int(round((y_max_f - y0) * tile_sz)), canvas.height))
+    arr = np.asarray(canvas.crop((px0, py0, px1, py1)).resize((640, 360), Image.Resampling.BILINEAR), dtype=np.uint8)
     _CACHE_SATELIT_INSET[key] = arr
     return arr
 
@@ -562,8 +473,7 @@ def _mask_daratan_dari_satelit(sat_arr):
         return None
     f = sat_arr.astype(np.float32) / 255.0
     r, g, b = f[:, :, 0], f[:, :, 1], f[:, :, 2]
-    is_sea = (b > r + 0.04) & (b > g - 0.02) & (r < 0.42)
-    return ~is_sea
+    return ~((b > r + 0.04) & (b > g - 0.02) & (r < 0.42))
 
 
 def _as_float_2d(arr, shape_fallback=(10, 10)):
@@ -590,8 +500,7 @@ def _minmax_aman(arr, default_min=0.0, default_max=1.0):
     vmin = float(np.percentile(valid, 2))
     vmax = float(np.percentile(valid, 98))
     if not np.isfinite(vmin) or not np.isfinite(vmax) or abs(vmax - vmin) < 1e-9:
-        vmin = float(np.min(valid))
-        vmax = float(np.max(valid))
+        vmin, vmax = float(np.min(valid)), float(np.max(valid))
     if abs(vmax - vmin) < 1e-9:
         vmax = vmin + 1.0
     return vmin, vmax
@@ -617,11 +526,9 @@ def _gambar_raster_penuh_main(ax, arr, bounds, cmap, vmin=None, vmax=None, zorde
 
 def _hitung_skala_rasio(view_bounds, axes_width_inch):
     left, right, bottom, top = _normalize_bounds(view_bounds)
-    lat_mid = 0.5 * (bottom + top)
-    meters_per_deg = 111319.5 * max(np.cos(np.radians(lat_mid)), 1e-3)
+    meters_per_deg = 111319.5 * max(np.cos(np.radians(0.5 * (bottom + top))), 1e-3)
     width_m = abs(right - left) * meters_per_deg
-    axes_m = max(axes_width_inch * 0.0254, 1e-5)
-    denom = max(1000.0, round((width_m / axes_m) / 1000.0) * 1000.0)
+    denom = max(1000.0, round((width_m / max(axes_width_inch * 0.0254, 1e-5)) / 1000.0) * 1000.0)
     return f"1:{fmt_id(denom, 0)}"
 
 
@@ -643,54 +550,31 @@ def _fit_text_in_box(
         return
     if uppercase:
         raw = raw.upper()
-
     ax_pos = ax.get_position()
     fig_w, fig_h = fig.get_size_inches()
     box_w_px = max(ax_pos.width * box_w_axes * fig_w * fig.dpi * pad_ratio, 10.0)
     box_h_px = max(ax_pos.height * box_h_axes * fig_h * fig.dpi * pad_ratio, 8.0)
     renderer = _get_renderer(fig)
-
-    best_lines = raw.splitlines()
-    best_fs = min_fontsize
-
-    steps = int(max((max_fontsize - min_fontsize) * 4 + 1, 2))
-    for fs in np.linspace(max_fontsize, min_fontsize, steps):
+    best_lines, best_fs = raw.splitlines(), min_fontsize
+    for fs in np.linspace(max_fontsize, min_fontsize, int(max((max_fontsize - min_fontsize) * 4 + 1, 2))):
         avg_char_px = max(fs * fig.dpi / 72.0 * (0.60 if uppercase else 0.52), 2.4)
         wrap_width = max(int(box_w_px / avg_char_px), 14)
         lines = []
         for para in raw.splitlines():
-            wrapped = textwrap.wrap(para, width=wrap_width) or [para]
-            lines.extend(wrapped)
+            lines.extend(textwrap.wrap(para, width=wrap_width) or [para])
         if len(lines) > max_lines:
             lines = lines[:max_lines]
             lines[-1] = lines[-1][: max(len(lines[-1]) - 1, 1)].rstrip() + "…"
-
         txt_str = "\n".join(lines)
         if renderer is not None:
-            t_tmp = ax.text(
-                x, y, txt_str, fontsize=fs, fontweight=fontweight,
-                ha=ha, va=va, linespacing=linespacing, alpha=0.0, clip_on=True
-            )
+            t_tmp = ax.text(x, y, txt_str, fontsize=fs, fontweight=fontweight, ha=ha, va=va, linespacing=linespacing, alpha=0.0, clip_on=True)
             bb = t_tmp.get_window_extent(renderer=renderer)
             t_tmp.remove()
             if bb.width <= box_w_px and bb.height <= box_h_px:
-                best_lines = lines
-                best_fs = float(fs)
+                best_lines, best_fs = lines, float(fs)
                 break
-        else:
-            est_h = len(lines) * (fs * fig.dpi / 72.0) * linespacing
-            if est_h <= box_h_px:
-                best_lines = lines
-                best_fs = float(fs)
-                break
-        best_lines = lines
-        best_fs = float(fs)
-
-    ax.text(
-        x, y, "\n".join(best_lines),
-        fontsize=best_fs, fontweight=fontweight, color=color,
-        ha=ha, va=va, linespacing=linespacing, clip_on=True
-    )
+        best_lines, best_fs = lines, float(fs)
+    ax.text(x, y, "\n".join(best_lines), fontsize=best_fs, fontweight=fontweight, color=color, ha=ha, va=va, linespacing=linespacing, clip_on=True)
 
 
 def _gambar_digambar_oleh_adaptif(fig, ax_foot, nama_penulis, y_center=0.36, box_h_axes=0.66):
@@ -700,147 +584,70 @@ def _gambar_digambar_oleh_adaptif(fig, ax_foot, nama_penulis, y_center=0.36, box
     box_w_px = max(ax_pos.width * 0.96 * fig_w * fig.dpi, 12.0)
     box_h_px = max(ax_pos.height * box_h_axes * fig_h * fig.dpi, 10.0)
     renderer = _get_renderer(fig)
-
     n = len(bersih)
-    if n <= 8:
-        max_fs, min_fs = 13.8, 8.5
-    elif n <= 13:
-        max_fs, min_fs = 12.2, 7.6
-    elif n <= 20:
-        max_fs, min_fs = 10.6, 6.8
-    elif n <= 28:
-        max_fs, min_fs = 9.0, 5.8
-    else:
-        max_fs, min_fs = 7.8, 5.0
-
-    candidates = []
-    if n <= 24:
-        candidates.append([bersih])
-
-    wrap_w = max(12, min(22, int(math.ceil(n / 1.7))))
-    wrapped_2 = textwrap.wrap(bersih, width=wrap_w, break_long_words=True)
+    max_fs, min_fs = (13.8, 8.5) if n <= 8 else (12.2, 7.6) if n <= 13 else (10.6, 6.8) if n <= 20 else (9.0, 5.8) if n <= 28 else (7.8, 5.0)
+    candidates = [[bersih]] if n <= 24 else []
+    wrapped_2 = textwrap.wrap(bersih, width=max(12, min(22, int(math.ceil(n / 1.7)))), break_long_words=True)
     if len(wrapped_2) >= 2:
-        line1 = wrapped_2[0]
-        line2 = " ".join(wrapped_2[1:])
-        if len(line2) > 26:
-            line2 = line2[:25].rstrip() + "…"
-        candidates.append([line1, line2])
-
+        l2 = " ".join(wrapped_2[1:])
+        candidates.append([wrapped_2[0], l2[:25].rstrip() + "…" if len(l2) > 26 else l2])
     if [bersih] not in candidates:
         candidates.append([bersih])
-
-    best_str = bersih
-    best_fs = min_fs
-    found = False
-
+    best_str, best_fs = bersih, min_fs
     for lines in candidates:
         txt_cand = "\n".join(lines)
-        linespacing = 1.02 if len(lines) == 2 else 1.0
-        steps = int(max((max_fs - min_fs) * 5 + 1, 2))
-        for fs in np.linspace(max_fs, min_fs, steps):
+        ls = 1.02 if len(lines) == 2 else 1.0
+        for fs in np.linspace(max_fs, min_fs, int(max((max_fs - min_fs) * 5 + 1, 2))):
             if renderer is not None:
-                t_tmp = ax_foot.text(
-                    0.5, y_center, txt_cand,
-                    fontsize=fs, fontweight="bold", fontfamily="DejaVu Sans",
-                    ha="center", va="center", linespacing=linespacing, alpha=0.0, clip_on=False
-                )
+                t_tmp = ax_foot.text(0.5, y_center, txt_cand, fontsize=fs, fontweight="bold", fontfamily="DejaVu Sans", ha="center", va="center", linespacing=ls, alpha=0.0, clip_on=False)
                 bb = t_tmp.get_window_extent(renderer=renderer)
                 t_tmp.remove()
                 if bb.width <= box_w_px * 1.06 and bb.height <= box_h_px * 1.08:
-                    best_str = txt_cand
-                    best_fs = float(fs)
-                    found = True
+                    best_str, best_fs = txt_cand, float(fs)
                     break
-            else:
-                est_w = len(max(lines, key=len)) * (fs * fig.dpi / 72.0) * 0.54
-                est_h = len(lines) * (fs * fig.dpi / 72.0) * linespacing
-                if est_w <= box_w_px and est_h <= box_h_px:
-                    best_str = txt_cand
-                    best_fs = float(fs)
-                    found = True
-                    break
-        if found:
-            break
-
-    linespacing_final = 1.02 if "\n" in best_str else 1.0
-    ax_foot.text(
-        0.5, y_center, best_str,
-        fontsize=best_fs, fontweight="bold", fontfamily="DejaVu Sans",
-        color="#0f172a", ha="center", va="center",
-        linespacing=linespacing_final, clip_on=True
-    )
+        else:
+            continue
+        break
+    ax_foot.text(0.5, y_center, best_str, fontsize=best_fs, fontweight="bold", fontfamily="DejaVu Sans", color="#0f172a", ha="center", va="center", linespacing=(1.02 if "\n" in best_str else 1.0), clip_on=True)
 
 
 def _gambar_daftar_sumber_satu_baris(ax_src, items):
-    """Menggambar daftar sumber peta: 1 nama per baris, jelas, tanpa tumpuk."""
     ax_src.set_xlim(0, 1)
     ax_src.set_ylim(0, 1)
-    ax_src.text(
-        0.045, 0.945, "SUMBER PETA",
-        fontsize=7.6, fontweight="bold", fontfamily="DejaVu Sans",
-        va="top", ha="left", color="#0f172a", clip_on=True
-    )
-
+    ax_src.text(0.045, 0.945, "SUMBER PETA", fontsize=7.6, fontweight="bold", fontfamily="DejaVu Sans", va="top", ha="left", color="#0f172a", clip_on=True)
     bersih = [" ".join(str(s).split()).strip() for s in (items or []) if str(s or "").strip()]
     if not bersih:
         return
-
-    top_y = 0.79
-    bot_y = 0.05
-    step = (top_y - bot_y) / max(len(bersih), 1)
+    step = 0.74 / max(len(bersih), 1)
     fs = 7.1 if len(bersih) <= 5 else (6.6 if len(bersih) <= 6 else 6.2)
-
     for i, nama in enumerate(bersih):
-        y = top_y - (i + 0.45) * step
         teks = f"{i + 1}. {nama}"
         if len(teks) > 36:
             teks = teks[:35].rstrip() + "…"
-        ax_src.text(
-            0.045, y, teks,
-            fontsize=fs, fontweight="medium", fontfamily="DejaVu Sans",
-            va="center", ha="left", color="#0f172a", clip_on=True
-        )
+        ax_src.text(0.045, 0.79 - (i + 0.45) * step, teks, fontsize=fs, fontweight="medium", fontfamily="DejaVu Sans", va="center", ha="left", color="#0f172a", clip_on=True)
 
 
 def _render_metadata_blocks(fig, ax, blocks, pad_x=0.04, top_y=0.96, bot_y=0.04, gap=0.025):
-    valid_blocks = [
-        (str(lbl), " ".join(str(val or "").split()).strip(), opts)
-        for lbl, val, opts in blocks
-        if " ".join(str(val or "").split()).strip()
-    ]
+    valid_blocks = [(str(lbl), " ".join(str(val or "").split()).strip(), opts) for lbl, val, opts in blocks if " ".join(str(val or "").split()).strip()]
     if not valid_blocks:
         return
-
-    avail_h = max(top_y - bot_y, 0.1)
     n = len(valid_blocks)
-    total_gap = gap * max(n - 1, 0)
-    base_h = (avail_h - total_gap) / n
-
+    base_h = (max(top_y - bot_y, 0.1) - gap * max(n - 1, 0)) / n
     cur_y = top_y
     for idx, (lbl, val, opts) in enumerate(valid_blocks):
         y_bot = cur_y - base_h
         if idx > 0:
             ax.plot([pad_x, 1.0 - pad_x], [cur_y + gap * 0.5, cur_y + gap * 0.5], color="#cbd5e1", lw=0.6)
-
         lbl_h = min(0.065, base_h * 0.30)
         val_h = max(base_h - lbl_h, 0.04)
-        ax.text(
-            pad_x, cur_y - 0.01, lbl,
-            fontsize=4.9, fontweight="bold", color="#64748b", ha="left", va="top", clip_on=True
-        )
+        ax.text(pad_x, cur_y - 0.01, lbl, fontsize=4.9, fontweight="bold", color="#64748b", ha="left", va="top", clip_on=True)
         _fit_text_in_box(
-            fig, ax, val,
-            x=0.5, y=y_bot + val_h * 0.52,
-            box_w_axes=(1.0 - 2.0 * pad_x),
-            box_h_axes=val_h * 0.92,
-            max_fontsize=opts.get("max_fs", 7.2),
-            min_fontsize=opts.get("min_fs", 4.1),
-            max_lines=opts.get("max_lines", 3),
-            fontweight=opts.get("weight", "normal"),
-            color=opts.get("color", "#111827"),
-            ha="center", va="center",
-            linespacing=1.08,
-            uppercase=opts.get("upper", False),
+            fig, ax, val, x=0.5, y=y_bot + val_h * 0.52,
+            box_w_axes=(1.0 - 2.0 * pad_x), box_h_axes=val_h * 0.92,
+            max_fontsize=opts.get("max_fs", 7.2), min_fontsize=opts.get("min_fs", 4.1),
+            max_lines=opts.get("max_lines", 3), fontweight=opts.get("weight", "normal"),
+            color=opts.get("color", "#111827"), ha="center", va="center",
+            linespacing=1.08, uppercase=opts.get("upper", False),
         )
         cur_y = y_bot - gap
 
@@ -848,52 +655,28 @@ def _render_metadata_blocks(fig, ax, blocks, pad_x=0.04, top_y=0.96, bot_y=0.04,
 def _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str):
     ax_scale.set_xlim(0, 1)
     ax_scale.set_ylim(0, 1)
-
-    cx_n = 0.50
-    y_base = 0.67
-    y_tip = 0.82
-    half_w = 0.044
-
+    cx_n, y_base, y_tip, half_w = 0.50, 0.67, 0.82, 0.044
     ax_scale.plot([cx_n - 0.082, cx_n + 0.082], [y_base, y_base], color="#475569", lw=0.65, zorder=3)
     ax_scale.plot([cx_n, cx_n], [y_base - 0.028, y_tip], color="#111827", lw=0.7, zorder=3)
-
-    ax_scale.add_patch(Polygon(
-        [[cx_n, y_tip], [cx_n - half_w, y_base], [cx_n, y_base + 0.018]],
-        closed=True, facecolor="#111827", edgecolor="#111827", lw=0.6, zorder=5
-    ))
-    ax_scale.add_patch(Polygon(
-        [[cx_n, y_tip], [cx_n + half_w, y_base], [cx_n, y_base + 0.018]],
-        closed=True, facecolor="#FFFFFF", edgecolor="#111827", lw=0.6, zorder=5
-    ))
+    ax_scale.add_patch(Polygon([[cx_n, y_tip], [cx_n - half_w, y_base], [cx_n, y_base + 0.018]], closed=True, facecolor="#111827", edgecolor="#111827", lw=0.6, zorder=5))
+    ax_scale.add_patch(Polygon([[cx_n, y_tip], [cx_n + half_w, y_base], [cx_n, y_base + 0.018]], closed=True, facecolor="#FFFFFF", edgecolor="#111827", lw=0.6, zorder=5))
     ax_scale.text(cx_n, y_tip + 0.015, "N", ha="center", va="bottom", fontsize=7.0, fontweight="bold", color="#111827", zorder=6)
 
     vx0, vx1, vy0, vy1 = view_bounds
-    lat_mid = 0.5 * (vy0 + vy1)
-    km_per_deg = max(111.32 * np.cos(np.radians(lat_mid)), 1e-5)
-    lebar_km = (vx1 - vx0) * km_per_deg
+    lebar_km = (vx1 - vx0) * max(111.32 * np.cos(np.radians(0.5 * (vy0 + vy1))), 1e-5)
     skala_km = min([0.2, 0.5, 1, 2, 5, 10, 20], key=lambda k: abs(k - lebar_km * 0.35))
-
     x0, w_bar, y_bar, h_bar = 0.22, 0.56, 0.35, 0.062
-    n_seg = 4
-    seg_w = w_bar / n_seg
-    for i in range(n_seg):
-        ax_scale.add_patch(Rectangle(
-            (x0 + i * seg_w, y_bar), seg_w, h_bar,
-            facecolor=("#111827" if i % 2 == 0 else "#FFFFFF"),
-            edgecolor="#111827", lw=0.65, zorder=5
-        ))
-    for i in range(n_seg + 1):
+    seg_w = w_bar / 4
+    for i in range(4):
+        ax_scale.add_patch(Rectangle((x0 + i * seg_w, y_bar), seg_w, h_bar, facecolor=("#111827" if i % 2 == 0 else "#FFFFFF"), edgecolor="#111827", lw=0.65, zorder=5))
+    for i in range(5):
         xk = x0 + i * seg_w
         ax_scale.plot([xk, xk], [y_bar - 0.016, y_bar + h_bar + 0.016], color="#111827", lw=0.55, zorder=6)
-
     mid_val = skala_km / 2.0
-    mid_str = fmt_id(mid_val, 1 if (mid_val % 1 != 0) else 0)
-    end_str = f"{fmt_id(skala_km, 1 if skala_km < 1 else 0)} km"
     lbl_y = y_bar + h_bar + 0.036
     ax_scale.text(x0, lbl_y, "0", ha="center", va="bottom", fontsize=5.2, color="#111827")
-    ax_scale.text(x0 + w_bar * 0.5, lbl_y, mid_str, ha="center", va="bottom", fontsize=5.2, color="#111827")
-    ax_scale.text(x0 + w_bar, lbl_y, end_str, ha="center", va="bottom", fontsize=5.2, fontweight="bold", color="#111827")
-
+    ax_scale.text(x0 + w_bar * 0.5, lbl_y, fmt_id(mid_val, 1 if (mid_val % 1 != 0) else 0), ha="center", va="bottom", fontsize=5.2, color="#111827")
+    ax_scale.text(x0 + w_bar, lbl_y, f"{fmt_id(skala_km, 1 if skala_km < 1 else 0)} km", ha="center", va="bottom", fontsize=5.2, fontweight="bold", color="#111827")
     ax_scale.text(0.5, 0.14, f"Skala: {rasio_str}", ha="center", va="center", fontsize=6.4, fontweight="bold", color="#111827")
 
 
@@ -904,15 +687,8 @@ def _ekstrak_lineaments_aman(dem_arr, bounds, struct_arr=None):
     ext_or_b = bounds if hasattr(bounds, "left") else [left, bottom, right, top]
     try:
         if struct_arr is not None and np.asarray(struct_arr).shape == np.asarray(dem_arr).shape:
-            return ekstrak_lineament_hough(
-                dem_arr, ext_or_b,
-                min_panjang_km=0.6, max_panjang_km=2.5, max_garis=28,
-                struct_arr=struct_arr,
-            )
-        return ekstrak_lineament_hough(
-            dem_arr, ext_or_b,
-            min_panjang_km=0.6, max_panjang_km=2.5, max_garis=28,
-        )
+            return ekstrak_lineament_hough(dem_arr, ext_or_b, min_panjang_km=0.6, max_panjang_km=2.5, max_garis=28, struct_arr=struct_arr)
+        return ekstrak_lineament_hough(dem_arr, ext_or_b, min_panjang_km=0.6, max_panjang_km=2.5, max_garis=28)
     except TypeError:
         try:
             return ekstrak_lineament_hough(dem_arr, ext_or_b, min_panjang_km=0.9, max_garis=32)
@@ -923,22 +699,17 @@ def _ekstrak_lineaments_aman(dem_arr, bounds, struct_arr=None):
 
 
 def _df_titik_valid(df, lon_col="lon", lat_col="lat", kode_cols=("kode_target", "kode", "id")):
-    if df is None or getattr(df, "empty", True):
-        return []
-    if lon_col not in df.columns or lat_col not in df.columns:
+    if df is None or getattr(df, "empty", True) or lon_col not in df.columns or lat_col not in df.columns:
         return []
     kode_col = next((c for c in kode_cols if c in df.columns), None)
     out = []
     for idx, r in df.iterrows():
         try:
-            lon = float(r[lon_col])
-            lat = float(r[lat_col])
+            lon, lat = float(r[lon_col]), float(r[lat_col])
         except Exception:
             continue
-        if not (np.isfinite(lon) and np.isfinite(lat)):
-            continue
-        kode = str(r[kode_col]) if kode_col and r[kode_col] is not None else f"ST-{idx+1}"
-        out.append((kode, lon, lat))
+        if np.isfinite(lon) and np.isfinite(lat):
+            out.append((str(r[kode_col]) if kode_col and r[kode_col] is not None else f"ST-{idx+1}", lon, lat))
     return out
 
 
@@ -949,15 +720,10 @@ def _anotasi_stasiun_anti_tumpuk(ax, titik_list, bounds=None):
         left, right, bottom, top = _normalize_bounds(bounds)
         span = max(right - left, top - bottom, 1e-4)
     else:
-        xlim = ax.get_xlim()
-        ylim = ax.get_ylim()
+        xlim, ylim = ax.get_xlim(), ax.get_ylim()
         span = max(abs(xlim[1] - xlim[0]), abs(ylim[1] - ylim[0]), 1e-4)
-
     min_dist = span * 0.08
-    offsets = [
-        (10, 10), (10, -14), (-54, 10), (-54, -14),
-        (14, 0), (-60, 0), (0, 14), (0, -18),
-    ]
+    offsets = [(10, 10), (10, -14), (-54, 10), (-54, -14), (14, 0), (-60, 0), (0, 14), (0, -18)]
     terpakai = []
     for idx, (kode, lon, lat) in enumerate(titik_list):
         chosen = offsets[idx % len(offsets)]
@@ -978,13 +744,7 @@ def _anotasi_stasiun_anti_tumpuk(ax, titik_list, bounds=None):
 
 def _plot_lineaments_clip(ax, lineaments, color="#1f2421", label_first=None, zorder=12):
     for idx, seg in enumerate(lineaments or []):
-        ax.plot(
-            seg["lon"], seg["lat"],
-            color=color, linestyle=(0, (4, 2)), linewidth=1.35, alpha=0.88,
-            clip_on=True,
-            label=(label_first if idx == 0 else None),
-            zorder=zorder,
-        )
+        ax.plot(seg["lon"], seg["lat"], color=color, linestyle=(0, (4, 2)), linewidth=1.35, alpha=0.88, clip_on=True, label=(label_first if idx == 0 else None), zorder=zorder)
 
 
 def _plot_overlay_target(
@@ -995,21 +755,12 @@ def _plot_overlay_target(
         gdf_roi.boundary.plot(ax=ax, edgecolor="#111827", linewidth=1.6, zorder=8)
     if not tampilkan_target:
         return
-
     has_float = df_float is not None and not getattr(df_float, "empty", True)
     if mode_bintang:
-        pts = (
-            _df_titik_valid(df_outcrop, "lon_target", "lat_target")
-            if (has_float and df_outcrop is not None and not getattr(df_outcrop, "empty", True))
-            else _df_titik_valid(df_recon, "lon", "lat")
-        )
+        pts = _df_titik_valid(df_outcrop, "lon_target", "lat_target") if (has_float and df_outcrop is not None and not getattr(df_outcrop, "empty", True)) else _df_titik_valid(df_recon, "lon", "lat")
         if pts:
-            ax.scatter(
-                [p[1] for p in pts], [p[2] for p in pts],
-                marker="*", s=165, color="#dc2626", edgecolor="#111827", linewidth=0.75, zorder=14
-            )
+            ax.scatter([p[1] for p in pts], [p[2] for p in pts], marker="*", s=165, color="#dc2626", edgecolor="#111827", linewidth=0.75, zorder=14)
         return
-
     semua_label = []
     if has_float:
         pts_fl = _df_titik_valid(df_float, "lon", "lat", ("id", "kode"))
@@ -1027,7 +778,6 @@ def _plot_overlay_target(
         pts_tr = _df_titik_valid(df_trap, "lon", "lat")
         if pts_tr:
             ax.scatter([p[1] for p in pts_tr], [p[2] for p in pts_tr], c="#00e5ff", edgecolors="black", marker="o", s=50, zorder=12)
-
     if semua_label:
         _anotasi_stasiun_anti_tumpuk(ax, semua_label, bounds=bounds)
 
@@ -1036,32 +786,19 @@ def _format_graticule_main(ax, view_bounds, label_right=True, fontsize=6.8, keep
     vx0, vx1, vy0, vy1 = _normalize_bounds(view_bounds)
     ax.set_xlim(vx0, vx1)
     ax.set_ylim(vy0, vy1)
-
-    xticks = np.linspace(vx0, vx1, 7)[1:-1]
-    yticks = np.linspace(vy0, vy1, 6)[1:-1]
-    ax.set_xticks(xticks)
-    ax.set_yticks(yticks)
+    ax.set_xticks(np.linspace(vx0, vx1, 7)[1:-1])
+    ax.set_yticks(np.linspace(vy0, vy1, 6)[1:-1])
     ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: format_dms(x, is_lat=False, include_sec=True)))
     ax.yaxis.set_major_formatter(FuncFormatter(lambda y, _: format_dms(y, is_lat=True, include_sec=True)))
-    ax.tick_params(
-        axis="x", labelsize=fontsize,
-        top=True, bottom=True, labeltop=True, labelbottom=True,
-        direction="out", length=4.0, width=0.9, pad=4.2
-    )
-    ax.tick_params(
-        axis="y", labelsize=fontsize,
-        left=True, right=label_right, labelleft=True, labelright=label_right,
-        direction="out", length=4.0, width=0.9, pad=4.2
-    )
+    ax.tick_params(axis="x", labelsize=fontsize, top=True, bottom=True, labeltop=True, labelbottom=True, direction="out", length=4.0, width=0.9, pad=4.2)
+    ax.tick_params(axis="y", labelsize=fontsize, left=True, right=label_right, labelleft=True, labelright=label_right, direction="out", length=4.0, width=0.9, pad=4.2)
     for lbl in ax.get_yticklabels():
         lbl.set_rotation(90)
         lbl.set_va("center")
     ax.set_xlabel("")
     ax.set_ylabel("")
     if keep_aspect:
-        lat_mid = 0.5 * (vy0 + vy1)
-        cos_lat = max(math.cos(math.radians(lat_mid)), 0.25)
-        ax.set_aspect(1.0 / cos_lat, adjustable="box")
+        ax.set_aspect(1.0 / max(math.cos(math.radians(0.5 * (vy0 + vy1))), 0.25), adjustable="box")
     else:
         ax.set_aspect("auto")
     ax.grid(True, linestyle="-", linewidth=0.5, alpha=0.36, color="#111827")
@@ -1082,82 +819,48 @@ def _style_panel_box(ax, lw=1.3, facecolor="#ffffff"):
 
 
 def _gambar_legenda_manual(ax, legend_items, colorbar_spec=None):
-    """
-    Menggambar kotak Keterangan dengan format 1 poin / 1 nama per baris,
-    font diperbesar dan diperjelas, serta mini colorbar opsional di bagian atas.
-    """
     _style_panel_box(ax, lw=1.3)
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
-    ax.text(
-        0.045, 0.955, "Keterangan",
-        fontsize=8.4, fontweight="bold", fontfamily="DejaVu Sans",
-        va="top", ha="left", color="#0f172a"
-    )
-
+    ax.text(0.045, 0.955, "Keterangan", fontsize=8.4, fontweight="bold", fontfamily="DejaVu Sans", va="top", ha="left", color="#0f172a")
     items = list(legend_items or [])
     has_cbar = isinstance(colorbar_spec, dict) and bool(colorbar_spec.get("colors"))
-
     if has_cbar:
         cbar_y0, cbar_h = 0.76, 0.068
-        colors = colorbar_spec["colors"]
-        cmap_bar = LinearSegmentedColormap.from_list("leg_cbar", colors, N=128)
-        grad = np.linspace(0, 1, 128)[None, :]
-        ax.imshow(grad, extent=[0.045, 0.955, cbar_y0, cbar_y0 + cbar_h], cmap=cmap_bar, aspect="auto", zorder=3)
+        cmap_bar = LinearSegmentedColormap.from_list("leg_cbar", colorbar_spec["colors"], N=128)
+        ax.imshow(np.linspace(0, 1, 128)[None, :], extent=[0.045, 0.955, cbar_y0, cbar_y0 + cbar_h], cmap=cmap_bar, aspect="auto", zorder=3)
         ax.add_patch(Rectangle((0.045, cbar_y0), 0.91, cbar_h, fill=False, edgecolor="#0f172a", lw=0.65, zorder=4))
-        lbl_min = str(colorbar_spec.get("vmin_label", "Rendah"))
-        lbl_max = str(colorbar_spec.get("vmax_label", "Tinggi"))
-        lbl_mid = colorbar_spec.get("vmid_label")
-        ax.text(0.045, cbar_y0 - 0.025, lbl_min, fontsize=5.8, fontfamily="DejaVu Sans", ha="left", va="top", color="#1e293b")
-        if lbl_mid:
-            ax.text(0.50, cbar_y0 - 0.025, str(lbl_mid), fontsize=5.8, fontfamily="DejaVu Sans", ha="center", va="top", color="#1e293b")
-        ax.text(0.955, cbar_y0 - 0.025, lbl_max, fontsize=5.8, fontfamily="DejaVu Sans", ha="right", va="top", color="#1e293b")
-        top_y = 0.645
-        bot_y = 0.035
+        ax.text(0.045, cbar_y0 - 0.025, str(colorbar_spec.get("vmin_label", "Rendah")), fontsize=5.8, fontfamily="DejaVu Sans", ha="left", va="top", color="#1e293b")
+        if colorbar_spec.get("vmid_label"):
+            ax.text(0.50, cbar_y0 - 0.025, str(colorbar_spec["vmid_label"]), fontsize=5.8, fontfamily="DejaVu Sans", ha="center", va="top", color="#1e293b")
+        ax.text(0.955, cbar_y0 - 0.025, str(colorbar_spec.get("vmax_label", "Tinggi")), fontsize=5.8, fontfamily="DejaVu Sans", ha="right", va="top", color="#1e293b")
+        top_y, bot_y = 0.645, 0.035
     else:
-        top_y = 0.855
-        bot_y = 0.035
-
+        top_y, bot_y = 0.855, 0.035
     if not items:
         return
-
-    max_items = 6 if has_cbar else 8
-    shown = items[:max_items]
-    avail = max(top_y - bot_y, 0.12)
-    step = avail / max(len(shown), 1)
+    shown = items[: (6 if has_cbar else 8)]
+    step = max(top_y - bot_y, 0.12) / max(len(shown), 1)
     fs = 7.5 if len(shown) <= 5 else (7.0 if len(shown) <= 7 else 6.6)
-
     for i, item in enumerate(shown):
         y = top_y - (i + 0.5) * step
-        kind = item.get("kind", "patch")
-        color = item.get("color", "#3b78b8")
+        kind, color = item.get("kind", "patch"), item.get("color", "#3b78b8")
         label = " ".join(str(item.get("label", "")).split()).strip()
-
         if kind == "star":
             ax.scatter([0.105], [y], marker="*", s=95, facecolor=color, edgecolor="#0f172a", lw=0.65, zorder=5)
         elif kind == "line":
-            ls = item.get("linestyle", "-")
-            ax.plot([0.045, 0.165], [y, y], color=color, lw=2.0, linestyle=ls, zorder=5)
+            ax.plot([0.045, 0.165], [y, y], color=color, lw=2.0, linestyle=item.get("linestyle", "-"), zorder=5)
         elif kind == "marker":
-            mk = item.get("marker", "^")
-            ec = item.get("edgecolor", "#0f172a")
-            ax.scatter([0.105], [y], marker=mk, s=54, facecolor=color, edgecolor=ec, lw=0.65, zorder=5)
+            ax.scatter([0.105], [y], marker=item.get("marker", "^"), s=54, facecolor=color, edgecolor=item.get("edgecolor", "#0f172a"), lw=0.65, zorder=5)
         else:
             sym_h = min(0.068, step * 0.56)
             ax.add_patch(Rectangle((0.045, y - sym_h * 0.5), 0.12, sym_h, facecolor=color, edgecolor="#0f172a", lw=0.65))
-
-        ax.text(
-            0.195, y, label,
-            fontsize=fs, fontweight="medium", fontfamily="DejaVu Sans",
-            va="center", ha="left", color="#0f172a", clip_on=True
-        )
+        ax.text(0.195, y, label, fontsize=fs, fontweight="medium", fontfamily="DejaVu Sans", va="center", ha="left", color="#0f172a", clip_on=True)
 
 
 def _normalisasi_label_inset(nama_lbl: str, default_prov: str = "PROV. GORONTALO") -> str:
     bersih = " ".join(str(nama_lbl or "").split()).strip().upper()
-    if not bersih:
-        return default_prov
-    if bersih in ("KAB. GORONTALO", "KABUPATEN GORONTALO", "PROVINSI"):
+    if not bersih or bersih in ("KAB. GORONTALO", "KABUPATEN GORONTALO", "PROVINSI"):
         return default_prov
     return bersih
 
@@ -1171,52 +874,37 @@ def _gambar_mini_map_pdf_style(
     _style_panel_box(ax_frame, lw=1.3, facecolor="#f8fafc")
     ax_frame.set_xlim(0, 1)
     ax_frame.set_ylim(0, 1)
-
     pad_l, pad_r, pad_t, pad_b = 0.135, 0.135, 0.125, 0.125
     ax = fig.add_axes([fx + fw * pad_l, fy + fh * pad_b, fw * (1 - pad_l - pad_r), fh * (1 - pad_t - pad_b)])
     ax.set_facecolor("#c8d7e2")
 
     left, right, bottom, top = _normalize_bounds(bounds)
     cx, cy = 0.5 * (left + right), 0.5 * (bottom + top)
-
     if inset_extent is not None and len(inset_extent) == 4:
         ix0, ix1, iy0, iy1 = [float(v) for v in inset_extent]
     elif gdf_inset is not None and not getattr(gdf_inset, "empty", True):
         b_in = gdf_inset.total_bounds
-        pad_x = max((b_in[2] - b_in[0]) * 0.04, (right - left) * 1.2)
-        pad_y = max((b_in[3] - b_in[1]) * 0.06, (top - bottom) * 1.2)
-        ix0, ix1 = float(b_in[0]) - pad_x, float(b_in[2]) + pad_x
-        iy0, iy1 = float(b_in[1]) - pad_y, float(b_in[3]) + pad_y
+        pad_x, pad_y = max((b_in[2] - b_in[0]) * 0.04, (right - left) * 1.2), max((b_in[3] - b_in[1]) * 0.06, (top - bottom) * 1.2)
+        ix0, ix1, iy0, iy1 = float(b_in[0]) - pad_x, float(b_in[2]) + pad_x, float(b_in[1]) - pad_y, float(b_in[3]) + pad_y
+    elif 120.5 <= cx <= 124.2 and -0.2 <= cy <= 1.6:
+        pw0, pe0, ps0, pn0 = _BBOX_PROV_GORONTALO
+        ix0, ix1 = min(pw0, left - 0.08), max(pe0, right + 0.08)
+        iy0, iy1 = min(ps0, bottom - 0.05), max(pn0, top + 0.05)
     else:
-        if 120.5 <= cx <= 124.2 and -0.2 <= cy <= 1.6:
-            pw0, pe0, ps0, pn0 = _BBOX_PROV_GORONTALO
-            ix0 = min(pw0, left - 0.08)
-            ix1 = max(pe0, right + 0.08)
-            iy0 = min(ps0, bottom - 0.05)
-            iy1 = max(pn0, top + 0.05)
-        else:
-            span_x = max((right - left) * 13.0, 2.0)
-            span_y = max((top - bottom) * 13.0, 1.0)
-            ix0, ix1 = cx - span_x * 0.5, cx + span_x * 0.5
-            iy0, iy1 = cy - span_y * 0.5, cy + span_y * 0.5
+        span_x, span_y = max((right - left) * 13.0, 2.0), max((top - bottom) * 13.0, 1.0)
+        ix0, ix1, iy0, iy1 = cx - span_x * 0.5, cx + span_x * 0.5, cy - span_y * 0.5, cy + span_y * 0.5
 
     lat_mid = 0.5 * (iy0 + iy1)
     cos_lat = max(math.cos(math.radians(lat_mid)), 0.25)
     fig_w, fig_h = fig.get_size_inches()
-    box_w_in = max(fw * (1 - pad_l - pad_r) * fig_w, 1e-4)
-    box_h_in = max(fh * (1 - pad_t - pad_b) * fig_h, 1e-4)
-    box_ratio = box_w_in / box_h_in
-
-    span_x = max(ix1 - ix0, 1e-6)
-    span_y = max(iy1 - iy0, 1e-6)
+    box_ratio = max(fw * (1 - pad_l - pad_r) * fig_w, 1e-4) / max(fh * (1 - pad_t - pad_b) * fig_h, 1e-4)
+    span_x, span_y = max(ix1 - ix0, 1e-6), max(iy1 - iy0, 1e-6)
     geo_ratio = (span_x * cos_lat) / span_y
     if geo_ratio < box_ratio:
-        need_x = (span_y * box_ratio) / cos_lat
-        pad = 0.5 * (need_x - span_x)
+        pad = 0.5 * ((span_y * box_ratio) / cos_lat - span_x)
         ix0, ix1 = ix0 - pad, ix1 + pad
     else:
-        need_y = (span_x * cos_lat) / box_ratio
-        pad = 0.5 * (need_y - span_y)
+        pad = 0.5 * ((span_x * cos_lat) / box_ratio - span_y)
         iy0, iy1 = iy0 - pad, iy1 + pad
 
     sat_arr = _ambil_basemap_satelit_inset(ix0, ix1, iy0, iy1, zoom=7)
@@ -1224,17 +912,13 @@ def _gambar_mini_map_pdf_style(
     if sat_arr is not None:
         sat_f = sat_arr.astype(np.float32) / 255.0
         luma = 0.299 * sat_f[:, :, 0] + 0.587 * sat_f[:, :, 1] + 0.114 * sat_f[:, :, 2]
-        sat_soft = sat_f * 0.68 + luma[:, :, None] * 0.32
-        sat_soft = sat_soft * 0.72 + np.array([0.84, 0.88, 0.90], dtype=np.float32) * 0.28
-        sat_soft = np.clip(sat_soft, 0.0, 1.0)
+        sat_soft = np.clip((sat_f * 0.68 + luma[:, :, None] * 0.32) * 0.72 + np.array([0.84, 0.88, 0.90]) * 0.28, 0.0, 1.0)
         ax.imshow(sat_soft, extent=[ix0, ix1, iy0, iy1], origin="upper", alpha=0.92, zorder=1)
     else:
         ax.set_facecolor("#d7e4d8")
 
-    x_span = ix1 - ix0
-    y_span = iy1 - iy0
-    xticks = np.array([ix0 + 0.08 * x_span, ix0 + 0.50 * x_span, ix0 + 0.92 * x_span], dtype=np.float64)
-    yticks = np.array([iy0 + 0.08 * y_span, iy0 + 0.50 * y_span, iy0 + 0.92 * y_span], dtype=np.float64)
+    xticks = np.array([ix0 + 0.08 * (ix1 - ix0), ix0 + 0.50 * (ix1 - ix0), ix0 + 0.92 * (ix1 - ix0)], dtype=np.float64)
+    yticks = np.array([iy0 + 0.08 * (iy1 - iy0), iy0 + 0.50 * (iy1 - iy0), iy0 + 0.92 * (iy1 - iy0)], dtype=np.float64)
     for xv in xticks:
         ax.plot([xv, xv], [iy0, iy1], color="#ffffff", linestyle="--", linewidth=0.45, alpha=0.45, zorder=3)
     for yv in yticks:
@@ -1243,20 +927,6 @@ def _gambar_mini_map_pdf_style(
     kab_roi_nama = ""
     if gdf_inset is not None and not getattr(gdf_inset, "empty", True):
         gdf_inset.boundary.plot(ax=ax, edgecolor="#9a6b2f", linewidth=0.50, linestyle="-", alpha=0.72, zorder=5)
-        name_col = next((c for c in ("name", "NAMOBJ", "kab_kota", "KAB_KOTA", "WADMKK") if c in gdf_inset.columns), None)
-        if name_col:
-            for _, row in gdf_inset.iterrows():
-                geom = row.geometry
-                if geom is not None and not geom.is_empty:
-                    try:
-                        if geom.intersects(gdf_roi.geometry.unary_union) if (gdf_roi is not None and not gdf_roi.empty) else geom.contains(geom.centroid):
-                            kab_roi_nama = _normalisasi_label_inset(row.get(name_col) or "")
-                            break
-                    except Exception:
-                        b = geom.bounds
-                        if b[0] <= cx <= b[2] and b[1] <= cy <= b[3]:
-                            kab_roi_nama = _normalisasi_label_inset(row.get(name_col) or "")
-                            break
     else:
         polys_lokal = _ambil_batas_lokal()
         if polys_lokal:
@@ -1264,12 +934,11 @@ def _gambar_mini_map_pdf_style(
                 for ring in rings:
                     arr = np.asarray(ring, dtype=np.float64)
                     if arr.ndim == 2 and len(arr) >= 2:
-                        ax.plot(arr[:, 0], arr[:, 1], color="#9a6b2f", linewidth=0.50, linestyle="-", alpha=0.72, zorder=5, clip_on=True)
+                        ax.plot(arr[:, 0], arr[:, 1], color="#9a6b2f", linewidth=0.50, alpha=0.72, zorder=5, clip_on=True)
                     if nama and not kab_roi_nama and _ring_memuat_atau_dekat_kotak(ring, left, right, bottom, top, cx, cy):
                         kab_roi_nama = _normalisasi_label_inset(nama)
         else:
-            polys_osm = _ambil_batas_admin_provinsi((ix0, ix1, iy0, iy1), admin_levels="5|6")
-            for nama, lvl, rings in polys_osm:
+            for nama, lvl, rings in _ambil_batas_admin_provinsi((ix0, ix1, iy0, iy1), admin_levels="5|6"):
                 if lvl == "4":
                     continue
                 for ring in rings:
@@ -1286,36 +955,21 @@ def _gambar_mini_map_pdf_style(
         sea_img[sea_mask, 3] = 0.72
         ax.imshow(sea_img, extent=[ix0, ix1, iy0, iy1], origin="upper", zorder=6)
 
-    if not kab_roi_nama:
-        if inset_labels:
-            terdekat = min(
-                (it for it in inset_labels if len(it) >= 3),
-                key=lambda it: math.hypot(float(it[0]) - cx, float(it[1]) - cy),
-                default=None,
-            )
-            if terdekat is not None:
-                kab_roi_nama = _normalisasi_label_inset(terdekat[2])
-        if not kab_roi_nama and 120.5 <= cx <= 124.2 and -0.2 <= cy <= 1.6:
-            terdekat_g = min(_LABEL_KAB_GORONTALO, key=lambda it: math.hypot(it[0] - cx, it[1] - cy))
-            kab_roi_nama = _normalisasi_label_inset(terdekat_g[2])
+    if not kab_roi_nama and 120.5 <= cx <= 124.2 and -0.2 <= cy <= 1.6:
+        terdekat_g = min(_LABEL_KAB_GORONTALO, key=lambda it: math.hypot(it[0] - cx, it[1] - cy))
+        kab_roi_nama = _normalisasi_label_inset(terdekat_g[2])
 
     if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
         gdf_roi.plot(ax=ax, facecolor="#ef4444", edgecolor="#ffffff", linewidth=0.80, alpha=0.60, zorder=8)
 
-    box_w = max(right - left, (ix1 - ix0) * 0.085)
-    box_h = max(top - bottom, (iy1 - iy0) * 0.115)
-    ax.add_patch(Rectangle(
-        (cx - box_w * 0.5, cy - box_h * 0.5), box_w, box_h,
-        fill=False, edgecolor="#dc2626", linewidth=1.45, zorder=10, clip_on=True
-    ))
+    box_w, box_h = max(right - left, (ix1 - ix0) * 0.085), max(top - bottom, (iy1 - iy0) * 0.115)
+    ax.add_patch(Rectangle((cx - box_w * 0.5, cy - box_h * 0.5), box_w, box_h, fill=False, edgecolor="#dc2626", linewidth=1.45, zorder=10, clip_on=True))
 
     if kab_roi_nama:
-        ly_lbl = float(np.clip(cy + box_h * 0.85, iy0 + (iy1 - iy0) * 0.14, iy1 - (iy1 - iy0) * 0.14))
-        lx_lbl = float(np.clip(cx, ix0 + (ix1 - ix0) * 0.20, ix1 - (ix1 - ix0) * 0.20))
         ax.text(
-            lx_lbl, ly_lbl, kab_roi_nama,
-            fontsize=4.9, fontweight="bold", color="#1e293b",
-            ha="center", va="bottom", zorder=12, clip_on=True,
+            float(np.clip(cx, ix0 + (ix1 - ix0) * 0.20, ix1 - (ix1 - ix0) * 0.20)),
+            float(np.clip(cy + box_h * 0.85, iy0 + (iy1 - iy0) * 0.14, iy1 - (iy1 - iy0) * 0.14)),
+            kab_roi_nama, fontsize=4.9, fontweight="bold", color="#1e293b", ha="center", va="bottom", zorder=12, clip_on=True,
             bbox=dict(boxstyle="round,pad=0.12", fc="#fef9c3", ec="#9a6b2f", lw=0.45, alpha=0.95),
         )
 
@@ -1323,15 +977,8 @@ def _gambar_mini_map_pdf_style(
     ax.set_ylim(iy0, iy1)
     ax.set_aspect(1.0 / cos_lat, adjustable="box")
     ax.set_anchor("C")
-    ax.set_xlabel("")
-    ax.set_ylabel("")
     ax.set_xticks([])
     ax.set_yticks([])
-    ax.tick_params(
-        axis="both", which="both",
-        left=False, right=False, top=False, bottom=False,
-        labelleft=False, labelright=False, labeltop=False, labelbottom=False
-    )
     for sp in ax.spines.values():
         sp.set_linewidth(1.0)
         sp.set_color("#334155")
@@ -1343,7 +990,6 @@ def _gambar_mini_map_pdf_style(
         ax_frame.plot([tx, tx], [pad_b - 0.030, pad_b], color="#334155", lw=0.75)
         ax_frame.text(tx, 1 - pad_t + 0.044, lbl_x, fontsize=4.0, fontweight="bold", ha="center", va="bottom", color="#1e293b")
         ax_frame.text(tx, pad_b - 0.044, lbl_x, fontsize=4.0, fontweight="bold", ha="center", va="top", color="#1e293b")
-
     for yv in yticks:
         ty = pad_b + (yv - iy0) / (iy1 - iy0) * (1 - pad_t - pad_b)
         lbl_y = format_dms(yv, is_lat=True, include_sec=False)
@@ -1357,21 +1003,16 @@ def _susun_layout_svg_style(
     fig, bounds, judul_lembar, subjudul_lembar,
     plot_main_fn, legend_items, gdf_roi=None,
     gdf_inset=None, inset_extent=None, inset_labels=None,
-    sumber_peta=None,
-    digambar_oleh="Tim Geologi / Sistem Otomatis",
+    sumber_peta=None, digambar_oleh="Tim Geologi / Sistem Otomatis",
     nama_project=None, judul_project=None, nama_peta=None, alamat_lengkap=None,
     tampilkan_polygon_shp=True, colorbar_spec=None, kode_peta="",
-    ada_survei=False, jaringan_osm=None,
-    skip_main_graticule=False,
+    ada_survei=False, jaringan_osm=None, skip_main_graticule=False,
 ):
     view_bounds = _normalize_bounds(bounds)
     fig_w, fig_h = fig.get_size_inches()
     penulis_bersih = _normalisasi_digambar_oleh(digambar_oleh)
 
-    fig.patches.append(Rectangle(
-        (0.015, 0.020), 0.970, 0.960,
-        transform=fig.transFigure, fill=False, edgecolor="#111827", linewidth=2.0, zorder=100
-    ))
+    fig.patches.append(Rectangle((0.015, 0.020), 0.970, 0.960, transform=fig.transFigure, fill=False, edgecolor="#111827", linewidth=2.0, zorder=100))
 
     main_rect = [0.072, 0.062, 0.702, 0.876]
     ax_main = fig.add_axes(main_rect)
@@ -1382,9 +1023,7 @@ def _susun_layout_svg_style(
         _format_graticule_main(ax_main, view_bounds, label_right=True, fontsize=6.8, keep_aspect=False)
 
     rx, rw = 0.798, 0.172
-
-    title_h = 0.192
-    ax_title = fig.add_axes([rx, 0.746, rw, title_h])
+    ax_title = fig.add_axes([rx, 0.746, rw, 0.192])
     _style_panel_box(ax_title, lw=1.3)
     ax_title.set_xlim(0, 1)
     ax_title.set_ylim(0, 1)
@@ -1407,14 +1046,12 @@ def _susun_layout_svg_style(
 
     ax_scale = fig.add_axes([rx, 0.651, rw, 0.095])
     _style_panel_box(ax_scale, lw=1.3)
-    rasio_str = _hitung_skala_rasio(view_bounds, main_rect[2] * fig_w)
-    _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str)
+    _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, _hitung_skala_rasio(view_bounds, main_rect[2] * fig_w))
 
     _gambar_mini_map_pdf_style(
         fig, [rx, 0.418, rw, 0.233], view_bounds,
-        gdf_roi=gdf_roi, gdf_inset=gdf_inset,
-        inset_extent=inset_extent, inset_labels=inset_labels,
-        tampilkan_polygon_shp=tampilkan_polygon_shp,
+        gdf_roi=gdf_roi, gdf_inset=gdf_inset, inset_extent=inset_extent,
+        inset_labels=inset_labels, tampilkan_polygon_shp=tampilkan_polygon_shp,
     )
 
     ax_leg = fig.add_axes([rx, 0.262, rw, 0.156])
@@ -1425,13 +1062,7 @@ def _susun_layout_svg_style(
     elif isinstance(sumber_peta, str) and sumber_peta.strip():
         daftar_sumber = [ln.strip() for ln in sumber_peta.splitlines() if ln.strip()]
     else:
-        daftar_sumber = _daftar_sumber_peta(
-            kode_peta,
-            gdf_roi=gdf_roi,
-            tampilkan_polygon_shp=tampilkan_polygon_shp,
-            ada_survei=ada_survei,
-            jaringan_osm=jaringan_osm,
-        )
+        daftar_sumber = _daftar_sumber_peta(kode_peta, gdf_roi=gdf_roi, tampilkan_polygon_shp=tampilkan_polygon_shp, ada_survei=ada_survei, jaringan_osm=jaringan_osm)
 
     ax_src = fig.add_axes([rx, 0.126, rw, 0.136])
     _style_panel_box(ax_src, lw=1.3)
@@ -1441,11 +1072,7 @@ def _susun_layout_svg_style(
     _style_panel_box(ax_foot, lw=1.3)
     ax_foot.set_xlim(0, 1)
     ax_foot.set_ylim(0, 1)
-    ax_foot.text(
-        0.5, 0.92, "DIGAMBAR OLEH",
-        fontsize=5.0, fontweight="bold", fontfamily="DejaVu Sans",
-        color="#64748b", ha="center", va="top", clip_on=True
-    )
+    ax_foot.text(0.5, 0.92, "DIGAMBAR OLEH", fontsize=5.0, fontweight="bold", fontfamily="DejaVu Sans", color="#64748b", ha="center", va="top", clip_on=True)
     _gambar_digambar_oleh_adaptif(fig, ax_foot, penulis_bersih, y_center=0.39, box_h_axes=0.70)
 
 
@@ -1459,11 +1086,7 @@ def _kumpulkan_items_overlay_aktif(
     if tampilkan_target:
         has_float = df_float is not None and not getattr(df_float, "empty", True)
         if mode_bintang:
-            pts = (
-                _df_titik_valid(df_outcrop, "lon_target", "lat_target")
-                if (has_float and df_outcrop is not None and not getattr(df_outcrop, "empty", True))
-                else _df_titik_valid(df_recon, "lon", "lat")
-            )
+            pts = _df_titik_valid(df_outcrop, "lon_target", "lat_target") if (has_float and df_outcrop is not None and not getattr(df_outcrop, "empty", True)) else _df_titik_valid(df_recon, "lon", "lat")
             if pts:
                 items.append({"kind": "star", "color": "#dc2626", "label": "Target Emas"})
         else:
@@ -1477,17 +1100,14 @@ def _kumpulkan_items_overlay_aktif(
                     items.append({"kind": "marker", "marker": "^", "color": "#ff1744", "label": "Target Primer"})
                 if _df_titik_valid(df_trap, "lon", "lat"):
                     items.append({"kind": "marker", "marker": "o", "color": "#00e5ff", "edgecolor": "#111827", "label": "Jebakan Aluvial"})
-
     if include_lineaments:
         items.append({"kind": "line", "color": "#1f2421", "linestyle": (0, (4, 2)), "label": lineament_label})
-
     if jaringan_alur_dem and jaringan_alur_dem.get("alur_besar_lon"):
         items.append({"kind": "line", "color": "#0277bd", "linestyle": "-", "label": "Alur Sungai DEM"})
     if jaringan_osm and jaringan_osm.get("jalan_utama_lon"):
         items.append({"kind": "line", "color": "#ffd600", "linestyle": "-", "label": "Jalan Utama OSM"})
     if jalur_lacak:
         items.append({"kind": "line", "color": "#e040fb", "linestyle": "-", "label": "Jalur Survei"})
-
     if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
         items.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Batas SHP"})
     return items
@@ -1510,16 +1130,41 @@ def _warna_dari_atribut_regulasi(val, kode: str):
             return WARNA_KAWASAN_HUTAN["apl"]
     cmap = PALET_REGULASI_LIST.get(kode)
     if cmap is not None:
-        idx = abs(hash(s)) % max(cmap.N, 1)
-        return cmap(idx)
+        return cmap(abs(hash(s)) % max(cmap.N, 1))
     return "#90a4ae"
 
 
-def _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds):
+def _siapkan_gdf_4326(gdf):
+    if gdf is None or getattr(gdf, "empty", True):
+        return None
+    out = gdf[gdf.geometry.notnull() & ~gdf.geometry.is_empty].copy()
+    if out.empty:
+        return None
+    try:
+        if out.crs is None:
+            out = out.set_crs("EPSG:4326")
+        elif str(out.crs).upper() not in ("EPSG:4326", "OGC:CRS84"):
+            out = out.to_crs("EPSG:4326")
+    except Exception:
+        pass
+    return out
+
+
+def _cari_layer_regulasi(layers_vektor, kode):
     if not isinstance(layers_vektor, dict):
-        return False
-    gdf_layer = layers_vektor.get(kode) or layers_vektor.get(KEY_MAP_REGULASI.get(kode, ""))
-    if gdf_layer is None or getattr(gdf_layer, "empty", True):
+        return None
+    for k, v in layers_vektor.items():
+        k_norm = ALIAS_TO_KODE_REGULASI.get(str(k).strip().lower(), str(k).strip().lower())
+        if k_norm == kode:
+            gdf_ok = _siapkan_gdf_4326(v)
+            if gdf_ok is not None:
+                return gdf_ok
+    return None
+
+
+def _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds):
+    gdf_layer = _cari_layer_regulasi(layers_vektor, kode)
+    if gdf_layer is None:
         return False
 
     left, right, bottom, top = _normalize_bounds(v_bounds)
@@ -1530,17 +1175,12 @@ def _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds):
     except Exception:
         gdf_clip = gdf_layer
 
-    kol_nama = next(
-        (c for c in ("namobj", "NAMOBJ", "fungsi_kws", "fungsikws", "keterangan", "kelas", "nama") if c in gdf_clip.columns),
-        None,
-    )
+    kol_nama = next((c for c in ("namobj", "NAMOBJ", "fungsi_kws", "fungsikws", "keterangan", "kelas", "nama") if c in gdf_clip.columns), None)
     if kol_nama:
         for val, grp in gdf_clip.groupby(kol_nama, dropna=False):
-            warna = _warna_dari_atribut_regulasi(val, kode)
-            grp.plot(ax=ax, facecolor=warna, alpha=0.72, edgecolor="#111827", linewidth=0.85, zorder=4)
+            grp.plot(ax=ax, facecolor=_warna_dari_atribut_regulasi(val, kode), alpha=0.72, edgecolor="#111827", linewidth=0.85, zorder=4)
     else:
-        warna = _warna_dari_atribut_regulasi("", kode)
-        gdf_clip.plot(ax=ax, facecolor=warna, alpha=0.55, edgecolor="#111827", linewidth=0.90, zorder=4)
+        gdf_clip.plot(ax=ax, facecolor=_warna_dari_atribut_regulasi("", kode), alpha=0.55, edgecolor="#111827", linewidth=0.90, zorder=4)
     return True
 
 
@@ -1549,8 +1189,7 @@ def render_peta_pilihan(
     df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
     jaringan_alur_dem=None, jaringan_osm=None, jalur_lacak=None,
     gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None,
-    sumber_peta=None,
-    digambar_oleh="Tim Geologi / Sistem Otomatis",
+    sumber_peta=None, digambar_oleh="Tim Geologi / Sistem Otomatis",
     tampilkan_target=True, format_file="png", dpi=300,
     teks_wilayah=None, mode_layout="svg",
     judul_project=None, nama_peta=None, alamat_lengkap=None,
@@ -1558,12 +1197,10 @@ def render_peta_pilihan(
 ):
     left, right, bottom, top = _normalize_bounds(bounds)
     rasters = rasters or {}
+    gdf_roi_4326 = _siapkan_gdf_4326(gdf_roi)
     mpi_raw = _as_float_2d(rasters.get("mpi"))
     dem_raw = _as_float_2d(rasters.get("dem"), shape_fallback=mpi_raw.shape)
-    struct_raw = (
-        _as_float_2d(rasters.get("struct"), shape_fallback=mpi_raw.shape)
-        if rasters.get("struct") is not None else None
-    )
+    struct_raw = _as_float_2d(rasters.get("struct"), shape_fallback=mpi_raw.shape) if rasters.get("struct") is not None else None
     lineaments = _ekstrak_lineaments_aman(dem_raw, bounds, struct_arr=struct_raw)
 
     info_mpi = hitung_ambang_zonasi_mpi(mpi_raw)
@@ -1572,9 +1209,7 @@ def render_peta_pilihan(
     vmax_k = max(vmin_k + 1e-3, float(info_mpi.get("mpi_max", 1.0)))
 
     kode = pilihan_peta.split()[0].rstrip(".")
-    alamat_final = _resolve_alamat_otomatis_shp(
-        nama_proyek, bounds, gdf_roi=gdf_roi, alamat_lengkap=alamat_lengkap or teks_wilayah
-    )
+    alamat_final = _resolve_alamat_otomatis_shp(nama_proyek, bounds, gdf_roi=gdf_roi_4326, alamat_lengkap=alamat_lengkap or teks_wilayah)
     subjudul = judul_project or alamat_final
     nama_peta_final = nama_peta or pilihan_peta
     ada_survei = _ada_data_survei(df_float, df_outcrop, df_recon, df_trap, jalur_lacak)
@@ -1585,13 +1220,7 @@ def render_peta_pilihan(
     elif isinstance(sumber_peta, str) and sumber_peta.strip():
         sumber_list = [ln.strip() for ln in sumber_peta.splitlines() if ln.strip()]
     else:
-        sumber_list = _daftar_sumber_peta(
-            kode,
-            gdf_roi=gdf_roi,
-            tampilkan_polygon_shp=tampilkan_polygon_shp,
-            ada_survei=ada_survei,
-            jaringan_osm=jaringan_osm,
-        )
+        sumber_list = _daftar_sumber_peta(kode, gdf_roi=gdf_roi_4326, tampilkan_polygon_shp=tampilkan_polygon_shp, ada_survei=ada_survei, jaringan_osm=jaringan_osm)
 
     fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
 
@@ -1604,63 +1233,29 @@ def render_peta_pilihan(
                 ("(c) Alterasi Argilik / Lempung", rasters.get("clay"), "YlOrBr", 1, 0),
                 ("(d) Indeks Kuarsa / Silika Termal", rasters.get("silica"), "plasma", 1, 1),
             ]
-
-            col_w = pos.width * 0.435
-            row_h = pos.height * 0.405
-            gap_x = pos.width * 0.085
-            gap_y = pos.height * 0.120
-            x0_col0 = pos.x0 + pos.width * 0.025
-            x0_col1 = x0_col0 + col_w + gap_x
-            y0_row1 = pos.y0 + pos.height * 0.045
-            y0_row0 = y0_row1 + row_h + gap_y
-
+            col_w, row_h = pos.width * 0.435, pos.height * 0.405
+            gap_x, gap_y = pos.width * 0.085, pos.height * 0.120
+            x0_col0, x0_col1 = pos.x0 + pos.width * 0.025, pos.x0 + pos.width * 0.025 + col_w + gap_x
+            y0_row1, y0_row0 = pos.y0 + pos.height * 0.045, pos.y0 + pos.height * 0.045 + row_h + gap_y
             for judul_p, arr_p, cmap_p, r_idx, c_idx in specs:
-                px = x0_col0 if c_idx == 0 else x0_col1
-                py = y0_row0 if r_idx == 0 else y0_row1
+                px, py = (x0_col0 if c_idx == 0 else x0_col1), (y0_row0 if r_idx == 0 else y0_row1)
                 ax_p = fig.add_axes([px, py, col_w, row_h])
-
                 arr_2d = _as_float_2d(arr_p, shape_fallback=mpi_raw.shape)
                 vmin_p, vmax_p = _minmax_aman(arr_2d, 0.0, 1.0)
                 _gambar_raster_penuh_main(ax_p, arr_2d, v_bounds, cmap_p, vmin=vmin_p, vmax=vmax_p, zorder=1)
-                _plot_overlay_target(
-                    ax_p, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
-                    tampilkan_target, mode_bintang=True, bounds=v_bounds,
-                    tampilkan_polygon_shp=tampilkan_polygon_shp,
-                )
+                _plot_overlay_target(ax_p, gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=v_bounds, tampilkan_polygon_shp=tampilkan_polygon_shp)
                 _format_graticule_main(ax_p, v_bounds, label_right=False, fontsize=5.6, keep_aspect=True)
-                ax_p.set_anchor("C")
                 ax_p.set_title(judul_p, fontsize=7.6, fontweight="bold", pad=18, loc="center")
-
                 cm_bar = plt.get_cmap(cmap_p).copy()
                 cm_bar.set_bad("#e2e8f0")
                 sm = ScalarMappable(norm=Normalize(vmin=vmin_p, vmax=vmax_p), cmap=cm_bar)
                 sm.set_array([])
                 cax = fig.add_axes([px + col_w + pos.width * 0.008, py, pos.width * 0.016, row_h])
-                cbar = plt.colorbar(sm, cax=cax)
-                cbar.ax.tick_params(labelsize=5.4)
-                for sp in cax.spines.values():
-                    sp.set_linewidth(0.75)
-                    sp.set_color("#111827")
-
-        items_4 = [
-            {"kind": "star", "color": "#dc2626", "label": "Target Emas"},
-            {"kind": "patch", "color": "#f59e0b", "label": "4 Zona Raster (a–d)"},
-        ]
-        if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
+                plt.colorbar(sm, cax=cax).ax.tick_params(labelsize=5.4)
+        items_4 = [{"kind": "star", "color": "#dc2626", "label": "Target Emas"}, {"kind": "patch", "color": "#f59e0b", "label": "4 Zona Raster (a–d)"}]
+        if tampilkan_polygon_shp and gdf_roi_4326 is not None:
             items_4.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Batas SHP"})
-
-        _susun_layout_svg_style(
-            fig, bounds, f"{nama_peta_final} — {nama_proyek}", subjudul,
-            _plot_4_panel_grid, items_4,
-            gdf_roi=gdf_roi, gdf_inset=gdf_inset,
-            inset_extent=inset_extent, inset_labels=inset_labels,
-            sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
-            nama_project=nama_proyek, judul_project=judul_project,
-            nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
-            tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode,
-            ada_survei=ada_survei, jaringan_osm=jaringan_osm,
-            skip_main_graticule=True,
-        )
+        _susun_layout_svg_style(fig, bounds, f"{nama_peta_final} — {nama_proyek}", subjudul, _plot_4_panel_grid, items_4, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm, skip_main_graticule=True)
 
     elif kode in ("1a", "1"):
         kelas_mpi = np.full_like(mpi_raw, np.nan)
@@ -1670,123 +1265,59 @@ def render_peta_pilihan(
         kelas_mpi[valid_m & (mpi_raw >= t_mod) & (mpi_raw < t_high)] = 2
         kelas_mpi[valid_m & (mpi_raw >= t_high)] = 3
         cm_4 = ListedColormap(["#3b78b8", "#8ec657", "#f4e842", "#d73027"])
-
         def _plot_1a(ax, v_bounds):
             _gambar_raster_penuh_main(ax, kelas_mpi, v_bounds, cm_4, vmin=0, vmax=3, zorder=1)
-            _plot_overlay_target(
-                ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
-                tampilkan_target, mode_bintang=True, bounds=v_bounds,
-                tampilkan_polygon_shp=tampilkan_polygon_shp,
-            )
-
+            _plot_overlay_target(ax, gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=v_bounds, tampilkan_polygon_shp=tampilkan_polygon_shp)
         items_1a = [
             {"kind": "patch", "color": "#3b78b8", "label": f"Sangat Rendah (<{fmt_id(t_low, 2)})"},
             {"kind": "patch", "color": "#8ec657", "label": f"Rendah ({fmt_id(t_low, 2)}–{fmt_id(t_mod, 2)})"},
             {"kind": "patch", "color": "#f4e842", "label": f"Tinggi ({fmt_id(t_mod, 2)}–{fmt_id(t_high, 2)})"},
             {"kind": "patch", "color": "#d73027", "label": f"Sangat Tinggi (≥{fmt_id(t_high, 2)})"},
-        ]
-        items_1a.extend(_kumpulkan_items_overlay_aktif(
-            gdf_roi, df_float, df_outcrop, df_recon, df_trap,
-            jaringan_alur_dem, jaringan_osm, jalur_lacak,
-            tampilkan_target=tampilkan_target, mode_bintang=True,
-            tampilkan_polygon_shp=tampilkan_polygon_shp, include_lineaments=False,
-        ))
-        _susun_layout_svg_style(
-            fig, bounds, f"Lembar (a) Potensi Emas 4 Kelas — {nama_proyek}", subjudul,
-            _plot_1a, items_1a, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
-            inset_extent=inset_extent, inset_labels=inset_labels,
-            sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
-            nama_project=nama_proyek, judul_project=judul_project,
-            nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
-            tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode,
-            ada_survei=ada_survei, jaringan_osm=jaringan_osm,
-        )
+        ] + _kumpulkan_items_overlay_aktif(gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, jaringan_alur_dem, jaringan_osm, jalur_lacak, tampilkan_target=tampilkan_target, mode_bintang=True, tampilkan_polygon_shp=tampilkan_polygon_shp)
+        _susun_layout_svg_style(fig, bounds, f"Lembar (a) Potensi Emas 4 Kelas — {nama_proyek}", subjudul, _plot_1a, items_1a, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm)
 
     elif kode == "1b":
         cmap_kontinu = LinearSegmentedColormap.from_list("gold_pot", ["#2c7bb6", "#7fbc41", "#ffffbf", "#fdae61", "#d7191c"])
-
         def _plot_1b(ax, v_bounds):
             _gambar_raster_penuh_main(ax, mpi_raw, v_bounds, cmap_kontinu, vmin=vmin_k, vmax=vmax_k, zorder=1)
             _plot_lineaments_clip(ax, lineaments, color="#1f2421", label_first="Lineaments / Struktur", zorder=12)
-            _plot_overlay_target(
-                ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
-                tampilkan_target, mode_bintang=True, bounds=v_bounds,
-                tampilkan_polygon_shp=tampilkan_polygon_shp,
-            )
-
-        items_1b = _kumpulkan_items_overlay_aktif(
-            gdf_roi, df_float, df_outcrop, df_recon, df_trap,
-            jaringan_alur_dem, jaringan_osm, jalur_lacak,
-            tampilkan_target=tampilkan_target, mode_bintang=True,
-            tampilkan_polygon_shp=tampilkan_polygon_shp,
-            include_lineaments=bool(lineaments), lineament_label="Lineaments",
-        )
-        cbar_1b = {
-            "colors": ["#2c7bb6", "#7fbc41", "#ffffbf", "#fdae61", "#d7191c"],
-            "vmin_label": f"MPI {fmt_id(vmin_k, 2)}",
-            "vmax_label": f"MPI {fmt_id(vmax_k, 2)}",
-        }
-        _susun_layout_svg_style(
-            fig, bounds, f"Lembar (b) Potensi Emas + Lineaments — {nama_proyek}", subjudul,
-            _plot_1b, items_1b, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
-            inset_extent=inset_extent, inset_labels=inset_labels,
-            sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
-            nama_project=nama_proyek, judul_project=judul_project,
-            nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
-            tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_1b, kode_peta=kode,
-            ada_survei=ada_survei, jaringan_osm=jaringan_osm,
-        )
+            _plot_overlay_target(ax, gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=v_bounds, tampilkan_polygon_shp=tampilkan_polygon_shp)
+        items_1b = _kumpulkan_items_overlay_aktif(gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, jaringan_alur_dem, jaringan_osm, jalur_lacak, tampilkan_target=tampilkan_target, mode_bintang=True, tampilkan_polygon_shp=tampilkan_polygon_shp, include_lineaments=bool(lineaments), lineament_label="Lineaments")
+        cbar_1b = {"colors": ["#2c7bb6", "#7fbc41", "#ffffbf", "#fdae61", "#d7191c"], "vmin_label": f"MPI {fmt_id(vmin_k, 2)}", "vmax_label": f"MPI {fmt_id(vmax_k, 2)}"}
+        _susun_layout_svg_style(fig, bounds, f"Lembar (b) Potensi Emas + Lineaments — {nama_proyek}", subjudul, _plot_1b, items_1b, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_1b, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm)
 
     else:
-        key_map = {
-            "2": "mpi", "3": "geo", "5": "struct", "6": "history",
-            "7": "iron", "8": "clay", "9": "silica", "10": "soil", "11": "spi", "12": "dem",
-            **KEY_MAP_REGULASI,
-        }
-        cmap_map = {
-            "2": "turbo", "3": "Set2", "5": "inferno", "6": "viridis",
-            "7": "YlOrRd", "8": "YlOrBr", "9": "plasma", "10": "YlOrBr", "11": "Blues", "12": "terrain",
-            **CMAP_MAP_REGULASI,
-        }
+        key_map = {"2": "mpi", "3": "geo", "5": "struct", "6": "history", "7": "iron", "8": "clay", "9": "silica", "10": "soil", "11": "spi", "12": "dem", **KEY_MAP_REGULASI}
+        cmap_map = {"2": "turbo", "3": "Set2", "5": "inferno", "6": "viridis", "7": "YlOrRd", "8": "YlOrBr", "9": "plasma", "10": "YlOrBr", "11": "Blues", "12": "terrain", **CMAP_MAP_REGULASI}
         r_key = key_map.get(kode, "mpi")
         is_regulasi = kode in KEY_MAP_REGULASI
-        raster_reg_ada = is_regulasi and (rasters.get(r_key) is not None)
-
-        if is_regulasi:
-            arr_l = _as_float_2d(rasters.get(r_key), shape_fallback=mpi_raw.shape) if raster_reg_ada else None
-        else:
-            arr_l = _as_float_2d(rasters.get(r_key, mpi_raw), shape_fallback=mpi_raw.shape)
-
+        fallback_key = FALLBACK_KEY_REGULASI.get(kode, "geo")
+        arr_reg = _as_float_2d(rasters.get(r_key), shape_fallback=mpi_raw.shape) if (is_regulasi and rasters.get(r_key) is not None) else None
+        arr_fb = _as_float_2d(rasters.get(fallback_key, dem_raw), shape_fallback=mpi_raw.shape)
+        arr_l = arr_reg if is_regulasi else _as_float_2d(rasters.get(r_key, mpi_raw), shape_fallback=mpi_raw.shape)
         cmap_l = PALET_REGULASI_LIST.get(kode, cmap_map.get(kode, "turbo"))
-        vmin_l, vmax_l = _minmax_aman(arr_l, 0.0, 1.0) if arr_l is not None else (0.0, 1.0)
+        vmin_l, vmax_l = _minmax_aman(arr_l if arr_l is not None else arr_fb, 0.0, 1.0)
 
         def _plot_lain(ax, v_bounds):
-            ax.set_facecolor("#f1f5f9" if is_regulasi else "#ffffff")
+            ax.set_facecolor("#f8fafc" if is_regulasi else "#ffffff")
             if is_regulasi:
                 has_vektor = _plot_vektor_regulasi(ax, layers_vektor, kode, v_bounds)
-                if raster_reg_ada:
-                    _gambar_raster_penuh_main(ax, arr_l, v_bounds, cmap_l, zorder=1 if not has_vektor else 0)
+                if arr_reg is not None:
+                    _gambar_raster_penuh_main(ax, arr_reg, v_bounds, cmap_l, zorder=(0 if has_vektor else 1))
                     if has_vektor:
                         ax.images[-1].set_alpha(0.25)
                 elif not has_vektor:
-                    ax.text(
-                        0.5 * (left + right), 0.5 * (bottom + top),
-                        "Layer SIGAP / SHP belum dimuat\n(hubungkan layers_vektor di app.py)",
-                        ha="center", va="center", fontsize=9.0, fontweight="bold",
-                        color="#334155",
-                        bbox=dict(boxstyle="round,pad=0.45", fc="#fef9c3", ec="#9a6b2f", lw=0.9, alpha=0.95),
-                        zorder=11,
-                    )
+                    # Fallback visual: tampilkan latar geologi/DEM tipis + arsir batas SHP agar peta tetap terbaca
+                    _gambar_raster_penuh_main(ax, arr_fb, v_bounds, "Set2" if fallback_key == "geo" else "terrain", zorder=1)
+                    ax.images[-1].set_alpha(0.24)
+                    if gdf_roi_4326 is not None:
+                        gdf_roi_4326.plot(ax=ax, facecolor="#e2e8f0", edgecolor="#111827", linewidth=1.3, alpha=0.45, zorder=3)
             else:
                 _gambar_raster_penuh_main(ax, arr_l, v_bounds, cmap_l, zorder=1)
 
             if kode == "12" and np.isfinite(dem_raw).any():
                 dem_c = np.nan_to_num(dem_raw, nan=_nanmedian_aman(dem_raw))
-                ax.contour(
-                    np.linspace(left, right, dem_c.shape[1]),
-                    np.linspace(top, bottom, dem_c.shape[0]),
-                    dem_c, levels=14, colors="black", linewidths=0.5, alpha=0.45, zorder=5
-                )
+                ax.contour(np.linspace(left, right, dem_c.shape[1]), np.linspace(top, bottom, dem_c.shape[0]), dem_c, levels=14, colors="black", linewidths=0.5, alpha=0.45, zorder=5)
             if kode in ("2", "3", "5"):
                 _plot_lineaments_clip(ax, lineaments, color="#111111", zorder=12)
             if jaringan_alur_dem and jaringan_alur_dem.get("alur_besar_lon"):
@@ -1796,25 +1327,17 @@ def render_peta_pilihan(
             if jalur_lacak:
                 for tr in jalur_lacak:
                     ax.plot(tr["lons"], tr["lats"], color="#e040fb", lw=1.7, clip_on=True, zorder=10)
-            _plot_overlay_target(
-                ax, gdf_roi, df_float, df_outcrop, df_recon, df_trap,
-                tampilkan_target, mode_bintang=False, bounds=v_bounds,
-                tampilkan_polygon_shp=tampilkan_polygon_shp,
-            )
+            _plot_overlay_target(ax, gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=False, bounds=v_bounds, tampilkan_polygon_shp=tampilkan_polygon_shp)
 
         cbar_spec = None
         items_lain = []
         cm_ref = cmap_l if hasattr(cmap_l, "colors") else plt.get_cmap(cmap_l)
         bar_colors = [cm_ref(x) for x in np.linspace(0.05, 0.95, 7)]
-
         if kode == "2":
             cbar_spec = {"colors": bar_colors, "vmin_label": f"MPI {fmt_id(vmin_l, 2)}", "vmax_label": f"MPI {fmt_id(vmax_l, 2)}"}
             items_lain.append({"kind": "patch", "color": "#d73027", "label": "MPI Tinggi"})
         elif kode == "3":
-            items_lain = [
-                {"kind": "patch", "color": "#66c2a5", "label": "Satuan Batuan"},
-                {"kind": "patch", "color": "#fc8d62", "label": "Zona Alterasi"},
-            ]
+            items_lain = [{"kind": "patch", "color": "#66c2a5", "label": "Satuan Batuan"}, {"kind": "patch", "color": "#fc8d62", "label": "Zona Alterasi"}]
         elif kode == "5":
             cbar_spec = {"colors": bar_colors, "vmin_label": "Lemah", "vmax_label": "Kuat"}
             items_lain.append({"kind": "patch", "color": "#fcae12", "label": "Densitas Sesar"})
@@ -1822,16 +1345,16 @@ def render_peta_pilihan(
             cbar_spec = {"colors": bar_colors, "vmin_label": "Batuan Tua", "vmax_label": "Penutup Muda"}
             items_lain.append({"kind": "patch", "color": "#21918c", "label": "Unit Lahan"})
         elif kode == "7":
-            cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 2)}", "vmax_label": f"{fmt_id(vmax_l, 2)}"}
+            cbar_spec = {"colors": bar_colors, "vmin_label": fmt_id(vmin_l, 2), "vmax_label": fmt_id(vmax_l, 2)}
             items_lain.append({"kind": "patch", "color": "#e31a1c", "label": "Indeks Gossan"})
         elif kode == "8":
-            cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 2)}", "vmax_label": f"{fmt_id(vmax_l, 2)}"}
+            cbar_spec = {"colors": bar_colors, "vmin_label": fmt_id(vmin_l, 2), "vmax_label": fmt_id(vmax_l, 2)}
             items_lain.append({"kind": "patch", "color": "#b15928", "label": "Alterasi Argilik"})
         elif kode == "9":
-            cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 2)}", "vmax_label": f"{fmt_id(vmax_l, 2)}"}
+            cbar_spec = {"colors": bar_colors, "vmin_label": fmt_id(vmin_l, 2), "vmax_label": fmt_id(vmax_l, 2)}
             items_lain.append({"kind": "patch", "color": "#cc4c02", "label": "Indeks Silika"})
         elif kode == "10":
-            cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 1)}", "vmax_label": f"{fmt_id(vmax_l, 1)}"}
+            cbar_spec = {"colors": bar_colors, "vmin_label": fmt_id(vmin_l, 1), "vmax_label": fmt_id(vmax_l, 1)}
             items_lain.append({"kind": "patch", "color": "#8c510a", "label": "Struktur Tanah"})
         elif kode == "11":
             cbar_spec = {"colors": bar_colors, "vmin_label": "Rendah", "vmax_label": "Tinggi"}
@@ -1841,26 +1364,11 @@ def render_peta_pilihan(
             items_lain.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Kontur DEM"})
         elif kode in LEGENDA_REGULASI:
             items_lain = list(LEGENDA_REGULASI[kode])
+            if _cari_layer_regulasi(layers_vektor, kode) is None:
+                items_lain.append({"kind": "patch", "color": "#e2e8f0", "label": "Fallback Geologi/SHP"})
 
-        items_lain.extend(_kumpulkan_items_overlay_aktif(
-            gdf_roi, df_float, df_outcrop, df_recon, df_trap,
-            jaringan_alur_dem, jaringan_osm, jalur_lacak,
-            tampilkan_target=tampilkan_target, mode_bintang=False,
-            tampilkan_polygon_shp=tampilkan_polygon_shp,
-            include_lineaments=(kode in ("2", "3", "5") and bool(lineaments)),
-            lineament_label="Kelurusan Sesar",
-        ))
-
-        _susun_layout_svg_style(
-            fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul,
-            _plot_lain, items_lain, gdf_roi=gdf_roi, gdf_inset=gdf_inset,
-            inset_extent=inset_extent, inset_labels=inset_labels,
-            sumber_peta=sumber_list, digambar_oleh=penulis_bersih,
-            nama_project=nama_proyek, judul_project=judul_project,
-            nama_peta=nama_peta_final, alamat_lengkap=alamat_final,
-            tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode,
-            ada_survei=ada_survei, jaringan_osm=jaringan_osm,
-        )
+        items_lain.extend(_kumpulkan_items_overlay_aktif(gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, jaringan_alur_dem, jaringan_osm, jalur_lacak, tampilkan_target=tampilkan_target, mode_bintang=False, tampilkan_polygon_shp=tampilkan_polygon_shp, include_lineaments=(kode in ("2", "3", "5") and bool(lineaments)), lineament_label="Kelurusan Sesar"))
+        _susun_layout_svg_style(fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul, _plot_lain, items_lain, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm)
 
     buf = io.BytesIO()
     fig.savefig(buf, format=format_file, dpi=dpi, facecolor="white")
@@ -1876,7 +1384,6 @@ def filter_stasiun_ke_penampang(stasiun_list, p_awal, p_akhir, sektor_target=Non
     panjang_sq = dx * dx + dy * dy
     if panjang_sq == 0:
         return []
-
     terproyeksi = []
     for st in stasiun_list or []:
         if sektor_target and st.get("sektor") and st.get("sektor") != sektor_target:
@@ -1888,9 +1395,7 @@ def filter_stasiun_ke_penampang(stasiun_list, p_awal, p_akhir, sektor_target=Non
         t = ((px - x1) * dx + (py - y1) * dy) / panjang_sq
         if not (-0.02 <= t <= 1.02):
             continue
-        proj_x = x1 + t * dx
-        proj_y = y1 + t * dy
-        if np.hypot(px - proj_x, py - proj_y) <= max_koridor_deg:
+        if np.hypot(px - (x1 + t * dx), py - (y1 + t * dy)) <= max_koridor_deg:
             st_proj = dict(st)
             st_proj["jarak_profil_km"] = t * np.hypot(dx, dy) * 111.32
             terproyeksi.append(st_proj)
@@ -1900,28 +1405,20 @@ def filter_stasiun_ke_penampang(stasiun_list, p_awal, p_akhir, sektor_target=Non
 def plot_penampang_melintang_terkoreksi(ax, jarak_dem_km, elev_dem_m, stasiun_terfilter, judul_lintasan):
     ax.plot(jarak_dem_km, elev_dem_m, color="#3E2723", linewidth=1.8, label="Profil Topografi DEM")
     ax.fill_between(jarak_dem_km, elev_dem_m, np.min(elev_dem_m) - 25, color="#D7CCC8", alpha=0.45)
-
-    stasiun_urut = sorted(stasiun_terfilter or [], key=lambda s: s["jarak_profil_km"])
     tangga_offset_y = [22, 44, 66, 28, 52]
-
-    for idx, st in enumerate(stasiun_urut):
+    for idx, st in enumerate(sorted(stasiun_terfilter or [], key=lambda s: s["jarak_profil_km"])):
         kode = st.get("kode_target") or st.get("kode", "ST")
         x_pos = float(st["jarak_profil_km"])
         y_pos = float(np.interp(x_pos, jarak_dem_km, elev_dem_m))
         is_trap = str(kode).startswith("TRAP")
         warna_titik = "#1565C0" if is_trap else "#C62828"
-        bentuk_titik = "v" if is_trap else "^"
-        ax.scatter([x_pos], [y_pos], color=warna_titik, marker=bentuk_titik, s=75, edgecolor="black", zorder=12)
-        y_off = tangga_offset_y[idx % len(tangga_offset_y)]
+        ax.scatter([x_pos], [y_pos], color=warna_titik, marker=("v" if is_trap else "^"), s=75, edgecolor="black", zorder=12)
         ax.annotate(
-            f"{kode}\n({fmt_id(y_pos, 1)} mdpl)",
-            xy=(x_pos, y_pos), xytext=(0, y_off), textcoords="offset points",
-            ha="center", va="bottom", fontsize=7.4, fontweight="bold",
+            f"{kode}\n({fmt_id(y_pos, 1)} mdpl)", xy=(x_pos, y_pos), xytext=(0, tangga_offset_y[idx % len(tangga_offset_y)]),
+            textcoords="offset points", ha="center", va="bottom", fontsize=7.4, fontweight="bold",
             bbox=dict(boxstyle="round,pad=0.22", fc="white", ec=warna_titik, lw=0.9, alpha=0.92),
-            arrowprops=dict(arrowstyle="-|>", color=warna_titik, lw=0.8, shrinkA=0, shrinkB=3),
-            zorder=15,
+            arrowprops=dict(arrowstyle="-|>", color=warna_titik, lw=0.8, shrinkA=0, shrinkB=3), zorder=15,
         )
-
     ax.set_ylim(np.min(elev_dem_m) - 20, np.max(elev_dem_m) + 90)
     ax.set_xlabel("Jarak Sepanjang Lintasan (km)", fontsize=8.5)
     ax.set_ylabel("Elevasi (mdpl)", fontsize=8.5)
@@ -1933,12 +1430,10 @@ def buat_gambar_log_komposit(stasiun_list, tipe_grup="RECON", dpi=300):
     grup = [s for s in (stasiun_list or []) if str(s.get("kode_target") or s.get("kode", "")).startswith(tipe_grup)]
     if not grup:
         return None
-
     ncols = 3 if tipe_grup == "RECON" else 2
     nrows = int(np.ceil(len(grup) / ncols))
     fig, axes = plt.subplots(nrows, ncols, figsize=(4.3 * ncols, 5.2 * nrows), dpi=dpi, facecolor="white")
     axes = np.atleast_1d(axes).flatten()
-
     for idx, ax in enumerate(axes):
         if idx >= len(grup):
             ax.axis("off")
@@ -1948,7 +1443,6 @@ def buat_gambar_log_komposit(stasiun_list, tipe_grup="RECON", dpi=300):
         elev_val = st.get("elevasi_mdpl") or st.get("elevasi_m", 0.0)
         saprolit_m = float(st.get("ketebalan_saprolit_m", 6.5))
         sap_str = fmt_id(saprolit_m, 2)
-
         if tipe_grup == "RECON":
             batas_urat = round(min(34.0, saprolit_m + 14.5), 1)
             urat_str = fmt_id(batas_urat, 1)
@@ -1965,27 +1459,21 @@ def buat_gambar_log_komposit(stasiun_list, tipe_grup="RECON", dpi=300):
                 (12.0, 16.0, "#FFB74D", "Kerakal Basal / Paleochannel — Qal (12,0–16,0 m)"),
                 (16.0, 50.0, "#78909C", "Batuan Dasar Formasi Gunungapi/Intrusi (Bedrock)"),
             ]
-
         for z_top, z_bot, warna, label in lapisan:
             ax.bar(0.5, z_bot - z_top, bottom=z_top, width=0.62, color=warna, edgecolor="black", linewidth=0.8)
             ax.text(0.5, 0.5 * (z_top + z_bot), textwrap.fill(label, width=26), ha="center", va="center", fontsize=6.2, fontweight="bold")
-
         ax.set_ylim(50, 0)
         ax.set_xlim(0, 1)
         ax.set_xticks([])
         ax.set_ylabel("Kedalaman (m)", fontsize=8)
         ax.set_title(f"{kode} (Elev. {fmt_id(elev_val, 1)} mdpl)", fontsize=9, fontweight="bold")
-
     kode_pertama = grup[0].get("kode_target") or grup[0].get("kode", f"{tipe_grup}-01")
     kode_terakhir = grup[-1].get("kode_target") or grup[-1].get("kode", f"{tipe_grup}-{len(grup):02d}")
-    judul_utama = (
-        f"Komposit Log Konseptual 1D Zona Primer & Alterasi ({kode_pertama} s/d {kode_terakhir})"
-        if tipe_grup == "RECON"
-        else f"Komposit Log Konseptual 1D Endapan Aluvial & Batuan Dasar ({kode_pertama} s/d {kode_terakhir})"
+    fig.suptitle(
+        f"Komposit Log Konseptual 1D Zona Primer & Alterasi ({kode_pertama} s/d {kode_terakhir})" if tipe_grup == "RECON" else f"Komposit Log Konseptual 1D Endapan Aluvial & Batuan Dasar ({kode_pertama} s/d {kode_terakhir})",
+        fontsize=11, fontweight="bold", y=0.97,
     )
-    fig.suptitle(judul_utama, fontsize=11, fontweight="bold", y=0.97)
     fig.subplots_adjust(left=0.08, right=0.97, top=0.90, bottom=0.07, wspace=0.28, hspace=0.30)
-
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=dpi, facecolor="white")
     plt.close(fig)
@@ -1998,15 +1486,12 @@ def ekspor_semua_peta_zip(
     df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
     jaringan_alur_dem=None, jaringan_osm=None, jalur_lacak=None,
     gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None,
-    sumber_peta=None,
-    digambar_oleh="Tim Geologi / Sistem Otomatis",
+    sumber_peta=None, digambar_oleh="Tim Geologi / Sistem Otomatis",
     tampilkan_target=True, dpi=300, teks_wilayah=None,
     judul_project=None, nama_peta=None, alamat_lengkap=None,
     tampilkan_polygon_shp=True, layers_vektor=None,
 ):
-    alamat_zip = _resolve_alamat_otomatis_shp(
-        nama_proyek, bounds, gdf_roi=gdf_roi, alamat_lengkap=alamat_lengkap or teks_wilayah
-    )
+    alamat_zip = _resolve_alamat_otomatis_shp(nama_proyek, bounds, gdf_roi=gdf_roi, alamat_lengkap=alamat_lengkap or teks_wilayah)
     penulis_bersih = _normalisasi_digambar_oleh(digambar_oleh)
     zip_buf = io.BytesIO()
     prefix_proyek = nama_proyek.replace(" ", "_")
@@ -2020,7 +1505,7 @@ def ekspor_semua_peta_zip(
                 sumber_peta=sumber_peta, digambar_oleh=penulis_bersih,
                 tampilkan_target=tampilkan_target, format_file="png", dpi=dpi,
                 teks_wilayah=teks_wilayah, mode_layout="svg",
-                judul_project=judul_project, nama_peta=item_peta if nama_peta is None else nama_peta,
+                judul_project=judul_project, nama_peta=item_peta,
                 alamat_lengkap=alamat_zip,
                 tampilkan_polygon_shp=tampilkan_polygon_shp,
                 layers_vektor=layers_vektor,
