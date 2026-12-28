@@ -360,30 +360,30 @@ def _render_metadata_blocks(fig, ax, blocks, pad_x=0.04, top_y=0.96, bot_y=0.04,
 
 
 def _gambar_kompas_dan_skala_estetik(ax_scale, view_bounds, rasio_str):
-    """Kompas mata angin bersih tanpa tabrakan, skala batang lebih ringkas, dan info singkat."""
+    """Kompas mata angin berjarak nyaman dari garis atas & skala batang, skala batang ringkas, dan info singkat."""
     ax_scale.set_xlim(0, 1)
     ax_scale.set_ylim(0, 1)
 
-    # 1. Arah mata angin Utara (dinaikkan sedikit agar berjarak nyaman dari skala batang)
+    # 1. Arah mata angin Utara (digeser turun sedikit agar tidak mepet ke garis atas)
     cx_n = 0.50
-    y_base = 0.72
-    y_tip = 0.89
-    half_w = 0.046
+    y_base = 0.65
+    y_tip = 0.80
+    half_w = 0.044
 
-    ax_scale.plot([cx_n - 0.085, cx_n + 0.085], [y_base, y_base], color="#475569", lw=0.65, zorder=3)
-    ax_scale.plot([cx_n, cx_n], [y_base - 0.032, y_tip], color="#111827", lw=0.7, zorder=3)
+    ax_scale.plot([cx_n - 0.082, cx_n + 0.082], [y_base, y_base], color="#475569", lw=0.65, zorder=3)
+    ax_scale.plot([cx_n, cx_n], [y_base - 0.030, y_tip], color="#111827", lw=0.7, zorder=3)
 
     ax_scale.add_patch(Polygon(
-        [[cx_n, y_tip], [cx_n - half_w, y_base], [cx_n, y_base + 0.020]],
+        [[cx_n, y_tip], [cx_n - half_w, y_base], [cx_n, y_base + 0.018]],
         closed=True, facecolor="#111827", edgecolor="#111827", lw=0.6, zorder=5
     ))
     ax_scale.add_patch(Polygon(
-        [[cx_n, y_tip], [cx_n + half_w, y_base], [cx_n, y_base + 0.020]],
+        [[cx_n, y_tip], [cx_n + half_w, y_base], [cx_n, y_base + 0.018]],
         closed=True, facecolor="#FFFFFF", edgecolor="#111827", lw=0.6, zorder=5
     ))
-    ax_scale.text(cx_n, y_tip + 0.022, "N", ha="center", va="bottom", fontsize=7.2, fontweight="bold", color="#111827", zorder=6)
+    ax_scale.text(cx_n, y_tip + 0.018, "N", ha="center", va="bottom", fontsize=7.2, fontweight="bold", color="#111827", zorder=6)
 
-    # 2. Skala batang diperkecil sedikit agar proporsional & tidak mepet simbol mata angin
+    # 2. Skala batang proporsional & berjarak dari simbol mata angin
     vx0, vx1, vy0, vy1 = view_bounds
     lat_mid = 0.5 * (vy0 + vy1)
     km_per_deg = max(111.32 * np.cos(np.radians(lat_mid)), 1e-5)
