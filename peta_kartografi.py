@@ -1,3 +1,4 @@
+import glob
 import io
 import json
 import math
@@ -21,6 +22,11 @@ from matplotlib.ticker import FuncFormatter
 from PIL import Image
 
 from gee_engine import ekstrak_lineament_hough, hitung_ambang_zonasi_mpi
+
+try:
+    import geopandas as gpd
+except Exception:
+    gpd = None
 
 
 DAFTAR_PILIHAN_PETA = [
@@ -322,6 +328,41 @@ def _discover_wms_layers(base_url: str, keyword: str):
     return matched[:2] if matched else names[:1]
 
 
+def _ambil_legenda_wms_grafik(base_url: str, layer_name: str, timeout: float = 5.0):
+    if not base_url or not layer_name:
+        return None
+    sep = "&" if "?" in base_url else "?"
+    url = (
+        f"{base_url}{sep}"
+        + urllib.parse.urlencode({
+            "SERVICE": "WMS",
+            "VERSION": "1.3.0",
+            "REQUEST": "GetLegendGraphic",
+            "LAYER": layer_name,
+            "FORMAT": "image/png",
+            "TRANSPARENT": "TRUE",
+        })
+    )
+    for insecure in (False, True):
+        try:
+            raw = _fetch_bytes_aman(url, timeout=timeout, allow_insecure_ssl=insecure, referer=base_url)
+            if raw:
+                arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"), dtype=np.uint8)
+                if np.any(arr[:, :, 3] > 0):
+                    return arr
+        except Exception:
+            continue
+    return None
+
+
+def _validasi_overlay_ada_isi(rgba_arr, min_opaque_ratio: float = 0.002) -> bool:
+    if rgba_arr is None or not isinstance(rgba_arr, np.ndarray) or rgba_arr.ndim != 3 or rgba_arr.shape[2] < 4:
+        return False
+    alpha = rgba_arr[:, :, 3]
+    opaque_ratio = float(np.count_nonzero(alpha > 20)) / float(max(alpha.size, 1))
+    return opaque_ratio >= min_opaque_ratio
+
+
 def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int = 900, ttl_detik: int = _TTL_WEB_DETIK):
     left, right, bottom, top = _normalize_bounds(bounds)
     key = f"{kode}_{round(left, 4)}_{round(right, 4)}_{round(bottom, 4)}_{round(top, 4)}_{width}x{height}"
@@ -349,25 +390,15 @@ def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int 
                 if svc_url.endswith("/ImageServer"):
                     exp_url = f"{svc_url}/exportImage"
                     params = {
-                        "bbox": bbox_str,
-                        "bboxSR": "4326",
-                        "imageSR": "4326",
-                        "size": f"{width},{height}",
-                        "format": "png32",
-                        "transparent": "true",
-                        "f": "image",
+                        "bbox": bbox_str, "bboxSR": "4326", "imageSR": "4326",
+                        "size": f"{width},{height}", "format": "png32", "transparent": "true", "f": "image",
                     }
                 else:
                     exp_url = f"{svc_url}/export"
                     params = {
-                        "bbox": bbox_str,
-                        "bboxSR": "4326",
-                        "imageSR": "4326",
-                        "size": f"{width},{height}",
-                        "format": "png32",
-                        "transparent": "true",
-                        "layers": "show:0",
-                        "f": "image",
+                        "bbox": bbox_str, "bboxSR": "4326", "imageSR": "4326",
+                        "size": f"{width},{height}", "format": "png32", "transparent": "true",
+                        "layers": "show:0", "f": "image",
                     }
                 candidates.append((f"{exp_url}?{urllib.parse.urlencode(params)}", svc_url))
             continue
@@ -379,13 +410,8 @@ def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int 
             if base_url.rstrip("/").endswith("/rest/services"):
                 continue
             params = {
-                "bbox": bbox_str,
-                "bboxSR": "4326",
-                "imageSR": "4326",
-                "size": f"{width},{height}",
-                "format": "png32",
-                "transparent": "true",
-                "f": "image",
+                "bbox": bbox_str, "bboxSR": "4326", "imageSR": "4326",
+                "size": f"{width},{height}", "format": "png32", "transparent": "true", "f": "image",
             }
             if cfg.get("layers"):
                 params["layers"] = cfg["layers"]
@@ -401,17 +427,10 @@ def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int 
                     ("1.1.1", "SRS", f"{left},{bottom},{right},{top}"),
                 ]:
                     params = {
-                        "SERVICE": "WMS",
-                        "VERSION": ver,
-                        "REQUEST": "GetMap",
-                        "LAYERS": lyr,
-                        "STYLES": "",
-                        crs_key: "EPSG:4326",
-                        "BBOX": bbox_val,
-                        "WIDTH": str(width),
-                        "HEIGHT": str(height),
-                        "FORMAT": "image/png",
-                        "TRANSPARENT": "TRUE",
+                        "SERVICE": "WMS", "VERSION": ver, "REQUEST": "GetMap",
+                        "LAYERS": lyr, "STYLES": "", crs_key: "EPSG:4326",
+                        "BBOX": bbox_val, "WIDTH": str(width), "HEIGHT": str(height),
+                        "FORMAT": "image/png", "TRANSPARENT": "TRUE",
                     }
                     sep = "&" if "?" in base_url else "?"
                     candidates.append((f"{base_url}{sep}{urllib.parse.urlencode(params)}", base_url))
@@ -423,7 +442,7 @@ def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int 
                 raw = _fetch_bytes_aman(url, timeout=7.0, allow_insecure_ssl=insecure, referer=ref_url)
                 if raw:
                     arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"), dtype=np.uint8)
-                    if np.any(arr[:, :, 3] > 0):
+                    if _validasi_overlay_ada_isi(arr):
                         status = "live_insecure_ssl" if insecure else "live_ok"
                         _CACHE_WEB_REGULASI[key] = {"ts": now, "img": arr, "status": status}
                         return arr, status
@@ -435,6 +454,141 @@ def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int 
     status_err = f"unavailable:{last_err}"
     _CACHE_WEB_REGULASI[key] = {"ts": now, "img": None, "status": status_err}
     return None, status_err
+
+
+def _siapkan_gdf_4326(gdf):
+    if gdf is None or getattr(gdf, "empty", True):
+        return None
+    out = gdf[gdf.geometry.notnull() & ~gdf.geometry.is_empty].copy()
+    if out.empty:
+        return None
+    try:
+        if out.crs is None:
+            out = out.set_crs("EPSG:4326")
+        elif str(out.crs).upper() not in ("EPSG:4326", "OGC:CRS84"):
+            out = out.to_crs("EPSG:4326")
+    except Exception:
+        pass
+    return out
+
+
+def _muat_gdf_regulasi_lokal(kode: str, layers_vektor=None):
+    # 1. Dari argumen layers_vektor (dict / list / GeoDataFrame yang diteruskan app.py)
+    key_reg = KEY_MAP_REGULASI.get(kode, "")
+    if layers_vektor is not None:
+        if gpd is not None and hasattr(layers_vektor, "empty"):
+            gdf = _siapkan_gdf_4326(layers_vektor)
+            if gdf is not None:
+                return gdf
+        elif isinstance(layers_vektor, dict):
+            for k in (kode, key_reg, ALIAS_TO_KODE_REGULASI.get(key_reg, "")):
+                val = layers_vektor.get(k)
+                if val is not None and hasattr(val, "empty"):
+                    gdf = _siapkan_gdf_4326(val)
+                    if gdf is not None:
+                        return gdf
+        elif isinstance(layers_vektor, (list, tuple)):
+            for item in layers_vektor:
+                if hasattr(item, "empty"):
+                    gdf = _siapkan_gdf_4326(item)
+                    if gdf is not None:
+                        return gdf
+
+    # 2. Fallback scan folder data/regulasi/
+    if gpd is None:
+        return None
+    folder = os.environ.get("REGULASI_LOCAL_DIR", "data/regulasi")
+    if not os.path.isdir(folder):
+        return None
+    keywords = {
+        "13": ["kawasan_hutan", "kh", "hutan", "sigap"],
+        "14": ["apl", "kawasan_lain", "sekitar"],
+        "15": ["piaps"],
+        "16": ["pippib"],
+        "17": ["pptpkh"],
+        "18": ["rtrw", "pola_ruang", "gistaru"],
+    }.get(kode, [])
+    kandidat_files = []
+    for ext in ("*.shp", "*.geojson", "*.json", "*.gpkg"):
+        kandidat_files.extend(glob.glob(os.path.join(folder, ext)))
+    for fp in kandidat_files:
+        low = os.path.basename(fp).lower()
+        if any(kw in low for kw in keywords):
+            try:
+                gdf = _siapkan_gdf_4326(gpd.read_file(fp))
+                if gdf is not None:
+                    return gdf
+            except Exception:
+                continue
+    return None
+
+
+def _warna_kelas_regulasi(kode: str, label_val: str, idx: int):
+    low = str(label_val or "").lower()
+    if kode == "13":
+        for k, hex_c in WARNA_KAWASAN_HUTAN.items():
+            if k in low:
+                return hex_c
+        if "lindung" in low:
+            return "#2e7d32"
+        if "terbatas" in low:
+            return "#8bc34a"
+        if "produksi" in low:
+            return "#c0ca33"
+        if "konservasi" in low or "cagar" in low or "suaka" in low or "taman" in low:
+            return "#6a1b9a"
+    palet = ["#2e7d32", "#8bc34a", "#fbc02d", "#0288d1", "#d84315", "#6a1b9a", "#8d6e63", "#90a4ae"]
+    return palet[idx % len(palet)]
+
+
+def _plot_gdf_regulasi_berwarna(ax, gdf_reg, kode: str, bounds):
+    if gdf_reg is None or getattr(gdf_reg, "empty", True):
+        return []
+    left, right, bottom, top = _normalize_bounds(bounds)
+    try:
+        gdf_clip = gdf_reg.cx[left:right, bottom:top]
+        if gdf_clip.empty:
+            gdf_clip = gdf_reg
+    except Exception:
+        gdf_clip = gdf_reg
+
+    kol_kandidat = ["keterangan", "namobj", "fungsi", "kawasan", "status", "remark", "jenis", "pola_ruang", "kelas"]
+    cols_lower = {str(c).lower(): c for c in gdf_clip.columns}
+    kol_aktif = next((cols_lower[k] for k in kol_kandidat if k in cols_lower), None)
+
+    legend_items = []
+    if kol_aktif:
+        vals = [v for v in gdf_clip[kol_aktif].dropna().astype(str).str.strip().unique() if v and v.lower() not in ("nan", "none", "-")]
+        for i, val in enumerate(vals[:8]):
+            sub = gdf_clip[gdf_clip[kol_aktif].astype(str).str.strip() == val]
+            warna = _warna_kelas_regulasi(kode, val, i)
+            try:
+                sub.plot(ax=ax, facecolor=warna, edgecolor="#1f2937", linewidth=0.55, alpha=0.68, zorder=3)
+            except Exception:
+                continue
+            legend_items.append({"kind": "patch", "color": warna, "label": val[:34]})
+    else:
+        warna = _warna_kelas_regulasi(kode, "", 0)
+        try:
+            gdf_clip.plot(ax=ax, facecolor=warna, edgecolor="#1f2937", linewidth=0.65, alpha=0.62, zorder=3)
+        except Exception:
+            pass
+    return legend_items
+
+
+def _bangun_legenda_regulasi_sinkron(kode: str, web_status: str, ada_overlay_isi: bool, gdf_items: list):
+    if gdf_items:
+        out = list(gdf_items[:6])
+        out.append({"kind": "patch", "color": "#1565c0", "label": "Sumber: Layer Regulasi"})
+        return out
+    items = list(LEGENDA_REGULASI.get(kode, []))
+    if web_status.startswith("live") and ada_overlay_isi:
+        items.append({"kind": "patch", "color": "#2e7d32", "label": "Status: Live Web"})
+    elif web_status.startswith("live") and not ada_overlay_isi:
+        items.append({"kind": "patch", "color": "#f59e0b", "label": "Status: Live Kosong/Tutup"})
+    else:
+        items.append({"kind": "patch", "color": "#dc2626", "label": "Status: Web Offline"})
+    return items
 
 
 def fmt_id(val, dec=2):
@@ -571,11 +725,11 @@ def _ada_data_survei(df_float=None, df_outcrop=None, df_recon=None, df_trap=None
     return bool(jalur_lacak)
 
 
-def _daftar_sumber_peta(kode, gdf_roi=None, tampilkan_polygon_shp=True, ada_survei=False, jaringan_osm=None):
+def _daftar_sumber_peta(kode, gdf_roi=None, tampilkan_polygon_shp=True, ada_survei=False, jaringan_osm=None, ada_reg_lokal=False):
     if kode in KEY_MAP_REGULASI:
-        sumber = ["KLHK Planologi REST (Live)", "BIG RBI & DEMNAS", "Esri World Imagery"]
+        sumber = ["Layer Regulasi Lokal" if ada_reg_lokal else "KLHK Planologi REST", "BIG RBI & DEMNAS", "Esri World Imagery"]
         if kode == "18":
-            sumber.insert(1, "ATR/BPN RTRW & GISTARU (Live)")
+            sumber.insert(1, "ATR/BPN RTRW & GISTARU")
     else:
         sumber = [
             "BIG RBI & DEMNAS", "ESA Sentinel-1 SAR (GEE)", "ESA Sentinel-2 MSI (GEE)",
@@ -1287,7 +1441,7 @@ def _susun_layout_svg_style(
     sumber_peta=None, digambar_oleh="Tim Geologi / Sistem Otomatis",
     nama_project=None, judul_project=None, nama_peta=None, alamat_lengkap=None,
     tampilkan_polygon_shp=True, colorbar_spec=None, kode_peta="",
-    ada_survei=False, jaringan_osm=None, skip_main_graticule=False,
+    ada_survei=False, jaringan_osm=None, skip_main_graticule=False, ada_reg_lokal=False,
 ):
     view_bounds = _normalize_bounds(bounds)
     fig_w, fig_h = fig.get_size_inches()
@@ -1343,7 +1497,7 @@ def _susun_layout_svg_style(
     elif isinstance(sumber_peta, str) and sumber_peta.strip():
         daftar_sumber = [ln.strip() for ln in sumber_peta.splitlines() if ln.strip()]
     else:
-        daftar_sumber = _daftar_sumber_peta(kode_peta, gdf_roi=gdf_roi, tampilkan_polygon_shp=tampilkan_polygon_shp, ada_survei=ada_survei, jaringan_osm=jaringan_osm)
+        daftar_sumber = _daftar_sumber_peta(kode_peta, gdf_roi=gdf_roi, tampilkan_polygon_shp=tampilkan_polygon_shp, ada_survei=ada_survei, jaringan_osm=jaringan_osm, ada_reg_lokal=ada_reg_lokal)
 
     ax_src = fig.add_axes([rx, 0.126, rw, 0.136])
     _style_panel_box(ax_src, lw=1.3)
@@ -1394,22 +1548,6 @@ def _kumpulkan_items_overlay_aktif(
     return items
 
 
-def _siapkan_gdf_4326(gdf):
-    if gdf is None or getattr(gdf, "empty", True):
-        return None
-    out = gdf[gdf.geometry.notnull() & ~gdf.geometry.is_empty].copy()
-    if out.empty:
-        return None
-    try:
-        if out.crs is None:
-            out = out.set_crs("EPSG:4326")
-        elif str(out.crs).upper() not in ("EPSG:4326", "OGC:CRS84"):
-            out = out.to_crs("EPSG:4326")
-    except Exception:
-        pass
-    return out
-
-
 def render_peta_pilihan(
     pilihan_peta, nama_proyek, bounds, rasters,
     df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
@@ -1441,12 +1579,16 @@ def render_peta_pilihan(
     ada_survei = _ada_data_survei(df_float, df_outcrop, df_recon, df_trap, jalur_lacak)
     penulis_bersih = _normalisasi_digambar_oleh(digambar_oleh)
 
+    is_regulasi = kode in KEY_MAP_REGULASI
+    gdf_reg_lokal = _muat_gdf_regulasi_lokal(kode, layers_vektor=layers_vektor) if is_regulasi else None
+    ada_reg_lokal = gdf_reg_lokal is not None and not getattr(gdf_reg_lokal, "empty", True)
+
     if isinstance(sumber_peta, (list, tuple)):
         sumber_list = list(sumber_peta)
     elif isinstance(sumber_peta, str) and sumber_peta.strip():
         sumber_list = [ln.strip() for ln in sumber_peta.splitlines() if ln.strip()]
     else:
-        sumber_list = _daftar_sumber_peta(kode, gdf_roi=gdf_roi_4326, tampilkan_polygon_shp=tampilkan_polygon_shp, ada_survei=ada_survei, jaringan_osm=jaringan_osm)
+        sumber_list = _daftar_sumber_peta(kode, gdf_roi=gdf_roi_4326, tampilkan_polygon_shp=tampilkan_polygon_shp, ada_survei=ada_survei, jaringan_osm=jaringan_osm, ada_reg_lokal=ada_reg_lokal)
 
     fig = plt.figure(figsize=(16.0, 9.8), dpi=dpi, facecolor="white")
 
@@ -1481,7 +1623,7 @@ def render_peta_pilihan(
         items_4 = [{"kind": "star", "color": "#dc2626", "label": "Target Emas"}, {"kind": "patch", "color": "#f59e0b", "label": "4 Zona Raster (a–d)"}]
         if tampilkan_polygon_shp and gdf_roi_4326 is not None:
             items_4.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Batas SHP"})
-        _susun_layout_svg_style(fig, bounds, f"{nama_peta_final} — {nama_proyek}", subjudul, _plot_4_panel_grid, items_4, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm, skip_main_graticule=True)
+        _susun_layout_svg_style(fig, bounds, f"{nama_peta_final} — {nama_proyek}", subjudul, _plot_4_panel_grid, items_4, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm, skip_main_graticule=True, ada_reg_lokal=ada_reg_lokal)
 
     elif kode in ("1a", "1"):
         kelas_mpi = np.full_like(mpi_raw, np.nan)
@@ -1500,7 +1642,7 @@ def render_peta_pilihan(
             {"kind": "patch", "color": "#f4e842", "label": f"Tinggi ({fmt_id(t_mod, 2)}–{fmt_id(t_high, 2)})"},
             {"kind": "patch", "color": "#d73027", "label": f"Sangat Tinggi (≥{fmt_id(t_high, 2)})"},
         ] + _kumpulkan_items_overlay_aktif(gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, jaringan_alur_dem, jaringan_osm, jalur_lacak, tampilkan_target=tampilkan_target, mode_bintang=True, tampilkan_polygon_shp=tampilkan_polygon_shp)
-        _susun_layout_svg_style(fig, bounds, f"Lembar (a) Potensi Emas 4 Kelas — {nama_proyek}", subjudul, _plot_1a, items_1a, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm)
+        _susun_layout_svg_style(fig, bounds, f"Lembar (a) Potensi Emas 4 Kelas — {nama_proyek}", subjudul, _plot_1a, items_1a, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm, ada_reg_lokal=ada_reg_lokal)
 
     elif kode == "1b":
         cmap_kontinu = LinearSegmentedColormap.from_list("gold_pot", ["#2c7bb6", "#7fbc41", "#ffffbf", "#fdae61", "#d7191c"])
@@ -1510,31 +1652,35 @@ def render_peta_pilihan(
             _plot_overlay_target(ax, gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=True, bounds=v_bounds, tampilkan_polygon_shp=tampilkan_polygon_shp)
         items_1b = _kumpulkan_items_overlay_aktif(gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, jaringan_alur_dem, jaringan_osm, jalur_lacak, tampilkan_target=tampilkan_target, mode_bintang=True, tampilkan_polygon_shp=tampilkan_polygon_shp, include_lineaments=bool(lineaments), lineament_label="Lineaments")
         cbar_1b = {"colors": ["#2c7bb6", "#7fbc41", "#ffffbf", "#fdae61", "#d7191c"], "vmin_label": f"MPI {fmt_id(vmin_k, 2)}", "vmax_label": f"MPI {fmt_id(vmax_k, 2)}"}
-        _susun_layout_svg_style(fig, bounds, f"Lembar (b) Potensi Emas + Lineaments — {nama_proyek}", subjudul, _plot_1b, items_1b, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_1b, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm)
+        _susun_layout_svg_style(fig, bounds, f"Lembar (b) Potensi Emas + Lineaments — {nama_proyek}", subjudul, _plot_1b, items_1b, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_1b, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm, ada_reg_lokal=ada_reg_lokal)
 
     else:
         key_map = {"2": "mpi", "3": "geo", "5": "struct", "6": "history", "7": "iron", "8": "clay", "9": "silica", "10": "soil", "11": "spi", "12": "dem", **KEY_MAP_REGULASI}
         cmap_map = {"2": "turbo", "3": "Set2", "5": "inferno", "6": "viridis", "7": "YlOrRd", "8": "YlOrBr", "9": "plasma", "10": "YlOrBr", "11": "Blues", "12": "terrain", **CMAP_MAP_REGULASI}
         r_key = key_map.get(kode, "mpi")
-        is_regulasi = kode in KEY_MAP_REGULASI
         arr_l = _as_float_2d(rasters.get(r_key, mpi_raw), shape_fallback=mpi_raw.shape)
         cmap_l = PALET_REGULASI_LIST.get(kode, cmap_map.get(kode, "turbo"))
         vmin_l, vmax_l = _minmax_aman(arr_l, 0.0, 1.0)
-        web_img, web_status = _ambil_layer_web_regulasi(kode, bounds) if is_regulasi else (None, "n/a")
+        web_img, web_status = _ambil_layer_web_regulasi(kode, bounds) if (is_regulasi and not ada_reg_lokal) else (None, "n/a")
+        ada_overlay_isi = _validasi_overlay_ada_isi(web_img)
+        gdf_leg_items = []
 
         def _plot_lain(ax, v_bounds):
+            nonlocal gdf_leg_items
             ax.set_facecolor("#f8fafc" if is_regulasi else "#ffffff")
             if is_regulasi:
-                if web_img is not None:
+                if ada_reg_lokal:
+                    gdf_leg_items = _plot_gdf_regulasi_berwarna(ax, gdf_reg_lokal, kode, v_bounds)
+                elif web_img is not None and ada_overlay_isi:
                     ax.imshow(web_img, extent=[left, right, bottom, top], origin="upper", aspect="auto", zorder=3)
                 else:
                     alasan = web_status.split(":", 1)[1] if ":" in web_status else web_status
                     ax.text(
                         0.5 * (left + right), 0.5 * (bottom + top),
-                        f"Koneksi web regulasi ({kode}) tidak tersedia\n[{alasan}]",
-                        ha="center", va="center", fontsize=8.8, fontweight="bold",
+                        f"Layer regulasi ({kode}) kosong/tidak tersedia di bbox ini\n[{alasan}] — unggah SHP/GeoJSON regulasi",
+                        ha="center", va="center", fontsize=8.4, fontweight="bold",
                         color="#0f172a",
-                        bbox=dict(boxstyle="round,pad=0.4", fc="#ffffff", ec="#dc2626", lw=0.9, alpha=0.92),
+                        bbox=dict(boxstyle="round,pad=0.4", fc="#ffffff", ec="#d97706", lw=0.9, alpha=0.94),
                         zorder=11,
                     )
             else:
@@ -1554,6 +1700,7 @@ def render_peta_pilihan(
                     ax.plot(tr["lons"], tr["lats"], color="#e040fb", lw=1.7, clip_on=True, zorder=10)
             _plot_overlay_target(ax, gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=False, bounds=v_bounds, tampilkan_polygon_shp=tampilkan_polygon_shp)
 
+        # Render dulu lewat layout agar gdf_leg_items terisi jika ada vektor lokal
         cbar_spec = None
         items_lain = []
         cm_ref = cmap_l if hasattr(cmap_l, "colors") else plt.get_cmap(cmap_l)
@@ -1587,13 +1734,18 @@ def render_peta_pilihan(
         elif kode == "12":
             cbar_spec = {"colors": bar_colors, "vmin_label": f"{fmt_id(vmin_l, 0)} mdpl", "vmax_label": f"{fmt_id(vmax_l, 0)} mdpl"}
             items_lain.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Kontur DEM"})
-        elif kode in LEGENDA_REGULASI:
-            items_lain = list(LEGENDA_REGULASI[kode])
-            status_lbl = "Live Web" if web_status.startswith("live") else "Web Offline"
-            items_lain.append({"kind": "patch", "color": ("#2e7d32" if web_status.startswith("live") else "#dc2626"), "label": f"Status: {status_lbl}"})
+        elif is_regulasi:
+            if ada_reg_lokal:
+                kol_kandidat = ["keterangan", "namobj", "fungsi", "kawasan", "status", "remark", "jenis", "pola_ruang", "kelas"]
+                cols_lower = {str(c).lower(): c for c in gdf_reg_lokal.columns}
+                kol_aktif = next((cols_lower[k] for k in kol_kandidat if k in cols_lower), None)
+                if kol_aktif:
+                    vals = [v for v in gdf_reg_lokal[kol_aktif].dropna().astype(str).str.strip().unique() if v and v.lower() not in ("nan", "none", "-")]
+                    gdf_leg_items = [{"kind": "patch", "color": _warna_kelas_regulasi(kode, v, i), "label": v[:34]} for i, v in enumerate(vals[:6])]
+            items_lain = _bangun_legenda_regulasi_sinkron(kode, web_status, ada_overlay_isi, gdf_leg_items)
 
         items_lain.extend(_kumpulkan_items_overlay_aktif(gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, jaringan_alur_dem, jaringan_osm, jalur_lacak, tampilkan_target=tampilkan_target, mode_bintang=False, tampilkan_polygon_shp=tampilkan_polygon_shp, include_lineaments=(kode in ("2", "3", "5") and bool(lineaments)), lineament_label="Kelurusan Sesar"))
-        _susun_layout_svg_style(fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul, _plot_lain, items_lain, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm)
+        _susun_layout_svg_style(fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul, _plot_lain, items_lain, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm, ada_reg_lokal=ada_reg_lokal)
 
     buf = io.BytesIO()
     fig.savefig(buf, format=format_file, dpi=dpi, facecolor="white")
