@@ -107,7 +107,6 @@ def hitung_extent_analisis_penuh(minx, miny, maxx, maxy, scale_factor=1.18):
     w = max((float(maxx) - float(minx)) * float(scale_factor), 1e-4)
     h = max((float(maxy) - float(miny)) * float(scale_factor), 1e-4)
 
-    # Rasio kotak main_rect pada peta_kartografi: (0.702 * 16.0) / (0.876 * 9.8)
     target_aspect = (0.702 * 16.0) / (0.876 * 9.8)
     cos_lat = max(float(np.cos(np.radians(cy))), 1e-3)
     geo_ratio = (w * cos_lat) / max(h, 1e-6)
@@ -559,6 +558,13 @@ with st.sidebar:
         value="",
         placeholder="Kosong = otomatis dari atribut SHP / lokasi koordinat"
     )
+    digambar_oleh_kartografi = st.text_input(
+        "Digambar Oleh (Kartografi)",
+        value=st.session_state.get("digambar_oleh_kartografi", "Alwi Assalam"),
+        placeholder="Tulis nama siapa saja, misal: Alwi Assalam",
+        key="digambar_oleh_kartografi",
+        help="Tampil di kotak 'DIGAMBAR OLEH' pada seluruh peta kartografi."
+    )
     uploaded_zip = st.file_uploader("1. Upload Tapak_Proyek.zip (.shp)", type=["zip"])
 
     mode_float = st.radio(
@@ -736,7 +742,6 @@ if jalankan:
             minx, miny, maxx, maxy = float(min(xs_b)), float(min(ys_b)), float(max(xs_b)), float(max(ys_b))
             info_roi = f"ℹ️ **{nama_proyek}** — Menggunakan area fokus klaster sampel (analisis satelit penuh hingga margin koordinat)."
 
-        # Cakupan analisis GEE penuh sampai ke garis batas margin bingkai peta (bukan hanya di dalam blok)
         rect_analisis = hitung_extent_analisis_penuh(minx, miny, maxx, maxy, scale_factor=1.18)
         roi = ee.Geometry.Rectangle(rect_analisis)
 
@@ -814,7 +819,6 @@ if jalankan:
         indeks_mafik = s2.select("B11").divide(s2.select("B8").max(0.001)).rename("Mafik_Intrusif")
         indeks_silisik = s2.select("B12").divide(s2.select("B8A").max(0.001)).rename("Silisik_Vulkanik")
 
-        # Komposit Landsat 8/9 OLI-TIRS dengan masker QA & suhu fisik valid dari gee_engine
         l89_masked = siapkan_masker_landsat_tirs(roi, "2023-01-01", "2026-12-20")
         l89_fallback = ee.Image.constant([1.0, 298.0]).rename(["SILICA_L89", "LST_K"]).clip(roi)
         l89 = l89_masked.select(["SILICA_L89", "LST_K"]).unmask(l89_fallback).clip(roi)
@@ -829,7 +833,6 @@ if jalankan:
             safe_diff = ee.Number(ee.Algorithms.If(diff.abs().lt(1e-6), 1.0, diff))
             return img_clean.subtract(p2).divide(safe_diff).clamp(0, 1)
 
-        # Normalisasi mengacu ke roi_blok agar ambang kelas di dalam blok konsisten dengan laporan
         iron_n    = norm_ee(iron_oxide, roi_blok)
         clay_n    = norm_ee(clay_index, roi_blok)
         silica_n  = norm_ee(silica_thermal, roi_blok)
@@ -844,7 +847,6 @@ if jalankan:
         mafik_n   = norm_ee(indeks_mafik, roi_blok)
         silisik_n = norm_ee(indeks_silisik, roi_blok)
 
-        # Klasifikasi litologi terkoreksi (termasuk masking aluvial Qal < 50 mdpl & lereng < 5°)
         litologi_4kelas = klasifikasi_litologi_terkoreksi(dem.clip(roi), silica_n, iron_n, roi)
         peta_litologi = mafik_n.lt(silisik_n).add(1).where(litologi_4kelas.eq(4), 4).rename("Litologi").clip(roi)
         zona_kontak = peta_litologi.convolve(ee.Kernel.laplacian8()).abs().gt(0).focal_max(radius=45, units="meters")
@@ -917,7 +919,6 @@ if jalankan:
         with open(tif_path, "rb") as f_tif:
             tif_bytes = f_tif.read()
 
-        # Potong sub-array ke bounding box blok asli untuk penentuan target & statistik internal blok
         bounds_blok = rasterio.coords.BoundingBox(minx, miny, maxx, maxy)
         dem_arr, transform = potong_raster_ke_bounds_blok(dem_full, transform_full, bounds_blok)
         mpi_arr, _         = potong_raster_ke_bounds_blok(mpi_full, transform_full, bounds_blok)
@@ -1905,8 +1906,9 @@ if "hasil_prospeksi" in st.session_state:
             st.markdown("<br>", unsafe_allow_html=True)
             tampil_polygon_dl = st.checkbox("Tampilkan Polygon SHP", value=True, key="chk_polygon_shp_dl")
 
-        if st.session_state.get("_last_opt_peta_dl") != (tampil_titik_dl, tampil_polygon_dl):
-            st.session_state["_last_opt_peta_dl"] = (tampil_titik_dl, tampil_polygon_dl)
+        sig_opt_peta = (tampil_titik_dl, tampil_polygon_dl, digambar_oleh_kartografi)
+        if st.session_state.get("_last_opt_peta_dl") != sig_opt_peta:
+            st.session_state["_last_opt_peta_dl"] = sig_opt_peta
             st.session_state.pop("zip_semua_peta", None)
 
         judul_project_kartografi = " ".join(str(judul_project_input or "").split()).strip() or None
@@ -1943,6 +1945,7 @@ if "hasil_prospeksi" in st.session_state:
             jaringan_osm=jaringan_osm,
             jalur_lacak=jalur_lacak if has_float else None,
             gdf_roi=res.get("gdf_roi"),
+            digambar_oleh=digambar_oleh_kartografi,
             tampilkan_target=tampil_titik_dl,
             tampilkan_polygon_shp=tampil_polygon_dl,
             format_file="png",
@@ -1966,6 +1969,7 @@ if "hasil_prospeksi" in st.session_state:
                 jaringan_osm=jaringan_osm,
                 jalur_lacak=jalur_lacak if has_float else None,
                 gdf_roi=res.get("gdf_roi"),
+                digambar_oleh=digambar_oleh_kartografi,
                 tampilkan_target=tampil_titik_dl,
                 tampilkan_polygon_shp=tampil_polygon_dl,
                 format_file=format_peta_dl,
@@ -1996,6 +2000,7 @@ if "hasil_prospeksi" in st.session_state:
                         jaringan_osm=jaringan_osm,
                         jalur_lacak=jalur_lacak if has_float else None,
                         gdf_roi=res.get("gdf_roi"),
+                        digambar_oleh=digambar_oleh_kartografi,
                         tampilkan_target=tampil_titik_dl,
                         tampilkan_polygon_shp=tampil_polygon_dl,
                         dpi=300,
