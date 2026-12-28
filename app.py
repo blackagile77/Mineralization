@@ -9,7 +9,7 @@ import geopandas as gpd
 import rasterio
 from rasterio.io import MemoryFile
 import plotly.graph_objects as go
-import os, io, time, random, hashlib, zipfile, tempfile, urllib.request, importlib
+import os, io, glob, time, random, hashlib, zipfile, tempfile, urllib.request, importlib
 from PIL import Image
 from google import genai
 from google.genai import types
@@ -64,6 +64,93 @@ def _panggil_dengan_opsional(func, *args, **kwargs):
     accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
     filtered_kwargs = kwargs if accepts_var_kw else {k: v for k, v in kwargs.items() if k in params}
     return func(*args, **filtered_kwargs)
+
+
+def _baca_vektor_terstandar(path_file):
+    gdf = gpd.read_file(path_file)
+    if gdf is None or gdf.empty:
+        return None
+    gdf = gdf[gdf.geometry.notnull() & ~gdf.geometry.is_empty].copy()
+    if gdf.empty:
+        return None
+    if gdf.crs is None:
+        gdf = gdf.set_crs("EPSG:4326")
+    elif str(gdf.crs).upper() not in ("EPSG:4326", "OGC:CRS84"):
+        gdf = gdf.to_crs("EPSG:4326")
+    return gdf
+
+
+@st.cache_data(show_spinner=False)
+def muat_layers_regulasi_lokal(folder_candidates=("data/regulasi", "regulasi", "assets/regulasi")):
+    """Memuat layer vektor regulasi (13-18) dari folder lokal jika tersedia."""
+    pola_map = {
+        "13": ["*kawasan*hutan*", "*kh*", "*sk_kh*", "*sigap*"],
+        "14": ["*kawasan*lain*", "*apl*", "*sekitar*"],
+        "15": ["*piaps*"],
+        "16": ["*pippib*"],
+        "17": ["*pptpkh*"],
+        "18": ["*rtrw*", "*pola_ruang*"],
+    }
+    layers = {}
+    for folder in folder_candidates:
+        if not os.path.isdir(folder):
+            continue
+        for kode, polas in pola_map.items():
+            if kode in layers:
+                continue
+            berkas = []
+            for p in polas:
+                for ext in ("shp", "geojson", "json", "gpkg"):
+                    berkas.extend(glob.glob(os.path.join(folder, f"{p}.{ext}")))
+            berkas = [b for b in berkas if not os.path.basename(b).startswith("._")]
+            for b_path in berkas:
+                try:
+                    gdf = _baca_vektor_terstandar(b_path)
+                    if gdf is not None:
+                        layers[kode] = gdf
+                        break
+                except Exception:
+                    continue
+    return layers
+
+
+def _ekstrak_layers_regulasi_upload(uploaded_reg_zip):
+    """Mengekstrak arsip .zip layer regulasi (opsional) ke dict kode '13'..'18'."""
+    if uploaded_reg_zip is None:
+        return {}
+    layers = {}
+    pola_map = {
+        "13": ("kawasan", "hutan", "kh", "sigap"),
+        "14": ("kawasan_lain", "lain", "apl"),
+        "15": ("piaps",),
+        "16": ("pippib",),
+        "17": ("pptpkh",),
+        "18": ("rtrw", "pola_ruang"),
+    }
+    with tempfile.TemporaryDirectory() as tdir:
+        zpath = os.path.join(tdir, "regulasi.zip")
+        with open(zpath, "wb") as f:
+            f.write(uploaded_reg_zip.read())
+        with zipfile.ZipFile(zpath, "r") as zf:
+            zf.extractall(tdir)
+        kandidat = [
+            os.path.join(root, fn)
+            for root, _, files in os.walk(tdir)
+            for fn in files
+            if not fn.startswith("._") and fn.lower().endswith((".shp", ".geojson", ".json", ".gpkg"))
+        ]
+        for kode, keys in pola_map.items():
+            for path_f in kandidat:
+                low = os.path.basename(path_f).lower()
+                if any(k in low for k in keys):
+                    try:
+                        gdf = _baca_vektor_terstandar(path_f)
+                        if gdf is not None:
+                            layers[kode] = gdf
+                            break
+                    except Exception:
+                        continue
+    return layers
 
 
 def _ambil_titik_referensi_shp(gdf_roi, bounds):
@@ -150,7 +237,7 @@ def _kumpulkan_observasi_lapangan_aktif() -> pd.DataFrame:
             tmp["lat"] = pd.to_numeric(tmp["lat"], errors="coerce")
             tmp["lon"] = pd.to_numeric(tmp["lon"], errors="coerce")
             tmp = tmp.dropna(subset=["lat", "lon"])
-            for idx_o, r_o in tmp.iterrows():
+            for _, r_o in tmp.iterrows():
                 kumpulan.append({
                     "id": str(r_o.get("id", f"OBS-{len(kumpulan)+1:02d}")),
                     "klaster": str(r_o.get("klaster", label_klaster)),
@@ -566,6 +653,11 @@ with st.sidebar:
         help="Tampil di kotak 'DIGAMBAR OLEH' pada seluruh peta kartografi."
     )
     uploaded_zip = st.file_uploader("1. Upload Tapak_Proyek.zip (.shp)", type=["zip"])
+    uploaded_regulasi_zip = st.file_uploader(
+        "Opsional: Upload Layer Regulasi SIGAP/RTRW (.zip)",
+        type=["zip"],
+        help="Berisi SHP/GeoJSON Kawasan Hutan, APL, PIAPS, PIPPIB, PPTPKH, atau RTRW (jika tidak ada, otomatis baca folder data/regulasi)."
+    )
 
     mode_float = st.radio(
         "2. Status Survei / Data Lapangan:",
@@ -647,6 +739,15 @@ with st.sidebar:
         st.session_state["terautentikasi"] = False
         st.session_state["akses_unduh_laporan"] = False
         st.rerun()
+
+# Muat layer regulasi lokal + override upload ZIP jika ada
+layers_vektor_regulasi = muat_layers_regulasi_lokal()
+if uploaded_regulasi_zip is not None:
+    sig_reg = f"{uploaded_regulasi_zip.name}_{uploaded_regulasi_zip.size}"
+    if st.session_state.get("_sig_reg_zip") != sig_reg:
+        st.session_state["_sig_reg_zip"] = sig_reg
+        st.session_state["_layers_reg_upload"] = _ekstrak_layers_regulasi_upload(uploaded_regulasi_zip)
+    layers_vektor_regulasi.update(st.session_state.get("_layers_reg_upload") or {})
 
 # ==============================================================================
 # PROSES EKSTRAKSI & AUTO-FILL PAKET .ZIP ATAU RENDER FORM INPUT WEB
@@ -1881,7 +1982,7 @@ if "hasil_prospeksi" in st.session_state:
     st.plotly_chart(fig2d, use_container_width=True, config={"scrollZoom": True})
 
     # ==========================================================================
-    # PUSAT UNDUH PETA KARTOGRAFI (12 PILIHAN PETA: PNG 300 DPI, PDF & ZIP)
+    # PUSAT UNDUH PETA KARTOGRAFI (18 PILIHAN PETA: PNG 300 DPI, PDF & ZIP)
     # ==========================================================================
     with st.expander("🗺️ Pusat Unduh Peta Kartografi (Pilih Jenis Peta, Format PNG 300 DPI / PDF, atau Semua Peta ZIP)", expanded=False):
         importlib.reload(peta_kartografi)
@@ -1906,7 +2007,13 @@ if "hasil_prospeksi" in st.session_state:
             st.markdown("<br>", unsafe_allow_html=True)
             tampil_polygon_dl = st.checkbox("Tampilkan Polygon SHP", value=True, key="chk_polygon_shp_dl")
 
-        sig_opt_peta = (tampil_titik_dl, tampil_polygon_dl, digambar_oleh_kartografi)
+        kode_reg_keys = tuple(sorted(layers_vektor_regulasi.keys()))
+        if kode_reg_keys:
+            st.caption(f"🗂️ Layer regulasi aktif (kode): `{', '.join(kode_reg_keys)}`")
+        else:
+            st.caption("🗂️ Layer regulasi lokal belum ditemukan — letakkan SHP/GeoJSON di `data/regulasi/` atau unggah ZIP regulasi di sidebar.")
+
+        sig_opt_peta = (tampil_titik_dl, tampil_polygon_dl, digambar_oleh_kartografi, kode_reg_keys)
         if st.session_state.get("_last_opt_peta_dl") != sig_opt_peta:
             st.session_state["_last_opt_peta_dl"] = sig_opt_peta
             st.session_state.pop("zip_semua_peta", None)
@@ -1948,6 +2055,7 @@ if "hasil_prospeksi" in st.session_state:
             digambar_oleh=digambar_oleh_kartografi,
             tampilkan_target=tampil_titik_dl,
             tampilkan_polygon_shp=tampil_polygon_dl,
+            layers_vektor=layers_vektor_regulasi,
             format_file="png",
             dpi=150,
             judul_project=judul_project_kartografi,
@@ -1972,6 +2080,7 @@ if "hasil_prospeksi" in st.session_state:
                 digambar_oleh=digambar_oleh_kartografi,
                 tampilkan_target=tampil_titik_dl,
                 tampilkan_polygon_shp=tampil_polygon_dl,
+                layers_vektor=layers_vektor_regulasi,
                 format_file=format_peta_dl,
                 dpi=300,
                 judul_project=judul_project_kartografi,
@@ -1987,8 +2096,8 @@ if "hasil_prospeksi" in st.session_state:
                 use_container_width=True
             )
         with col_btn2:
-            if st.button("📦 Siapkan Paket Semua 12 Peta (.ZIP)", use_container_width=True, key="btn_siapkan_zip_peta"):
-                with st.spinner("Merender seluruh 12 peta resolusi 300 DPI ke dalam ZIP..."):
+            if st.button("📦 Siapkan Paket Semua Peta (.ZIP)", use_container_width=True, key="btn_siapkan_zip_peta"):
+                with st.spinner("Merender seluruh peta kartografi resolusi 300 DPI ke dalam ZIP..."):
                     st.session_state["zip_semua_peta"] = _panggil_dengan_opsional(
                         peta_kartografi.ekspor_semua_peta_zip,
                         res["nama_proyek"], bounds_full, rasters_peta_penuh,
@@ -2003,13 +2112,14 @@ if "hasil_prospeksi" in st.session_state:
                         digambar_oleh=digambar_oleh_kartografi,
                         tampilkan_target=tampil_titik_dl,
                         tampilkan_polygon_shp=tampil_polygon_dl,
+                        layers_vektor=layers_vektor_regulasi,
                         dpi=300,
                         judul_project=judul_project_kartografi,
                         alamat_lengkap=alamat_lengkap_kartografi,
                     )
             if "zip_semua_peta" in st.session_state:
                 st.download_button(
-                    label="⬇️ Download Semua 12 Peta (.ZIP)",
+                    label="⬇️ Download Semua Peta (.ZIP)",
                     data=st.session_state["zip_semua_peta"],
                     file_name=f"Semua_Peta_Kartografi_{res['nama_proyek'].replace(' ', '_')}.zip",
                     mime="application/zip",
