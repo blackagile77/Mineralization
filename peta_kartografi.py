@@ -49,7 +49,7 @@ _LABEL_KAB_GORONTALO = [
     (121.48, 0.56, "POHUWATO"),
     (122.02, 0.55, "BOALEMO"),
     (122.42, 0.85, "GORONTALO UTARA"),
-    (122.72, 0.65, "KAB. GORONTALO"),
+    (122.72, 0.65, "PROVINSI"),
     (123.06, 0.54, "KOTA GTLO"),
     (123.25, 0.72, "BONE BOLANGO"),
 ]
@@ -1054,6 +1054,13 @@ def _gambar_legenda_manual(ax, legend_items, colorbar_spec=None):
         )
 
 
+def _normalisasi_label_inset(nama_lbl: str) -> str:
+    bersih = " ".join(str(nama_lbl or "").split()).strip().upper()
+    if bersih in ("KAB. GORONTALO", "KABUPATEN GORONTALO"):
+        return "PROVINSI"
+    return bersih
+
+
 def _gambar_mini_map_pdf_style(
     fig, frame_rect, bounds, gdf_roi=None, gdf_inset=None, inset_extent=None,
     inset_labels=None, tampilkan_polygon_shp=True
@@ -1142,12 +1149,12 @@ def _gambar_mini_map_pdf_style(
                 if geom is not None and not geom.is_empty:
                     try:
                         if geom.intersects(gdf_roi.geometry.unary_union) if (gdf_roi is not None and not gdf_roi.empty) else geom.contains(geom.centroid):
-                            kab_roi_nama = str(row.get(name_col) or "").strip().upper()
+                            kab_roi_nama = _normalisasi_label_inset(row.get(name_col) or "")
                             break
                     except Exception:
                         b = geom.bounds
                         if b[0] <= cx <= b[2] and b[1] <= cy <= b[3]:
-                            kab_roi_nama = str(row.get(name_col) or "").strip().upper()
+                            kab_roi_nama = _normalisasi_label_inset(row.get(name_col) or "")
                             break
     else:
         polys_lokal = _ambil_batas_lokal()
@@ -1158,7 +1165,7 @@ def _gambar_mini_map_pdf_style(
                     if arr.ndim == 2 and len(arr) >= 2:
                         ax.plot(arr[:, 0], arr[:, 1], color="#9a6b2f", linewidth=0.50, linestyle="-", alpha=0.72, zorder=5, clip_on=True)
                     if nama and not kab_roi_nama and _ring_memuat_atau_dekat_kotak(ring, left, right, bottom, top, cx, cy):
-                        kab_roi_nama = nama.upper()
+                        kab_roi_nama = _normalisasi_label_inset(nama)
         else:
             polys_osm = _ambil_batas_admin_provinsi((ix0, ix1, iy0, iy1), admin_levels="5|6")
             for nama, lvl, rings in polys_osm:
@@ -1169,7 +1176,7 @@ def _gambar_mini_map_pdf_style(
                     if arr.ndim == 2 and len(arr) >= 2:
                         ax.plot(arr[:, 0], arr[:, 1], color="#9a6b2f", linewidth=0.45, linestyle="--", alpha=0.72, zorder=5, clip_on=True)
                     if nama and not kab_roi_nama and _ring_memuat_atau_dekat_kotak(ring, left, right, bottom, top, cx, cy):
-                        kab_roi_nama = nama.upper()
+                        kab_roi_nama = _normalisasi_label_inset(nama)
 
     if land_mask is not None and (gdf_inset is None or getattr(gdf_inset, "empty", True)):
         sea_mask = ~land_mask
@@ -1186,10 +1193,10 @@ def _gambar_mini_map_pdf_style(
                 default=None,
             )
             if terdekat is not None:
-                kab_roi_nama = str(terdekat[2]).strip().upper()
+                kab_roi_nama = _normalisasi_label_inset(terdekat[2])
         if not kab_roi_nama and 120.5 <= cx <= 124.2 and -0.2 <= cy <= 1.6:
             terdekat_g = min(_LABEL_KAB_GORONTALO, key=lambda it: math.hypot(it[0] - cx, it[1] - cy))
-            kab_roi_nama = terdekat_g[2].upper()
+            kab_roi_nama = _normalisasi_label_inset(terdekat_g[2])
 
     if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
         gdf_roi.plot(ax=ax, facecolor="#ef4444", edgecolor="#ffffff", linewidth=0.80, alpha=0.60, zorder=8)
