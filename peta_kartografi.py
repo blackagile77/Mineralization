@@ -517,8 +517,8 @@ def _ekstrak_legenda_dari_overlay_kh(rgba_arr, bounds=None, max_items: int = 5):
     px = rgba_arr[mask, :3].astype(np.float32)
     spread = np.max(px, axis=1) - np.min(px, axis=1)
     px_zona = px[spread > 18]
-    if px_zona.shape[0] < 20:
-        px_zona = px
+    if px_zona.shape[0] < 10:
+        return []
 
     q = np.clip(px_zona // 32, 0, 7).astype(np.int32)
     keys, counts = np.unique(q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2], return_counts=True)
@@ -536,7 +536,7 @@ def _ekstrak_legenda_dari_overlay_kh(rgba_arr, bounds=None, max_items: int = 5):
     for idx in order:
         if len(items) >= max_items:
             break
-        if (counts[idx] / total_px) < 0.015:
+        if (counts[idx] / total_px) < 0.012:
             continue
         k = int(keys[idx])
         qr, qg, qb = (k // 64) * 32 + 16, ((k % 64) // 8) * 32 + 16, (k % 8) * 32 + 16
@@ -650,7 +650,7 @@ def _plot_gdf_regulasi_berwarna(ax, gdf_reg, kode: str, bounds):
     try:
         gdf_clip = gdf_reg.cx[left:right, bottom:top]
         if gdf_clip.empty:
-            gdf_clip = gdf_reg
+            return []
     except Exception:
         gdf_clip = gdf_reg
 
@@ -663,6 +663,8 @@ def _plot_gdf_regulasi_berwarna(ax, gdf_reg, kode: str, bounds):
         vals = [v for v in gdf_clip[kol_aktif].dropna().astype(str).str.strip().unique() if v and v.lower() not in ("nan", "none", "-")]
         for i, val in enumerate(vals[:8]):
             sub = gdf_clip[gdf_clip[kol_aktif].astype(str).str.strip() == val]
+            if sub.empty:
+                continue
             warna = _warna_kelas_regulasi(kode, val, i)
             try:
                 sub.plot(ax=ax, facecolor=warna, edgecolor="#1f2937", linewidth=0.55, alpha=0.68, zorder=3)
@@ -673,29 +675,32 @@ def _plot_gdf_regulasi_berwarna(ax, gdf_reg, kode: str, bounds):
         warna = _warna_kelas_regulasi(kode, "", 0)
         try:
             gdf_clip.plot(ax=ax, facecolor=warna, edgecolor="#1f2937", linewidth=0.65, alpha=0.62, zorder=3)
+            legend_items.append({"kind": "patch", "color": warna, "label": "Zona Regulasi"})
         except Exception:
             pass
     return legend_items
 
 
 def _bangun_legenda_regulasi_sinkron(kode: str, web_status: str, ada_overlay_isi: bool, gdf_items: list, web_img=None, bounds=None):
+    # Hanya tampilkan layer/zona yang benar-benar ada/terlihat di main map
     if gdf_items:
         out = list(gdf_items[:6])
         out.append({"kind": "patch", "color": "#1565c0", "label": "Sumber: Layer Regulasi"})
         return out
-    if kode == "13" and web_status.startswith("live") and ada_overlay_isi and web_img is not None:
-        detected = _ekstrak_legenda_dari_overlay_kh(web_img, bounds=bounds, max_items=5)
-        if detected:
-            detected.append({"kind": "patch", "color": "#2e7d32", "label": "Status: Planologi Live"})
-            return detected
-    items = list(LEGENDA_REGULASI.get(kode, []))
-    if web_status.startswith("live") and ada_overlay_isi:
-        items.append({"kind": "patch", "color": "#2e7d32", "label": "Status: Planologi Live"})
-    elif web_status.startswith("live") and not ada_overlay_isi:
-        items.append({"kind": "patch", "color": "#f59e0b", "label": "Status: Live Kosong/Tutup"})
-    else:
-        items.append({"kind": "patch", "color": "#dc2626", "label": "Status: Web Offline"})
-    return items
+
+    if web_status.startswith("live") and ada_overlay_isi and web_img is not None:
+        if kode == "13":
+            detected = _ekstrak_legenda_dari_overlay_kh(web_img, bounds=bounds, max_items=5)
+        else:
+            detected = _ekstrak_legenda_dari_overlay_kh(web_img, bounds=None, max_items=4)
+        out = list(detected)
+        out.append({"kind": "patch", "color": "#2e7d32", "label": "Status: SIGAP Interaktif"})
+        return out
+
+    # Jika tidak ada layer yang terlihat di main map, jangan masukkan zona statis
+    if web_status.startswith("live") and not ada_overlay_isi:
+        return [{"kind": "patch", "color": "#f59e0b", "label": "Status: SIGAP Kosong"}]
+    return [{"kind": "patch", "color": "#dc2626", "label": "Status: SIGAP Offline"}]
 
 
 def fmt_id(val, dec=2):
@@ -1846,11 +1851,15 @@ def render_peta_pilihan(
             items_lain.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Kontur DEM"})
         elif is_regulasi:
             if ada_reg_lokal:
+                try:
+                    gdf_clip_leg = gdf_reg_lokal.cx[left:right, bottom:top]
+                except Exception:
+                    gdf_clip_leg = gdf_reg_lokal
                 kol_kandidat = ["keterangan", "namobj", "fungsi", "kawasan", "status", "remark", "jenis", "pola_ruang", "kelas"]
-                cols_lower = {str(c).lower(): c for c in gdf_reg_lokal.columns}
+                cols_lower = {str(c).lower(): c for c in gdf_clip_leg.columns}
                 kol_aktif = next((cols_lower[k] for k in kol_kandidat if k in cols_lower), None)
-                if kol_aktif:
-                    vals = [v for v in gdf_reg_lokal[kol_aktif].dropna().astype(str).str.strip().unique() if v and v.lower() not in ("nan", "none", "-")]
+                if kol_aktif and not gdf_clip_leg.empty:
+                    vals = [v for v in gdf_clip_leg[kol_aktif].dropna().astype(str).str.strip().unique() if v and v.lower() not in ("nan", "none", "-")]
                     gdf_leg_items = [{"kind": "patch", "color": _warna_kelas_regulasi(kode, v, i), "label": v[:34]} for i, v in enumerate(vals[:6])]
             items_lain = _bangun_legenda_regulasi_sinkron(kode, web_status, ada_overlay_isi, gdf_leg_items, web_img=web_img, bounds=bounds)
 
