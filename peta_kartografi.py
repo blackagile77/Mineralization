@@ -157,6 +157,10 @@ SIGAP_KWSHUTAN_MAPSERVER = os.environ.get(
     "SIGAP_KWSHUTAN_MAPSERVER",
     f"{PLANOLOGI_REST_BASE}/Peta_Interaktif_2026/KWSHUTAN_AR_250K/MapServer",
 ).rstrip("/")
+SIGAP_PPTPKH_MAPSERVER = os.environ.get(
+    "SIGAP_PPTPKH_MAPSERVER",
+    f"{PLANOLOGI_REST_BASE}/Peta_Interaktif_2026/PPTPKH_AR_250K_REV_IV/MapServer",
+).rstrip("/")
 SIGAP_TATAK_WMS_URL = os.environ.get(
     "SIGAP_TATAK_WMS_URL",
     "https://sigap.kehutanan.go.id/sigap-forge-geoserver-2026/tatak/wms",
@@ -189,6 +193,7 @@ ENDPOINT_WEB_REGULASI = {
         {"type": "wms", "url": os.environ.get("SIGAP_PIPPIB_WMS_URL", SIGAP_TATAK_WMS_URL), "layers": os.environ.get("SIGAP_PIPPIB_LAYERS", "tatak:pippib,pippib,PIPPIB")},
     ],
     "17": [
+        {"type": "arcgis_export", "url": SIGAP_PPTPKH_MAPSERVER, "layers": "show"},
         {"type": "arcgis_auto", "base": PLANOLOGI_REST_BASE, "keywords": ["pptpkh", "tora"]},
         {"type": "arcgis_export", "url": os.environ.get("SIGAP_PPTPKH_EXPORT_URL", ""), "layers": "show"},
         {"type": "wms", "url": os.environ.get("SIGAP_PPTPKH_WMS_URL", SIGAP_TATAK_WMS_URL), "layers": os.environ.get("SIGAP_PPTPKH_LAYERS", "tatak:pptpkh,pptpkh,PPTPKH")},
@@ -847,7 +852,12 @@ def _ada_data_survei(df_float=None, df_outcrop=None, df_recon=None, df_trap=None
 def _daftar_sumber_peta(kode, gdf_roi=None, tampilkan_polygon_shp=True, ada_survei=False, jaringan_osm=None, ada_reg_lokal=False):
     sumber = []
     if kode in KEY_MAP_REGULASI:
-        sumber.append("Layer Regulasi SHP/GeoJSON" if ada_reg_lokal else "Kemenhut SIGAP / KWSHUTAN")
+        if ada_reg_lokal:
+            sumber.append("Layer Regulasi SHP/GeoJSON")
+        elif kode == "17":
+            sumber.append("Kemenhut PPTPKH REV IV")
+        else:
+            sumber.append("Kemenhut SIGAP / KWSHUTAN")
         if kode == "18":
             sumber.append("ATR/BPN RTRW & GISTARU")
     else:
