@@ -90,6 +90,20 @@ WARNA_KAWASAN_HUTAN = {
     "apl": "#f5f5f5",
 }
 
+_REF_WARNA_KH = [
+    ("#2e7d32", "Hutan Lindung (HL)"),
+    ("#1b5e20", "Hutan Lindung (HL)"),
+    ("#8bc34a", "Hutan Produksi Terbatas (HPT)"),
+    ("#c0ca33", "Hutan Produksi (HP)"),
+    ("#cddc39", "Hutan Produksi Konversi (HPK)"),
+    ("#d4e157", "Hutan Produksi Konversi (HPK)"),
+    ("#fbc02d", "Zona Kawasan / APL Transisi"),
+    ("#ffeb3b", "Zona Kawasan / APL Transisi"),
+    ("#e53935", "Kawasan Khusus / KSA-KPA"),
+    ("#6a1b9a", "Kawasan Konservasi"),
+    ("#f5f5f5", "APL / Area Penggunaan Lain"),
+]
+
 PALET_REGULASI_LIST = {
     "13": ListedColormap(["#2e7d32", "#8bc34a", "#c0ca33", "#6a1b9a", "#f5f5f5"]),
     "14": ListedColormap(["#f5f5f5", "#e0e0e0", "#bcaaa4", "#90a4ae"]),
@@ -189,6 +203,7 @@ ENDPOINT_WEB_REGULASI = {
 _CACHE_WEB_REGULASI = {}
 _CACHE_WMS_CAPABILITIES = {}
 _CACHE_ARCGIS_DIR = {}
+_CACHE_IDENTIFY_KH = {}
 _TTL_WEB_DETIK = 6 * 3600
 
 _CACHE_ALAMAT_SHP = {}
@@ -212,6 +227,7 @@ def clear_cache_web_regulasi():
     _CACHE_WEB_REGULASI.clear()
     _CACHE_WMS_CAPABILITIES.clear()
     _CACHE_ARCGIS_DIR.clear()
+    _CACHE_IDENTIFY_KH.clear()
 
 
 def _normalize_bounds(bounds):
@@ -285,12 +301,11 @@ def _discover_arcgis_services(base_url: str, keywords, max_services: int = 4):
                 name = str(svc.get("name") or "").strip()
                 stype = str(svc.get("type") or "").strip()
                 if name and stype in ("MapServer", "ImageServer"):
-                    svc_name = name if name.startswith(cur.split("/services/")[-1]) else name
                     if cur == clean_base:
-                        services.append(f"{clean_base}/{svc_name}/{stype}")
+                        services.append(f"{clean_base}/{name}/{stype}")
                     else:
                         prefix = cur.split("/services/", 1)[-1].strip("/")
-                        full_name = svc_name if svc_name.startswith(prefix + "/") else f"{prefix}/{svc_name}"
+                        full_name = name if name.startswith(prefix + "/") else f"{prefix}/{name}"
                         services.append(f"{clean_base}/{full_name}/{stype}")
             for folder in (data.get("folders") or [])[:12]:
                 f_clean = str(folder).strip("/")
@@ -351,11 +366,10 @@ def _build_arcgis_export_urls(base_url: str, bbox_str: str, width: int, height: 
     export_base = clean if clean.endswith(("/export", "/exportImage")) else (
         f"{clean}/exportImage" if clean.endswith("/ImageServer") else f"{clean}/export"
     )
-    variants = []
     layer_opts = [layers_cfg] if layers_cfg else ["show"]
     if not clean.endswith("/ImageServer"):
-        layer_opts.extend(["show", "show:0", ""])
-        layer_opts = list(dict.fromkeys(layer_opts))
+        layer_opts = list(dict.fromkeys([*layer_opts, "show", "show:0", ""]))
+    urls = []
     for lyr in layer_opts:
         params = {
             "bbox": bbox_str,
@@ -369,8 +383,8 @@ def _build_arcgis_export_urls(base_url: str, bbox_str: str, width: int, height: 
         if lyr:
             params["layers"] = lyr
         sep = "&" if "?" in export_base else "?"
-        variants.append(f"{export_base}{sep}{urllib.parse.urlencode(params)}")
-    return variants
+        urls.append(f"{export_base}{sep}{urllib.parse.urlencode(params)}")
+    return urls
 
 
 def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int = 900, ttl_detik: int = _TTL_WEB_DETIK):
@@ -444,6 +458,106 @@ def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int 
     status_err = f"unavailable:{last_err}"
     _CACHE_WEB_REGULASI[key] = {"ts": now, "img": None, "status": status_err}
     return None, status_err
+
+
+def _rgb_to_hex(rgb):
+    r, g, b = [int(np.clip(v, 0, 255)) for v in rgb[:3]]
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _identify_label_kh_ringan(bounds, ttl_detik: int = _TTL_WEB_DETIK):
+    left, right, bottom, top = _normalize_bounds(bounds)
+    cx, cy = 0.5 * (left + right), 0.5 * (bottom + top)
+    key = f"id_kh_{round(cx, 3)}_{round(cy, 3)}"
+    now = time.time()
+    cached = _CACHE_IDENTIFY_KH.get(key)
+    if cached and (now - cached["ts"]) < ttl_detik:
+        return cached["labels"]
+
+    params = {
+        "f": "json",
+        "geometry": f"{cx},{cy}",
+        "geometryType": "esriGeometryPoint",
+        "sr": "4326",
+        "layers": "all",
+        "tolerance": "3",
+        "mapExtent": f"{left},{bottom},{right},{top}",
+        "imageDisplay": "800,600,96",
+        "returnGeometry": "false",
+    }
+    url = f"{SIGAP_KWSHUTAN_MAPSERVER}/identify?{urllib.parse.urlencode(params)}"
+    labels = []
+    for insecure in (False, True):
+        try:
+            data = _fetch_json_aman(url, timeout=4.5, allow_insecure_ssl=insecure, referer=SIGAP_KWSHUTAN_MAPSERVER)
+            results = (data or {}).get("results") or []
+            for res in results[:6]:
+                attrs = res.get("attributes") or {}
+                for k_attr in ("FUNGSI", "KAWASAN", "REMARK", "NAMOBJ", "KET", "KETERANGAN", "STATUS"):
+                    for ak, av in attrs.items():
+                        if k_attr in str(ak).upper() and av:
+                            txt = str(av).strip()
+                            if txt and txt not in labels:
+                                labels.append(txt)
+            break
+        except Exception:
+            continue
+    _CACHE_IDENTIFY_KH[key] = {"ts": now, "labels": labels}
+    return labels
+
+
+def _ekstrak_legenda_dari_overlay_kh(rgba_arr, bounds=None, max_items: int = 5):
+    if rgba_arr is None or not isinstance(rgba_arr, np.ndarray) or rgba_arr.ndim != 3 or rgba_arr.shape[2] < 4:
+        return []
+    alpha = rgba_arr[:, :, 3]
+    mask = alpha > 40
+    if not np.any(mask):
+        return []
+
+    px = rgba_arr[mask, :3].astype(np.float32)
+    spread = np.max(px, axis=1) - np.min(px, axis=1)
+    px_zona = px[spread > 18]
+    if px_zona.shape[0] < 20:
+        px_zona = px
+
+    q = np.clip(px_zona // 32, 0, 7).astype(np.int32)
+    keys, counts = np.unique(q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2], return_counts=True)
+    order = np.argsort(-counts)
+
+    ref_rgb = np.array(
+        [[int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16)] for h, _ in _REF_WARNA_KH],
+        dtype=np.float32,
+    )
+    id_labels = _identify_label_kh_ringan(bounds) if bounds is not None else []
+
+    items = []
+    seen_labels = set()
+    total_px = max(float(px_zona.shape[0]), 1.0)
+    for idx in order:
+        if len(items) >= max_items:
+            break
+        if (counts[idx] / total_px) < 0.015:
+            continue
+        k = int(keys[idx])
+        qr, qg, qb = (k // 64) * 32 + 16, ((k % 64) // 8) * 32 + 16, (k % 8) * 32 + 16
+        rgb_vec = np.array([qr, qg, qb], dtype=np.float32)
+        dists = np.linalg.norm(ref_rgb - rgb_vec, axis=1)
+        best_i = int(np.argmin(dists))
+        ref_hex, ref_label = _REF_WARNA_KH[best_i]
+        hex_aktual = _rgb_to_hex(rgb_vec) if dists[best_i] > 55 else ref_hex
+
+        if dists[best_i] <= 95:
+            label_final = ref_label
+        elif len(items) < len(id_labels):
+            label_final = id_labels[len(items)][:34]
+        else:
+            label_final = f"Zona KH ({hex_aktual.upper()})"
+
+        if label_final in seen_labels:
+            continue
+        seen_labels.add(label_final)
+        items.append({"kind": "patch", "color": hex_aktual, "label": label_final})
+    return items
 
 
 def _siapkan_gdf_4326(gdf):
@@ -564,11 +678,16 @@ def _plot_gdf_regulasi_berwarna(ax, gdf_reg, kode: str, bounds):
     return legend_items
 
 
-def _bangun_legenda_regulasi_sinkron(kode: str, web_status: str, ada_overlay_isi: bool, gdf_items: list):
+def _bangun_legenda_regulasi_sinkron(kode: str, web_status: str, ada_overlay_isi: bool, gdf_items: list, web_img=None, bounds=None):
     if gdf_items:
         out = list(gdf_items[:6])
         out.append({"kind": "patch", "color": "#1565c0", "label": "Sumber: Layer Regulasi"})
         return out
+    if kode == "13" and web_status.startswith("live") and ada_overlay_isi and web_img is not None:
+        detected = _ekstrak_legenda_dari_overlay_kh(web_img, bounds=bounds, max_items=5)
+        if detected:
+            detected.append({"kind": "patch", "color": "#2e7d32", "label": "Status: Planologi Live"})
+            return detected
     items = list(LEGENDA_REGULASI.get(kode, []))
     if web_status.startswith("live") and ada_overlay_isi:
         items.append({"kind": "patch", "color": "#2e7d32", "label": "Status: Planologi Live"})
@@ -1733,7 +1852,7 @@ def render_peta_pilihan(
                 if kol_aktif:
                     vals = [v for v in gdf_reg_lokal[kol_aktif].dropna().astype(str).str.strip().unique() if v and v.lower() not in ("nan", "none", "-")]
                     gdf_leg_items = [{"kind": "patch", "color": _warna_kelas_regulasi(kode, v, i), "label": v[:34]} for i, v in enumerate(vals[:6])]
-            items_lain = _bangun_legenda_regulasi_sinkron(kode, web_status, ada_overlay_isi, gdf_leg_items)
+            items_lain = _bangun_legenda_regulasi_sinkron(kode, web_status, ada_overlay_isi, gdf_leg_items, web_img=web_img, bounds=bounds)
 
         items_lain.extend(_kumpulkan_items_overlay_aktif(gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, jaringan_alur_dem, jaringan_osm, jalur_lacak, tampilkan_target=tampilkan_target, mode_bintang=False, tampilkan_polygon_shp=tampilkan_polygon_shp, include_lineaments=(kode in ("2", "3", "5") and bool(lineaments)), lineament_label="Kelurusan Sesar"))
         _susun_layout_svg_style(fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul, _plot_lain, items_lain, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm, ada_reg_lokal=ada_reg_lokal)
