@@ -3,7 +3,10 @@ import io
 import json
 import math
 import os
+import shutil
 import ssl
+import subprocess
+import tempfile
 import time
 import zipfile
 import textwrap
@@ -27,6 +30,12 @@ try:
     import geopandas as gpd
 except Exception:
     gpd = None
+
+try:
+    from osgeo import gdal as _gdal, osr as _osr
+except Exception:
+    _gdal = None
+    _osr = None
 
 
 DAFTAR_PILIHAN_PETA = [
@@ -227,6 +236,11 @@ _LABEL_KAB_GORONTALO = [
     (123.25, 0.72, "BONE BOLANGO"),
 ]
 
+_WKT_WGS84 = (
+    'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],'
+    'PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]'
+)
+
 
 def clear_cache_web_regulasi():
     _CACHE_WEB_REGULASI.clear()
@@ -240,6 +254,108 @@ def _normalize_bounds(bounds):
         return float(bounds.left), float(bounds.right), float(bounds.bottom), float(bounds.top)
     left, right, bottom, top = [float(x) for x in bounds]
     return left, right, bottom, top
+
+
+def _compute_main_map_bounds(view_bounds, main_rect=(0.072, 0.062, 0.702, 0.876)):
+    vx0, vx1, vy0, vy1 = _normalize_bounds(view_bounds)
+    # Di _susun_layout_svg_style, ax_main memakai aspect="auto" sehingga bbox penuhnya
+    # terpetakan langsung ke main_rect.
+    return vx0, vx1, vy0, vy1
+
+
+def _build_pgw_text(bounds, width_px, height_px):
+    left, right, bottom, top = _normalize_bounds(bounds)
+    px_w = (right - left) / max(float(width_px), 1.0)
+    px_h = -abs(top - bottom) / max(float(height_px), 1.0)
+    cx = left + 0.5 * px_w
+    cy = top + 0.5 * px_h
+    return "\n".join([
+        f"{px_w:.12f}",
+        "0.000000000000",
+        "0.000000000000",
+        f"{px_h:.12f}",
+        f"{cx:.12f}",
+        f"{cy:.12f}",
+    ]) + "\n"
+
+
+def _build_pam_aux_xml(bounds, nama_proyek="", kode_peta="", epsg="EPSG:4326"):
+    left, right, bottom, top = _normalize_bounds(bounds)
+    return (
+        "<PAMDataset>\n"
+        f'  <SRS dataAxisMapping="enu">{_WKT_WGS84}</SRS>\n'
+        '  <Metadata domain="GEOREFERENCE">\n'
+        f'    <MDI key="CRS">{epsg}</MDI>\n'
+        f'    <MDI key="PROYEK">{nama_proyek}</MDI>\n'
+        f'    <MDI key="KODE_PETA">{kode_peta}</MDI>\n'
+        f'    <MDI key="BBOX_WGS84">{left:.8f},{bottom:.8f},{right:.8f},{top:.8f}</MDI>\n'
+        "  </Metadata>\n"
+        "</PAMDataset>\n"
+    )
+
+
+def _tanam_georef_pdf(pdf_bytes, bounds, nama_proyek="", kode_peta="", dpi=300):
+    """Mencoba menanamkan referensi spasial (GeoPDF) menggunakan GDAL jika tersedia.
+
+    Jika binary GDAL / driver PDF tidak tersedia di lingkungan host, mengembalikan
+    `pdf_bytes` asli tanpa memicu error.
+    """
+    if not pdf_bytes:
+        return pdf_bytes
+    left, right, bottom, top = _normalize_bounds(bounds)
+    gdal_translate_bin = shutil.which("gdal_translate")
+
+    with tempfile.TemporaryDirectory(prefix="geopdf_") as tmpdir:
+        in_pdf = os.path.join(tmpdir, "input_map.pdf")
+        out_pdf = os.path.join(tmpdir, "geo_map.pdf")
+        with open(in_pdf, "wb") as f:
+            f.write(pdf_bytes)
+
+        # 1. Coba via GDAL CLI (jika driver PDF aktif di build GDAL)
+        if gdal_translate_bin:
+            cmd = [
+                gdal_translate_bin,
+                "-of", "PDF",
+                "-a_srs", "EPSG:4326",
+                "-a_ullr", str(left), str(top), str(right), str(bottom),
+                "-co", f"DPI={int(max(dpi, 72))}",
+                "-co", f"TITLE={nama_proyek or 'Peta Kartografi'}",
+                "-co", f"SUBJECT=Peta {kode_peta}".strip(),
+                in_pdf,
+                out_pdf,
+            ]
+            try:
+                proc = subprocess.run(cmd, capture_output=True, timeout=20, check=False)
+                if proc.returncode == 0 and os.path.exists(out_pdf) and os.path.getsize(out_pdf) > 0:
+                    with open(out_pdf, "rb") as f:
+                        return f.read()
+            except Exception:
+                pass
+
+        # 2. Coba via Python osgeo.gdal (bila driver PDF tersedia)
+        if _gdal is not None and _osr is not None:
+            try:
+                drv = _gdal.GetDriverByName("PDF")
+                if drv is not None:
+                    srs = _osr.SpatialReference()
+                    srs.ImportFromEPSG(4326)
+                    opts = _gdal.TranslateOptions(
+                        format="PDF",
+                        outputSRS=srs.ExportToWkt(),
+                        outputBounds=[left, bottom, right, top],
+                        creationOptions=[f"DPI={int(max(dpi, 72))}"],
+                    )
+                    ds = _gdal.Translate(out_pdf, in_pdf, options=opts)
+                    if ds is not None:
+                        ds.FlushCache()
+                        ds = None
+                        if os.path.exists(out_pdf) and os.path.getsize(out_pdf) > 0:
+                            with open(out_pdf, "rb") as f:
+                                return f.read()
+            except Exception:
+                pass
+
+    return pdf_bytes
 
 
 def _fetch_bytes_aman(url: str, timeout: float = 8.0, allow_insecure_ssl: bool = False, referer: str = ""):
@@ -1955,10 +2071,16 @@ def render_peta_pilihan(
         _susun_layout_svg_style(fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul, _plot_lain, items_lain, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm, ada_reg_lokal=ada_reg_lokal)
 
     buf = io.BytesIO()
-    fig.savefig(buf, format=format_file, dpi=dpi, facecolor="white")
+    fmt_clean = (format_file or "png").lower()
+    fig.savefig(buf, format=fmt_clean, dpi=dpi, facecolor="white")
     plt.close(fig)
     buf.seek(0)
-    return buf.getvalue()
+    raw_bytes = buf.getvalue()
+
+    if fmt_clean == "pdf":
+        main_bounds = _compute_main_map_bounds(bounds)
+        return _tanam_georef_pdf(raw_bytes, main_bounds, nama_proyek=nama_proyek, kode_peta=kode, dpi=dpi)
+    return raw_bytes
 
 
 def filter_stasiun_ke_penampang(stasiun_list, p_awal, p_akhir, sektor_target=None, max_koridor_deg=0.0045):
@@ -2077,10 +2199,16 @@ def ekspor_semua_peta_zip(
 ):
     alamat_zip = _resolve_alamat_otomatis_shp(nama_proyek, bounds, gdf_roi=gdf_roi, alamat_lengkap=alamat_lengkap or teks_wilayah)
     penulis_bersih = _normalisasi_digambar_oleh(digambar_oleh)
+    main_bounds = _compute_main_map_bounds(bounds)
+    fig_w_px = int(round(16.0 * dpi))
+    fig_h_px = int(round(9.8 * dpi))
+    pgw_text = _build_pgw_text(main_bounds, fig_w_px, fig_h_px)
+
     zip_buf = io.BytesIO()
     prefix_proyek = nama_proyek.replace(" ", "_")
     with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for idx_peta, item_peta in enumerate(DAFTAR_PILIHAN_PETA, start=1):
+            kode_peta = item_peta.split()[0].rstrip(".")
             png_bytes = render_peta_pilihan(
                 item_peta, nama_proyek, bounds, rasters,
                 df_float=df_float, df_outcrop=df_outcrop, df_recon=df_recon, df_trap=df_trap,
@@ -2095,6 +2223,10 @@ def ekspor_semua_peta_zip(
                 layers_vektor=layers_vektor,
             )
             slug = item_peta.split(".")[0].strip().replace(" ", "_").replace("/", "-")
-            zf.writestr(f"{prefix_proyek}_{idx_peta:02d}_{slug}.png", png_bytes)
+            base_name = f"{prefix_proyek}_{idx_peta:02d}_{slug}"
+            zf.writestr(f"{base_name}.png", png_bytes)
+            zf.writestr(f"{base_name}.pgw", pgw_text)
+            zf.writestr(f"{base_name}.prj", _WKT_WGS84 + "\n")
+            zf.writestr(f"{base_name}.png.aux.xml", _build_pam_aux_xml(main_bounds, nama_proyek=nama_proyek, kode_peta=kode_peta))
     zip_buf.seek(0)
     return zip_buf.getvalue()
