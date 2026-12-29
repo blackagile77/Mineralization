@@ -517,7 +517,6 @@ def _ekstrak_legenda_dari_overlay_kh(rgba_arr, bounds=None, kode: str = "13", ma
     px_all = rgba_arr[mask, :3].astype(np.float32)
     total_all = max(float(px_all.shape[0]), 1.0)
 
-    # Deteksi APL putih yang benar-benar ter-render di main map
     white_mask = (px_all[:, 0] >= 238) & (px_all[:, 1] >= 238) & (px_all[:, 2] >= 238)
     white_ratio = float(np.count_nonzero(white_mask)) / total_all
 
@@ -565,7 +564,6 @@ def _ekstrak_legenda_dari_overlay_kh(rgba_arr, bounds=None, kode: str = "13", ma
             seen_labels.add(label_final)
             items.append({"kind": "patch", "color": hex_aktual, "label": label_final})
 
-    # Masukkan APL putih hanya jika benar-benar tampak di main map
     if kode in ("13", "14") and white_ratio >= 0.015 and len(items) < max_items:
         lbl_apl = "APL / Area Penggunaan Lain" if kode == "13" else "APL / Area Sekitar"
         if lbl_apl not in seen_labels:
@@ -677,7 +675,7 @@ def _plot_gdf_regulasi_berwarna(ax, gdf_reg, kode: str, bounds):
     legend_items = []
     if kol_aktif:
         vals = [v for v in gdf_clip[kol_aktif].dropna().astype(str).str.strip().unique() if v and v.lower() not in ("nan", "none", "-")]
-        for i, val in enumerate(vals[:8]):
+        for i, val in enumerate(vals[:7]):
             sub = gdf_clip[gdf_clip[kol_aktif].astype(str).str.strip() == val]
             if sub.empty:
                 continue
@@ -699,15 +697,11 @@ def _plot_gdf_regulasi_berwarna(ax, gdf_reg, kode: str, bounds):
 
 def _bangun_legenda_regulasi_sinkron(kode: str, web_status: str, ada_overlay_isi: bool, gdf_items: list, web_img=None, bounds=None):
     if gdf_items:
-        out = list(gdf_items[:6])
-        out.append({"kind": "patch", "color": "#1565c0", "label": "Sumber: Layer Regulasi"})
-        return out
+        return list(gdf_items[:6])
 
     if web_status.startswith("live") and ada_overlay_isi and web_img is not None:
         detected = _ekstrak_legenda_dari_overlay_kh(web_img, bounds=bounds, kode=kode, max_items=5)
-        out = list(detected)
-        out.append({"kind": "patch", "color": "#2e7d32", "label": "Status: SIGAP Interaktif"})
-        return out
+        return list(detected)
 
     if web_status.startswith("live") and not ada_overlay_isi:
         return [{"kind": "patch", "color": "#f59e0b", "label": "Status: SIGAP Kosong"}]
@@ -849,31 +843,41 @@ def _ada_data_survei(df_float=None, df_outcrop=None, df_recon=None, df_trap=None
 
 
 def _daftar_sumber_peta(kode, gdf_roi=None, tampilkan_polygon_shp=True, ada_survei=False, jaringan_osm=None, ada_reg_lokal=False):
+    sumber = []
     if kode in KEY_MAP_REGULASI:
-        sumber = [
-            "Layer Regulasi Lokal" if ada_reg_lokal else "Planologi KWSHUTAN_AR_250K",
-            "BIG RBI & DEMNAS",
-            "Esri World Imagery",
-        ]
+        sumber.append("Layer Regulasi SHP/GeoJSON" if ada_reg_lokal else "Kemenhut SIGAP / KWSHUTAN")
         if kode == "18":
-            sumber.insert(1, "ATR/BPN RTRW & GISTARU")
+            sumber.append("ATR/BPN RTRW & GISTARU")
     else:
-        sumber = [
-            "BIG RBI & DEMNAS", "ESA Sentinel-1 SAR (GEE)", "ESA Sentinel-2 MSI (GEE)",
-            "USGS Landsat 8/9 OLI-TIRS", "Esri World Imagery",
-        ]
         if kode in ("3", "4"):
-            sumber.insert(1, "ESDM Geologi Indonesia")
-        elif kode == "10":
-            sumber.append("ISRIC SoilGrids")
+            sumber.append("ESDM Geologi Indonesia")
+
+    sumber.extend([
+        "BIG RBI & DEMNAS",
+        "ESA Sentinel-1 SAR (GEE)",
+        "ESA Sentinel-2 MSI (GEE)",
+        "USGS Landsat 8/9 OLI-TIRS",
+        "Esri World Imagery",
+    ])
+    if kode == "10":
+        sumber.append("ISRIC SoilGrids")
 
     if jaringan_osm and (jaringan_osm.get("jalan_utama_lon") or jaringan_osm.get("jalan_lokal_lon") or jaringan_osm.get("jalan_lon")):
         sumber.append("OpenStreetMap (OSM)")
     if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
-        sumber.append("Polygon SHP Proyek")
+        sumber.append("Polygon SHP Tapak Proyek")
     if ada_survei:
         sumber.append("Survei Lapangan (GPS/Sampel)")
-    return sumber[:7]
+
+    # Deduplikasi sambil menjaga urutan & batas maksimal 9 sumber profesional
+    out = []
+    seen = set()
+    for s in sumber:
+        st = " ".join(str(s or "").split()).strip()
+        if st and st.lower() not in seen:
+            seen.add(st.lower())
+            out.append(st)
+    return out[:9]
 
 
 def _ekstrak_rings_geojson(geom):
@@ -1137,54 +1141,52 @@ def _fit_text_in_box(
     ax.text(x, y, "\n".join(best_lines), fontsize=best_fs, fontweight=fontweight, color=color, ha=ha, va=va, linespacing=linespacing, clip_on=True)
 
 
-def _gambar_digambar_oleh_adaptif(fig, ax_foot, nama_penulis, y_center=0.36, box_h_axes=0.66):
+def _gambar_digambar_oleh_adaptif(fig, ax_foot, nama_penulis, y_center=0.50, box_h_axes=0.80, target_fontsize=7.6):
     bersih = _normalisasi_digambar_oleh(nama_penulis)
     ax_pos = ax_foot.get_position()
     fig_w, fig_h = fig.get_size_inches()
-    box_w_px = max(ax_pos.width * 0.96 * fig_w * fig.dpi, 12.0)
-    box_h_px = max(ax_pos.height * box_h_axes * fig_h * fig.dpi, 10.0)
+    box_w_px = max(ax_pos.width * 0.94 * fig_w * fig.dpi, 12.0)
     renderer = _get_renderer(fig)
-    n = len(bersih)
-    max_fs, min_fs = (11.5, 7.6) if n <= 8 else (10.4, 6.8) if n <= 13 else (9.2, 6.0) if n <= 20 else (8.0, 5.2) if n <= 28 else (7.0, 4.6)
-    candidates = [[bersih]] if n <= 24 else []
-    wrapped_2 = textwrap.wrap(bersih, width=max(12, min(22, int(math.ceil(n / 1.7)))), break_long_words=True)
-    if len(wrapped_2) >= 2:
-        l2 = " ".join(wrapped_2[1:])
-        candidates.append([wrapped_2[0], l2[:25].rstrip() + "…" if len(l2) > 26 else l2])
-    if [bersih] not in candidates:
-        candidates.append([bersih])
-    best_str, best_fs = bersih, min_fs
-    for lines in candidates:
-        txt_cand = "\n".join(lines)
-        ls = 1.02 if len(lines) == 2 else 1.0
-        for fs in np.linspace(max_fs, min_fs, int(max((max_fs - min_fs) * 5 + 1, 2))):
-            if renderer is not None:
-                t_tmp = ax_foot.text(0.5, y_center, txt_cand, fontsize=fs, fontweight="bold", fontfamily="DejaVu Sans", ha="center", va="center", linespacing=ls, alpha=0.0, clip_on=False)
-                bb = t_tmp.get_window_extent(renderer=renderer)
-                t_tmp.remove()
-                if bb.width <= box_w_px * 1.06 and bb.height <= box_h_px * 1.08:
-                    best_str, best_fs = txt_cand, float(fs)
-                    break
-        else:
-            continue
-        break
-    ax_foot.text(0.5, y_center, best_str, fontsize=best_fs, fontweight="bold", fontfamily="DejaVu Sans", color="#0f172a", ha="center", va="center", linespacing=(1.02 if "\n" in best_str else 1.0), clip_on=True)
+    fs = float(target_fontsize)
+    teks_tampil = bersih
+    if renderer is not None:
+        t_tmp = ax_foot.text(0.5, y_center, bersih, fontsize=fs, fontweight="bold", fontfamily="DejaVu Sans", ha="center", va="center", alpha=0.0, clip_on=False)
+        bb = t_tmp.get_window_extent(renderer=renderer)
+        t_tmp.remove()
+        if bb.width > box_w_px and len(bersih) > 8:
+            teks_tampil = bersih[: max(8, int(len(bersih) * (box_w_px / max(bb.width, 1.0))))].rstrip() + "…"
+    ax_foot.text(0.5, y_center, teks_tampil, fontsize=fs, fontweight="bold", fontfamily="DejaVu Sans", color="#0f172a", ha="center", va="center", clip_on=True)
 
 
 def _gambar_daftar_sumber_satu_baris(ax_src, items):
     ax_src.set_xlim(0, 1)
     ax_src.set_ylim(0, 1)
-    ax_src.text(0.045, 0.945, "SUMBER PETA", fontsize=7.6, fontweight="bold", fontfamily="DejaVu Sans", va="top", ha="left", color="#0f172a", clip_on=True)
-    bersih = [" ".join(str(s).split()).strip() for s in (items or []) if str(s or "").strip()]
+    ax_src.text(0.035, 0.96, "SUMBER PETA", fontsize=7.6, fontweight="bold", fontfamily="DejaVu Sans", va="top", ha="left", color="#0f172a", clip_on=True)
+    bersih = [" ".join(str(s).split()).strip() for s in (items or []) if str(s or "").strip()][:9]
     if not bersih:
         return
-    step = 0.74 / max(len(bersih), 1)
-    fs = 7.0 if len(bersih) <= 5 else (6.5 if len(bersih) <= 6 else 6.1)
-    for i, nama in enumerate(bersih):
-        teks = f"{i + 1}. {nama}"
-        if len(teks) > 36:
-            teks = teks[:35].rstrip() + "…"
-        ax_src.text(0.045, 0.79 - (i + 0.45) * step, teks, fontsize=fs, fontweight="medium", fontfamily="DejaVu Sans", va="center", ha="left", color="#0f172a", clip_on=True)
+
+    # Bagi menjadi 2 kolom (kiri & kanan) agar muat hingga 9 sumber secara profesional
+    half = (len(bersih) + 1) // 2
+    col_left = bersih[:half]
+    col_right = bersih[half:]
+
+    ax_src.plot([0.505, 0.505], [0.05, 0.85], color="#cbd5e1", lw=0.65, zorder=2)
+
+    def _draw_col(col_items, x_start, max_chars):
+        n_rows = max(len(col_items), 1)
+        step = 0.78 / max(n_rows, 5)
+        fs = 5.9 if len(bersih) >= 8 else 6.3
+        for idx, nama in enumerate(col_items):
+            num = idx + 1 if x_start < 0.5 else half + idx + 1
+            teks = f"{num}. {nama}"
+            if len(teks) > max_chars:
+                teks = teks[: max_chars - 1].rstrip() + "…"
+            y_pos = 0.81 - (idx + 0.45) * step
+            ax_src.text(x_start, y_pos, teks, fontsize=fs, fontweight="medium", fontfamily="DejaVu Sans", va="center", ha="left", color="#0f172a", clip_on=True)
+
+    _draw_col(col_left, 0.030, 23)
+    _draw_col(col_right, 0.525, 22)
 
 
 def _render_metadata_blocks(fig, ax, blocks, pad_x=0.04, top_y=0.96, bot_y=0.04, gap=0.025):
@@ -1399,22 +1401,23 @@ def _gambar_legenda_manual(ax, legend_items, colorbar_spec=None):
         top_y, bot_y = 0.87, 0.03
     if not items:
         return
-    shown = items[: (7 if has_cbar else 10)]
+    max_shown = 8 if has_cbar else 11
+    shown = items[:max_shown]
     step = max(top_y - bot_y, 0.12) / max(len(shown), 1)
-    fs = 7.3 if len(shown) <= 6 else (6.7 if len(shown) <= 8 else 6.2)
+    fs = 7.3 if len(shown) <= 6 else (6.6 if len(shown) <= 8 else (6.0 if len(shown) <= 10 else 5.6))
     for i, item in enumerate(shown):
         y = top_y - (i + 0.5) * step
         kind, color = item.get("kind", "patch"), item.get("color", "#3b78b8")
         edgecolor = item.get("edgecolor", "#0f172a")
         label = " ".join(str(item.get("label", "")).split()).strip()
         if kind == "star":
-            ax.scatter([0.105], [y], marker="*", s=90, facecolor=color, edgecolor=edgecolor, lw=0.65, zorder=5)
+            ax.scatter([0.105], [y], marker="*", s=86, facecolor=color, edgecolor=edgecolor, lw=0.65, zorder=5)
         elif kind == "line":
             ax.plot([0.045, 0.165], [y, y], color=color, lw=2.0, linestyle=item.get("linestyle", "-"), zorder=5)
         elif kind == "marker":
-            ax.scatter([0.105], [y], marker=item.get("marker", "^"), s=50, facecolor=color, edgecolor=edgecolor, lw=0.65, zorder=5)
+            ax.scatter([0.105], [y], marker=item.get("marker", "^"), s=48, facecolor=color, edgecolor=edgecolor, lw=0.65, zorder=5)
         else:
-            sym_h = min(0.064, step * 0.58)
+            sym_h = min(0.062, step * 0.62)
             ax.add_patch(Rectangle((0.045, y - sym_h * 0.5), 0.12, sym_h, facecolor=color, edgecolor=edgecolor, lw=0.75))
         ax.text(0.195, y, label, fontsize=fs, fontweight="medium", fontfamily="DejaVu Sans", va="center", ha="left", color="#0f172a", clip_on=True)
 
@@ -1617,7 +1620,6 @@ def _susun_layout_svg_style(
         inset_labels=inset_labels, tampilkan_polygon_shp=tampilkan_polygon_shp,
     )
 
-    # Ruang Keterangan diperluas ke bawah; kotak DIGAMBAR OLEH diperkecil sedikit
     ax_leg = fig.add_axes([rx, 0.244, rw, 0.174])
     _gambar_legenda_manual(ax_leg, legend_items, colorbar_spec=colorbar_spec)
 
@@ -1628,16 +1630,16 @@ def _susun_layout_svg_style(
     else:
         daftar_sumber = _daftar_sumber_peta(kode_peta, gdf_roi=gdf_roi, tampilkan_polygon_shp=tampilkan_polygon_shp, ada_survei=ada_survei, jaringan_osm=jaringan_osm, ada_reg_lokal=ada_reg_lokal)
 
-    ax_src = fig.add_axes([rx, 0.110, rw, 0.134])
+    # Kotak DIGAMBAR OLEH diperkecil tingginya (0.036); SUMBER PETA diperluas (0.146) untuk 2 kolom (hingga 9 item)
+    ax_src = fig.add_axes([rx, 0.098, rw, 0.146])
     _style_panel_box(ax_src, lw=1.3)
     _gambar_daftar_sumber_satu_baris(ax_src, daftar_sumber)
 
-    ax_foot = fig.add_axes([rx, 0.062, rw, 0.048])
+    ax_foot = fig.add_axes([rx, 0.062, rw, 0.036])
     _style_panel_box(ax_foot, lw=1.3)
     ax_foot.set_xlim(0, 1)
     ax_foot.set_ylim(0, 1)
-    ax_foot.text(0.5, 0.94, "DIGAMBAR OLEH", fontsize=4.6, fontweight="bold", fontfamily="DejaVu Sans", color="#64748b", ha="center", va="top", clip_on=True)
-    _gambar_digambar_oleh_adaptif(fig, ax_foot, penulis_bersih, y_center=0.38, box_h_axes=0.66)
+    _gambar_digambar_oleh_adaptif(fig, ax_foot, penulis_bersih, y_center=0.52, box_h_axes=0.82, target_fontsize=7.6)
 
 
 def _kumpulkan_items_overlay_aktif(
@@ -1647,6 +1649,8 @@ def _kumpulkan_items_overlay_aktif(
     include_lineaments=False, lineament_label="Lineaments / Struktur",
 ):
     items = []
+    if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
+        items.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Batas SHP"})
     if tampilkan_target:
         has_float = df_float is not None and not getattr(df_float, "empty", True)
         if mode_bintang:
@@ -1675,8 +1679,6 @@ def _kumpulkan_items_overlay_aktif(
             items.append({"kind": "line", "color": "#f59e0b", "linestyle": "--", "label": "Jalan Lokal OSM"})
     if jalur_lacak:
         items.append({"kind": "line", "color": "#e040fb", "linestyle": "-", "label": "Jalur Survei"})
-    if tampilkan_polygon_shp and gdf_roi is not None and not getattr(gdf_roi, "empty", True):
-        items.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Batas SHP"})
     return items
 
 
@@ -1716,9 +1718,9 @@ def render_peta_pilihan(
     ada_reg_lokal = gdf_reg_lokal is not None and not getattr(gdf_reg_lokal, "empty", True)
 
     if isinstance(sumber_peta, (list, tuple)):
-        sumber_list = list(sumber_peta)
+        sumber_list = list(sumber_peta)[:9]
     elif isinstance(sumber_peta, str) and sumber_peta.strip():
-        sumber_list = [ln.strip() for ln in sumber_peta.splitlines() if ln.strip()]
+        sumber_list = [ln.strip() for ln in sumber_peta.splitlines() if ln.strip()][:9]
     else:
         sumber_list = _daftar_sumber_peta(kode, gdf_roi=gdf_roi_4326, tampilkan_polygon_shp=tampilkan_polygon_shp, ada_survei=ada_survei, jaringan_osm=jaringan_osm, ada_reg_lokal=ada_reg_lokal)
 
@@ -1752,9 +1754,10 @@ def render_peta_pilihan(
                 sm.set_array([])
                 cax = fig.add_axes([px + col_w + pos.width * 0.008, py, pos.width * 0.016, row_h])
                 plt.colorbar(sm, cax=cax).ax.tick_params(labelsize=5.4)
-        items_4 = [{"kind": "star", "color": "#dc2626", "label": "Target Emas"}, {"kind": "patch", "color": "#f59e0b", "label": "4 Zona Raster (a–d)"}]
+        items_4 = []
         if tampilkan_polygon_shp and gdf_roi_4326 is not None:
             items_4.append({"kind": "line", "color": "#111827", "linestyle": "-", "label": "Batas SHP"})
+        items_4.extend([{"kind": "star", "color": "#dc2626", "label": "Target Emas"}, {"kind": "patch", "color": "#f59e0b", "label": "4 Zona Raster (a–d)"}])
         _susun_layout_svg_style(fig, bounds, f"{nama_peta_final} — {nama_proyek}", subjudul, _plot_4_panel_grid, items_4, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm, skip_main_graticule=True, ada_reg_lokal=ada_reg_lokal)
 
     elif kode in ("1a", "1"):
@@ -1882,7 +1885,9 @@ def render_peta_pilihan(
                     gdf_leg_items = [{"kind": "patch", "color": _warna_kelas_regulasi(kode, v, i), "edgecolor": "#0f172a", "label": v[:34]} for i, v in enumerate(vals[:6])]
             items_lain = _bangun_legenda_regulasi_sinkron(kode, web_status, ada_overlay_isi, gdf_leg_items, web_img=web_img, bounds=bounds)
 
-        items_lain.extend(_kumpulkan_items_overlay_aktif(gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, jaringan_alur_dem, jaringan_osm, jalur_lacak, tampilkan_target=tampilkan_target, mode_bintang=False, tampilkan_polygon_shp=tampilkan_polygon_shp, include_lineaments=(kode in ("2", "3", "5") and bool(lineaments)), lineament_label="Kelurusan Sesar"))
+        overlay_items = _kumpulkan_items_overlay_aktif(gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, jaringan_alur_dem, jaringan_osm, jalur_lacak, tampilkan_target=tampilkan_target, mode_bintang=False, tampilkan_polygon_shp=tampilkan_polygon_shp, include_lineaments=(kode in ("2", "3", "5") and bool(lineaments)), lineament_label="Kelurusan Sesar")
+        # Pastikan Batas SHP selalu muncul di awal blok overlay agar tidak terpotong
+        items_lain = overlay_items + items_lain
         _susun_layout_svg_style(fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul, _plot_lain, items_lain, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm, ada_reg_lokal=ada_reg_lokal)
 
     buf = io.BytesIO()
