@@ -736,10 +736,12 @@ def format_dms(val, is_lat=True, include_sec=True):
 def _normalisasi_digambar_oleh(digambar_oleh):
     teks = " ".join(str(digambar_oleh or "").split()).strip()
     if not teks:
-        return "Tim Geologi / Sistem Otomatis"
+        return "Alwi Assalam (Misal)"
     if teks.lower().startswith("digambar oleh:"):
         teks = teks.split(":", 1)[1].strip()
-    return teks or "Tim Geologi / Sistem Otomatis"
+    if teks.lower() in ("tim geologi / sistem otomatis", "tim geologi", "sistem otomatis"):
+        return "Alwi Assalam (Misal)"
+    return teks
 
 
 def _format_alamat_ala_gmaps(addr: dict, display_name: str = "") -> str:
@@ -869,7 +871,6 @@ def _daftar_sumber_peta(kode, gdf_roi=None, tampilkan_polygon_shp=True, ada_surv
     if ada_survei:
         sumber.append("Survei Lapangan (GPS/Sampel)")
 
-    # Deduplikasi sambil menjaga urutan & batas maksimal 9 sumber profesional
     out = []
     seen = set()
     for s in sumber:
@@ -1141,52 +1142,107 @@ def _fit_text_in_box(
     ax.text(x, y, "\n".join(best_lines), fontsize=best_fs, fontweight=fontweight, color=color, ha=ha, va=va, linespacing=linespacing, clip_on=True)
 
 
-def _gambar_digambar_oleh_adaptif(fig, ax_foot, nama_penulis, y_center=0.50, box_h_axes=0.80, target_fontsize=7.6):
-    bersih = _normalisasi_digambar_oleh(nama_penulis)
+def _gambar_digambar_oleh_adaptif(fig, ax_foot, nama_penulis, y_center=0.35, box_h_axes=0.62, target_fontsize=7.6):
+    raw = " ".join(str(nama_penulis or "").split()).strip()
+    if raw.lower().startswith("digambar oleh:"):
+        raw = raw.split(":", 1)[1].strip()
+    is_fallback = (not raw) or (raw.lower() in ("tim geologi / sistem otomatis", "tim geologi", "sistem otomatis"))
+    nama_tampil = "Alwi Assalam (Misal)" if is_fallback else raw
+    label_kecil = "Digambar Oleh:"
+
+    ax_foot.text(
+        0.5, 0.90, label_kecil,
+        fontsize=4.9, fontweight="bold", fontfamily="DejaVu Sans",
+        color="#475569", ha="center", va="top", clip_on=True,
+    )
+
     ax_pos = ax_foot.get_position()
     fig_w, fig_h = fig.get_size_inches()
-    box_w_px = max(ax_pos.width * 0.94 * fig_w * fig.dpi, 12.0)
+    box_w_px = max(ax_pos.width * 0.95 * fig_w * fig.dpi, 12.0)
     renderer = _get_renderer(fig)
+
     fs = float(target_fontsize)
-    teks_tampil = bersih
+    lines = textwrap.wrap(nama_tampil, width=26) or [nama_tampil]
+    if len(lines) > 2:
+        lines = [lines[0], " ".join(lines[1:])]
+    teks_nama = "\n".join(lines)
+
     if renderer is not None:
-        t_tmp = ax_foot.text(0.5, y_center, bersih, fontsize=fs, fontweight="bold", fontfamily="DejaVu Sans", ha="center", va="center", alpha=0.0, clip_on=False)
+        t_tmp = ax_foot.text(
+            0.5, y_center, teks_nama, fontsize=fs, fontweight="bold",
+            fontfamily="DejaVu Sans", ha="center", va="center",
+            linespacing=0.98, alpha=0.0, clip_on=True,
+        )
         bb = t_tmp.get_window_extent(renderer=renderer)
         t_tmp.remove()
-        if bb.width > box_w_px and len(bersih) > 8:
-            teks_tampil = bersih[: max(8, int(len(bersih) * (box_w_px / max(bb.width, 1.0))))].rstrip() + "…"
-    ax_foot.text(0.5, y_center, teks_tampil, fontsize=fs, fontweight="bold", fontfamily="DejaVu Sans", color="#0f172a", ha="center", va="center", clip_on=True)
+        if bb.width > box_w_px * 1.12 and len(lines) == 1 and len(nama_tampil) > 16:
+            wrapped = textwrap.wrap(nama_tampil, width=max(12, len(nama_tampil) // 2 + 2))
+            if len(wrapped) >= 2:
+                teks_nama = "\n".join([wrapped[0], " ".join(wrapped[1:])])
+
+    ax_foot.text(
+        0.5, y_center, teks_nama, fontsize=fs, fontweight="bold",
+        fontfamily="DejaVu Sans", color="#0f172a", ha="center", va="center",
+        linespacing=0.98, clip_on=True,
+    )
 
 
 def _gambar_daftar_sumber_satu_baris(ax_src, items):
     ax_src.set_xlim(0, 1)
     ax_src.set_ylim(0, 1)
-    ax_src.text(0.035, 0.96, "SUMBER PETA", fontsize=7.6, fontweight="bold", fontfamily="DejaVu Sans", va="top", ha="left", color="#0f172a", clip_on=True)
+    ax_src.text(
+        0.035, 0.965, "SUMBER PETA",
+        fontsize=7.6, fontweight="bold", fontfamily="DejaVu Sans",
+        va="top", ha="left", color="#0f172a", clip_on=True,
+    )
     bersih = [" ".join(str(s).split()).strip() for s in (items or []) if str(s or "").strip()][:9]
     if not bersih:
         return
 
-    # Bagi menjadi 2 kolom (kiri & kanan) agar muat hingga 9 sumber secara profesional
     half = (len(bersih) + 1) // 2
     col_left = bersih[:half]
     col_right = bersih[half:]
 
-    ax_src.plot([0.505, 0.505], [0.05, 0.85], color="#cbd5e1", lw=0.65, zorder=2)
+    ax_src.plot([0.502, 0.502], [0.04, 0.85], color="#cbd5e1", lw=0.65, zorder=2)
 
-    def _draw_col(col_items, x_start, max_chars):
-        n_rows = max(len(col_items), 1)
-        step = 0.78 / max(n_rows, 5)
-        fs = 5.9 if len(bersih) >= 8 else 6.3
+    def _build_wrapped_entries(col_items, start_num, wrap_chars):
+        entries = []
         for idx, nama in enumerate(col_items):
-            num = idx + 1 if x_start < 0.5 else half + idx + 1
-            teks = f"{num}. {nama}"
-            if len(teks) > max_chars:
-                teks = teks[: max_chars - 1].rstrip() + "…"
-            y_pos = 0.81 - (idx + 0.45) * step
-            ax_src.text(x_start, y_pos, teks, fontsize=fs, fontweight="medium", fontfamily="DejaVu Sans", va="center", ha="left", color="#0f172a", clip_on=True)
+            num = start_num + idx
+            prefix = f"{num}. "
+            wrapped = textwrap.wrap(nama, width=wrap_chars) or [nama]
+            first = prefix + wrapped[0]
+            rest = ["   " + ln for ln in wrapped[1:]]
+            entries.append("\n".join([first, *rest]))
+        return entries
 
-    _draw_col(col_left, 0.030, 23)
-    _draw_col(col_right, 0.525, 22)
+    left_entries = _build_wrapped_entries(col_left, 1, 21)
+    right_entries = _build_wrapped_entries(col_right, half + 1, 21)
+
+    total_lines = max(
+        sum(e.count("\n") + 1 for e in left_entries),
+        sum(e.count("\n") + 1 for e in right_entries),
+        1,
+    )
+    fs = 5.4 if total_lines <= 8 else (4.95 if total_lines <= 10 else 4.55)
+    usable_h = 0.80
+    step = usable_h / max(total_lines, 1)
+
+    def _draw_entries(entries, x_start):
+        cur_y = 0.83
+        for ent in entries:
+            n_ln = ent.count("\n") + 1
+            block_h = n_ln * step
+            y_mid = cur_y - block_h * 0.5
+            ax_src.text(
+                x_start, y_mid, ent,
+                fontsize=fs, fontweight="medium", fontfamily="DejaVu Sans",
+                va="center", ha="left", color="#0f172a", linespacing=1.04, clip_on=True,
+            )
+            cur_y -= block_h
+
+    _draw_entries(left_entries, 0.025)
+    _draw_entries(right_entries, 0.520)
 
 
 def _render_metadata_blocks(fig, ax, blocks, pad_x=0.04, top_y=0.96, bot_y=0.04, gap=0.025):
@@ -1569,7 +1625,7 @@ def _susun_layout_svg_style(
     fig, bounds, judul_lembar, subjudul_lembar,
     plot_main_fn, legend_items, gdf_roi=None,
     gdf_inset=None, inset_extent=None, inset_labels=None,
-    sumber_peta=None, digambar_oleh="Tim Geologi / Sistem Otomatis",
+    sumber_peta=None, digambar_oleh="Alwi Assalam (Misal)",
     nama_project=None, judul_project=None, nama_peta=None, alamat_lengkap=None,
     tampilkan_polygon_shp=True, colorbar_spec=None, kode_peta="",
     ada_survei=False, jaringan_osm=None, skip_main_graticule=False, ada_reg_lokal=False,
@@ -1624,22 +1680,21 @@ def _susun_layout_svg_style(
     _gambar_legenda_manual(ax_leg, legend_items, colorbar_spec=colorbar_spec)
 
     if isinstance(sumber_peta, (list, tuple)):
-        daftar_sumber = list(sumber_peta)
+        daftar_sumber = list(sumber_peta)[:9]
     elif isinstance(sumber_peta, str) and sumber_peta.strip():
-        daftar_sumber = [ln.strip() for ln in sumber_peta.splitlines() if ln.strip()]
+        daftar_sumber = [ln.strip() for ln in sumber_peta.splitlines() if ln.strip()][:9]
     else:
         daftar_sumber = _daftar_sumber_peta(kode_peta, gdf_roi=gdf_roi, tampilkan_polygon_shp=tampilkan_polygon_shp, ada_survei=ada_survei, jaringan_osm=jaringan_osm, ada_reg_lokal=ada_reg_lokal)
 
-    # Kotak DIGAMBAR OLEH diperkecil tingginya (0.036); SUMBER PETA diperluas (0.146) untuk 2 kolom (hingga 9 item)
-    ax_src = fig.add_axes([rx, 0.098, rw, 0.146])
+    ax_src = fig.add_axes([rx, 0.106, rw, 0.138])
     _style_panel_box(ax_src, lw=1.3)
     _gambar_daftar_sumber_satu_baris(ax_src, daftar_sumber)
 
-    ax_foot = fig.add_axes([rx, 0.062, rw, 0.036])
+    ax_foot = fig.add_axes([rx, 0.062, rw, 0.044])
     _style_panel_box(ax_foot, lw=1.3)
     ax_foot.set_xlim(0, 1)
     ax_foot.set_ylim(0, 1)
-    _gambar_digambar_oleh_adaptif(fig, ax_foot, penulis_bersih, y_center=0.52, box_h_axes=0.82, target_fontsize=7.6)
+    _gambar_digambar_oleh_adaptif(fig, ax_foot, penulis_bersih, y_center=0.35, box_h_axes=0.62, target_fontsize=7.6)
 
 
 def _kumpulkan_items_overlay_aktif(
@@ -1687,7 +1742,7 @@ def render_peta_pilihan(
     df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
     jaringan_alur_dem=None, jaringan_osm=None, jalur_lacak=None,
     gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None,
-    sumber_peta=None, digambar_oleh="Tim Geologi / Sistem Otomatis",
+    sumber_peta=None, digambar_oleh="Alwi Assalam (Misal)",
     tampilkan_target=True, format_file="png", dpi=300,
     teks_wilayah=None, mode_layout="svg",
     judul_project=None, nama_peta=None, alamat_lengkap=None,
@@ -1886,7 +1941,6 @@ def render_peta_pilihan(
             items_lain = _bangun_legenda_regulasi_sinkron(kode, web_status, ada_overlay_isi, gdf_leg_items, web_img=web_img, bounds=bounds)
 
         overlay_items = _kumpulkan_items_overlay_aktif(gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, jaringan_alur_dem, jaringan_osm, jalur_lacak, tampilkan_target=tampilkan_target, mode_bintang=False, tampilkan_polygon_shp=tampilkan_polygon_shp, include_lineaments=(kode in ("2", "3", "5") and bool(lineaments)), lineament_label="Kelurusan Sesar")
-        # Pastikan Batas SHP selalu muncul di awal blok overlay agar tidak terpotong
         items_lain = overlay_items + items_lain
         _susun_layout_svg_style(fig, bounds, f"{pilihan_peta} — {nama_proyek}", subjudul, _plot_lain, items_lain, gdf_roi=gdf_roi_4326, gdf_inset=gdf_inset, inset_extent=inset_extent, inset_labels=inset_labels, sumber_peta=sumber_list, digambar_oleh=penulis_bersih, nama_project=nama_proyek, judul_project=judul_project, nama_peta=nama_peta_final, alamat_lengkap=alamat_final, tampilkan_polygon_shp=tampilkan_polygon_shp, colorbar_spec=cbar_spec, kode_peta=kode, ada_survei=ada_survei, jaringan_osm=jaringan_osm, ada_reg_lokal=ada_reg_lokal)
 
@@ -2006,7 +2060,7 @@ def ekspor_semua_peta_zip(
     df_float=None, df_outcrop=None, df_recon=None, df_trap=None,
     jaringan_alur_dem=None, jaringan_osm=None, jalur_lacak=None,
     gdf_roi=None, gdf_inset=None, inset_extent=None, inset_labels=None,
-    sumber_peta=None, digambar_oleh="Tim Geologi / Sistem Otomatis",
+    sumber_peta=None, digambar_oleh="Alwi Assalam (Misal)",
     tampilkan_target=True, dpi=300, teks_wilayah=None,
     judul_project=None, nama_peta=None, alamat_lengkap=None,
     tampilkan_polygon_shp=True, layers_vektor=None,
