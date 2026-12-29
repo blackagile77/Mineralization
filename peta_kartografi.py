@@ -139,6 +139,10 @@ PLANOLOGI_REST_BASE = os.environ.get(
     "PLANOLOGI_REST_BASE",
     "https://geoportal.planologi.kehutanan.go.id/server/rest/services",
 ).rstrip("/")
+SIGAP_KWSHUTAN_MAPSERVER = os.environ.get(
+    "SIGAP_KWSHUTAN_MAPSERVER",
+    f"{PLANOLOGI_REST_BASE}/Peta_Interaktif_2026/KWSHUTAN_AR_250K/MapServer",
+).rstrip("/")
 SIGAP_TATAK_WMS_URL = os.environ.get(
     "SIGAP_TATAK_WMS_URL",
     "https://sigap.kehutanan.go.id/sigap-forge-geoserver-2026/tatak/wms",
@@ -150,33 +154,34 @@ GISTARU_REST_BASE = os.environ.get(
 
 ENDPOINT_WEB_REGULASI = {
     "13": [
-        {"type": "arcgis_auto", "base": PLANOLOGI_REST_BASE, "keywords": ["kawasan_hutan", "kawasan", "kh", "tkh", "forest"]},
-        {"type": "arcgis_export", "url": os.environ.get("SIGAP_KH_EXPORT_URL", ""), "layers": "show:0"},
+        {"type": "arcgis_export", "url": SIGAP_KWSHUTAN_MAPSERVER, "layers": "show"},
+        {"type": "arcgis_auto", "base": PLANOLOGI_REST_BASE, "keywords": ["kwshutan", "kawasan_hutan", "kawasan", "kh", "tkh", "forest"]},
+        {"type": "arcgis_export", "url": os.environ.get("SIGAP_KH_EXPORT_URL", ""), "layers": "show"},
         {"type": "wms", "url": os.environ.get("SIGAP_KH_WMS_URL", SIGAP_TATAK_WMS_URL), "layers": os.environ.get("SIGAP_KH_LAYERS", "tatak:kawasan_hutan,kawasan_hutan,KH")},
     ],
     "14": [
         {"type": "arcgis_auto", "base": PLANOLOGI_REST_BASE, "keywords": ["apl", "non_kawasan", "tutupan", "landcover"]},
-        {"type": "arcgis_export", "url": os.environ.get("SIGAP_APL_EXPORT_URL", ""), "layers": "show:0"},
+        {"type": "arcgis_export", "url": os.environ.get("SIGAP_APL_EXPORT_URL", ""), "layers": "show"},
         {"type": "wms", "url": os.environ.get("SIGAP_APL_WMS_URL", SIGAP_TATAK_WMS_URL), "layers": os.environ.get("SIGAP_APL_LAYERS", "tatak:apl,apl,APL")},
     ],
     "15": [
         {"type": "arcgis_auto", "base": PLANOLOGI_REST_BASE, "keywords": ["piaps"]},
-        {"type": "arcgis_export", "url": os.environ.get("SIGAP_PIAPS_EXPORT_URL", ""), "layers": "show:0"},
+        {"type": "arcgis_export", "url": os.environ.get("SIGAP_PIAPS_EXPORT_URL", ""), "layers": "show"},
         {"type": "wms", "url": os.environ.get("SIGAP_PIAPS_WMS_URL", SIGAP_TATAK_WMS_URL), "layers": os.environ.get("SIGAP_PIAPS_LAYERS", "tatak:piaps,piaps,PIAPS")},
     ],
     "16": [
         {"type": "arcgis_auto", "base": PLANOLOGI_REST_BASE, "keywords": ["pippib"]},
-        {"type": "arcgis_export", "url": os.environ.get("SIGAP_PIPPIB_EXPORT_URL", ""), "layers": "show:0"},
+        {"type": "arcgis_export", "url": os.environ.get("SIGAP_PIPPIB_EXPORT_URL", ""), "layers": "show"},
         {"type": "wms", "url": os.environ.get("SIGAP_PIPPIB_WMS_URL", SIGAP_TATAK_WMS_URL), "layers": os.environ.get("SIGAP_PIPPIB_LAYERS", "tatak:pippib,pippib,PIPPIB")},
     ],
     "17": [
         {"type": "arcgis_auto", "base": PLANOLOGI_REST_BASE, "keywords": ["pptpkh", "tora"]},
-        {"type": "arcgis_export", "url": os.environ.get("SIGAP_PPTPKH_EXPORT_URL", ""), "layers": "show:0"},
+        {"type": "arcgis_export", "url": os.environ.get("SIGAP_PPTPKH_EXPORT_URL", ""), "layers": "show"},
         {"type": "wms", "url": os.environ.get("SIGAP_PPTPKH_WMS_URL", SIGAP_TATAK_WMS_URL), "layers": os.environ.get("SIGAP_PPTPKH_LAYERS", "tatak:pptpkh,pptpkh,PPTPKH")},
     ],
     "18": [
         {"type": "arcgis_auto", "base": GISTARU_REST_BASE, "keywords": ["rtrw", "pola_ruang", "provinsi", "kabupaten"]},
-        {"type": "arcgis_export", "url": os.environ.get("RTRW_EXPORT_URL", ""), "layers": os.environ.get("RTRW_LAYERS", "")},
+        {"type": "arcgis_export", "url": os.environ.get("RTRW_EXPORT_URL", ""), "layers": "show"},
         {"type": "wms", "url": os.environ.get("GISTARU_WMS_URL", ""), "layers": os.environ.get("GISTARU_WMS_LAYERS", "rtrw")},
     ],
 }
@@ -216,7 +221,7 @@ def _normalize_bounds(bounds):
     return left, right, bottom, top
 
 
-def _fetch_bytes_aman(url: str, timeout: float = 7.0, allow_insecure_ssl: bool = False, referer: str = ""):
+def _fetch_bytes_aman(url: str, timeout: float = 8.0, allow_insecure_ssl: bool = False, referer: str = ""):
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) GeoProspectKartografi/1.0",
         "Accept": "image/png,image/*,application/json,*/*;q=0.8",
@@ -248,7 +253,7 @@ def _fetch_json_aman(url: str, timeout: float = 6.5, allow_insecure_ssl: bool = 
         return json.loads(raw)
 
 
-def _discover_arcgis_services(base_url: str, keywords, max_services: int = 3):
+def _discover_arcgis_services(base_url: str, keywords, max_services: int = 4):
     clean_base = (base_url or "").strip().rstrip("/")
     if not clean_base:
         return []
@@ -258,36 +263,39 @@ def _discover_arcgis_services(base_url: str, keywords, max_services: int = 3):
         services = cached["services"]
     else:
         services = []
-        sep = "&" if "?" in clean_base else "?"
-        root_url = f"{clean_base}{sep}f=json"
-        data = None
-        for insecure in (False, True):
-            try:
-                data = _fetch_json_aman(root_url, timeout=6.5, allow_insecure_ssl=insecure, referer=clean_base)
-                if isinstance(data, dict):
-                    break
-            except Exception:
+        queue = [clean_base]
+        visited = set()
+        while queue and len(visited) < 20:
+            cur = queue.pop(0)
+            if cur in visited:
                 continue
-        if isinstance(data, dict):
+            visited.add(cur)
+            sep = "&" if "?" in cur else "?"
+            data = None
+            for insecure in (False, True):
+                try:
+                    data = _fetch_json_aman(f"{cur}{sep}f=json", timeout=6.5, allow_insecure_ssl=insecure, referer=clean_base)
+                    if isinstance(data, dict):
+                        break
+                except Exception:
+                    continue
+            if not isinstance(data, dict):
+                continue
             for svc in (data.get("services") or []):
                 name = str(svc.get("name") or "").strip()
                 stype = str(svc.get("type") or "").strip()
                 if name and stype in ("MapServer", "ImageServer"):
-                    services.append(f"{clean_base}/{name}/{stype}")
-            for folder in (data.get("folders") or [])[:8]:
-                f_url = f"{clean_base}/{urllib.parse.quote(str(folder))}?f=json"
-                for insecure in (False, True):
-                    try:
-                        fdata = _fetch_json_aman(f_url, timeout=5.5, allow_insecure_ssl=insecure, referer=clean_base)
-                        if isinstance(fdata, dict):
-                            for svc in (fdata.get("services") or []):
-                                name = str(svc.get("name") or "").strip()
-                                stype = str(svc.get("type") or "").strip()
-                                if name and stype in ("MapServer", "ImageServer"):
-                                    services.append(f"{clean_base}/{name}/{stype}")
-                            break
-                    except Exception:
-                        continue
+                    svc_name = name if name.startswith(cur.split("/services/")[-1]) else name
+                    if cur == clean_base:
+                        services.append(f"{clean_base}/{svc_name}/{stype}")
+                    else:
+                        prefix = cur.split("/services/", 1)[-1].strip("/")
+                        full_name = svc_name if svc_name.startswith(prefix + "/") else f"{prefix}/{svc_name}"
+                        services.append(f"{clean_base}/{full_name}/{stype}")
+            for folder in (data.get("folders") or [])[:12]:
+                f_clean = str(folder).strip("/")
+                if f_clean:
+                    queue.append(f"{clean_base}/{urllib.parse.quote(f_clean)}")
         services = list(dict.fromkeys(services))
         _CACHE_ARCGIS_DIR[clean_base] = {"ts": now, "services": services}
 
@@ -328,39 +336,41 @@ def _discover_wms_layers(base_url: str, keyword: str):
     return matched[:2] if matched else names[:1]
 
 
-def _ambil_legenda_wms_grafik(base_url: str, layer_name: str, timeout: float = 5.0):
-    if not base_url or not layer_name:
-        return None
-    sep = "&" if "?" in base_url else "?"
-    url = (
-        f"{base_url}{sep}"
-        + urllib.parse.urlencode({
-            "SERVICE": "WMS",
-            "VERSION": "1.3.0",
-            "REQUEST": "GetLegendGraphic",
-            "LAYER": layer_name,
-            "FORMAT": "image/png",
-            "TRANSPARENT": "TRUE",
-        })
-    )
-    for insecure in (False, True):
-        try:
-            raw = _fetch_bytes_aman(url, timeout=timeout, allow_insecure_ssl=insecure, referer=base_url)
-            if raw:
-                arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"), dtype=np.uint8)
-                if np.any(arr[:, :, 3] > 0):
-                    return arr
-        except Exception:
-            continue
-    return None
-
-
 def _validasi_overlay_ada_isi(rgba_arr, min_opaque_ratio: float = 0.002) -> bool:
     if rgba_arr is None or not isinstance(rgba_arr, np.ndarray) or rgba_arr.ndim != 3 or rgba_arr.shape[2] < 4:
         return False
     alpha = rgba_arr[:, :, 3]
     opaque_ratio = float(np.count_nonzero(alpha > 20)) / float(max(alpha.size, 1))
     return opaque_ratio >= min_opaque_ratio
+
+
+def _build_arcgis_export_urls(base_url: str, bbox_str: str, width: int, height: int, layers_cfg: str = ""):
+    clean = base_url.strip().rstrip("/")
+    if not clean or clean.endswith("/rest/services"):
+        return []
+    export_base = clean if clean.endswith(("/export", "/exportImage")) else (
+        f"{clean}/exportImage" if clean.endswith("/ImageServer") else f"{clean}/export"
+    )
+    variants = []
+    layer_opts = [layers_cfg] if layers_cfg else ["show"]
+    if not clean.endswith("/ImageServer"):
+        layer_opts.extend(["show", "show:0", ""])
+        layer_opts = list(dict.fromkeys(layer_opts))
+    for lyr in layer_opts:
+        params = {
+            "bbox": bbox_str,
+            "bboxSR": "4326",
+            "imageSR": "4326",
+            "size": f"{width},{height}",
+            "format": "png32",
+            "transparent": "true",
+            "f": "image",
+        }
+        if lyr:
+            params["layers"] = lyr
+        sep = "&" if "?" in export_base else "?"
+        variants.append(f"{export_base}{sep}{urllib.parse.urlencode(params)}")
+    return variants
 
 
 def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int = 900, ttl_detik: int = _TTL_WEB_DETIK):
@@ -387,36 +397,16 @@ def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int 
         if kind == "arcgis_auto":
             svcs = _discover_arcgis_services(cfg.get("base", ""), cfg.get("keywords") or [])
             for svc_url in svcs:
-                if svc_url.endswith("/ImageServer"):
-                    exp_url = f"{svc_url}/exportImage"
-                    params = {
-                        "bbox": bbox_str, "bboxSR": "4326", "imageSR": "4326",
-                        "size": f"{width},{height}", "format": "png32", "transparent": "true", "f": "image",
-                    }
-                else:
-                    exp_url = f"{svc_url}/export"
-                    params = {
-                        "bbox": bbox_str, "bboxSR": "4326", "imageSR": "4326",
-                        "size": f"{width},{height}", "format": "png32", "transparent": "true",
-                        "layers": "show:0", "f": "image",
-                    }
-                candidates.append((f"{exp_url}?{urllib.parse.urlencode(params)}", svc_url))
+                for exp_url in _build_arcgis_export_urls(svc_url, bbox_str, width, height, "show"):
+                    candidates.append((exp_url, svc_url))
             continue
 
         base_url = (cfg.get("url") or "").strip()
         if not base_url:
             continue
         if kind == "arcgis_export":
-            if base_url.rstrip("/").endswith("/rest/services"):
-                continue
-            params = {
-                "bbox": bbox_str, "bboxSR": "4326", "imageSR": "4326",
-                "size": f"{width},{height}", "format": "png32", "transparent": "true", "f": "image",
-            }
-            if cfg.get("layers"):
-                params["layers"] = cfg["layers"]
-            sep = "&" if "?" in base_url else "?"
-            candidates.append((f"{base_url}{sep}{urllib.parse.urlencode(params)}", base_url))
+            for exp_url in _build_arcgis_export_urls(base_url, bbox_str, width, height, str(cfg.get("layers") or "")):
+                candidates.append((exp_url, base_url))
         else:
             raw_layers = [x.strip() for x in str(cfg.get("layers") or "").split(",") if x.strip()]
             discovered = _discover_wms_layers(base_url, keyword_kode)
@@ -439,7 +429,7 @@ def _ambil_layer_web_regulasi(kode: str, bounds, width: int = 1200, height: int 
     for url, ref_url in candidates:
         for insecure in (False, True):
             try:
-                raw = _fetch_bytes_aman(url, timeout=7.0, allow_insecure_ssl=insecure, referer=ref_url)
+                raw = _fetch_bytes_aman(url, timeout=8.0, allow_insecure_ssl=insecure, referer=ref_url)
                 if raw:
                     arr = np.asarray(Image.open(io.BytesIO(raw)).convert("RGBA"), dtype=np.uint8)
                     if _validasi_overlay_ada_isi(arr):
@@ -473,7 +463,6 @@ def _siapkan_gdf_4326(gdf):
 
 
 def _muat_gdf_regulasi_lokal(kode: str, layers_vektor=None):
-    # 1. Dari argumen layers_vektor (dict / list / GeoDataFrame yang diteruskan app.py)
     key_reg = KEY_MAP_REGULASI.get(kode, "")
     if layers_vektor is not None:
         if gpd is not None and hasattr(layers_vektor, "empty"):
@@ -494,14 +483,13 @@ def _muat_gdf_regulasi_lokal(kode: str, layers_vektor=None):
                     if gdf is not None:
                         return gdf
 
-    # 2. Fallback scan folder data/regulasi/
     if gpd is None:
         return None
     folder = os.environ.get("REGULASI_LOCAL_DIR", "data/regulasi")
     if not os.path.isdir(folder):
         return None
     keywords = {
-        "13": ["kawasan_hutan", "kh", "hutan", "sigap"],
+        "13": ["kawasan_hutan", "kwshutan", "kh", "hutan", "sigap"],
         "14": ["apl", "kawasan_lain", "sekitar"],
         "15": ["piaps"],
         "16": ["pippib"],
@@ -583,7 +571,7 @@ def _bangun_legenda_regulasi_sinkron(kode: str, web_status: str, ada_overlay_isi
         return out
     items = list(LEGENDA_REGULASI.get(kode, []))
     if web_status.startswith("live") and ada_overlay_isi:
-        items.append({"kind": "patch", "color": "#2e7d32", "label": "Status: Live Web"})
+        items.append({"kind": "patch", "color": "#2e7d32", "label": "Status: Planologi Live"})
     elif web_status.startswith("live") and not ada_overlay_isi:
         items.append({"kind": "patch", "color": "#f59e0b", "label": "Status: Live Kosong/Tutup"})
     else:
@@ -727,7 +715,11 @@ def _ada_data_survei(df_float=None, df_outcrop=None, df_recon=None, df_trap=None
 
 def _daftar_sumber_peta(kode, gdf_roi=None, tampilkan_polygon_shp=True, ada_survei=False, jaringan_osm=None, ada_reg_lokal=False):
     if kode in KEY_MAP_REGULASI:
-        sumber = ["Layer Regulasi Lokal" if ada_reg_lokal else "KLHK Planologi REST", "BIG RBI & DEMNAS", "Esri World Imagery"]
+        sumber = [
+            "Layer Regulasi Lokal" if ada_reg_lokal else "Planologi KWSHUTAN_AR_250K",
+            "BIG RBI & DEMNAS",
+            "Esri World Imagery",
+        ]
         if kode == "18":
             sumber.insert(1, "ATR/BPN RTRW & GISTARU")
     else:
@@ -1700,7 +1692,6 @@ def render_peta_pilihan(
                     ax.plot(tr["lons"], tr["lats"], color="#e040fb", lw=1.7, clip_on=True, zorder=10)
             _plot_overlay_target(ax, gdf_roi_4326, df_float, df_outcrop, df_recon, df_trap, tampilkan_target, mode_bintang=False, bounds=v_bounds, tampilkan_polygon_shp=tampilkan_polygon_shp)
 
-        # Render dulu lewat layout agar gdf_leg_items terisi jika ada vektor lokal
         cbar_spec = None
         items_lain = []
         cm_ref = cmap_l if hasattr(cmap_l, "colors") else plt.get_cmap(cmap_l)
