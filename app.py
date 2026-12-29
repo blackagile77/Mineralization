@@ -6,10 +6,11 @@ import geemap
 import numpy as np
 import pandas as pd
 import geopandas as gpd
+import fiona
 import rasterio
 from rasterio.io import MemoryFile
 import plotly.graph_objects as go
-import os, io, glob, time, random, hashlib, zipfile, tempfile, urllib.request, importlib
+import os, io, glob, time, random, hashlib, zipfile, tempfile, urllib.request, urllib.error, importlib
 from PIL import Image
 from google import genai
 from google.genai import types
@@ -67,7 +68,24 @@ def _panggil_dengan_opsional(func, *args, **kwargs):
 
 
 def _baca_vektor_terstandar(path_file):
-    gdf = gpd.read_file(path_file)
+    ext = os.path.splitext(path_file)[1].lower()
+    if ext == ".kml":
+        try:
+            layers_kml = fiona.listlayers(path_file)
+            gdfs = []
+            for lyr in layers_kml:
+                try:
+                    g_part = gpd.read_file(path_file, driver="KML", layer=lyr)
+                    if g_part is not None and not g_part.empty:
+                        gdfs.append(g_part)
+                except Exception:
+                    continue
+            gdf = pd.concat(gdfs, ignore_index=True) if gdfs else gpd.read_file(path_file)
+        except Exception:
+            gdf = gpd.read_file(path_file)
+    else:
+        gdf = gpd.read_file(path_file)
+
     if gdf is None or gdf.empty:
         return None
     gdf = gdf[gdf.geometry.notnull() & ~gdf.geometry.is_empty].copy()
@@ -78,6 +96,87 @@ def _baca_vektor_terstandar(path_file):
     elif str(gdf.crs).upper() not in ("EPSG:4326", "OGC:CRS84"):
         gdf = gdf.to_crs("EPSG:4326")
     return gdf
+
+
+def _muat_tapak_proyek_upload(uploaded_files, tmp_dir):
+    """
+    Membaca batas tapak proyek dari:
+    - .zip (berisi .shp/.shx/.dbf/.prj atau .kml/.kmz)
+    - .kml
+    - .kmz
+    - .shp (tunggal maupun multi-file bersama .shx, .dbf, .prj, .cpg)
+    Mengembalikan tuple (gdf_roi, nama_sumber_display).
+    """
+    if not uploaded_files:
+        return None, ""
+
+    files_list = uploaded_files if isinstance(uploaded_files, list) else [uploaded_files]
+    files_list = [f for f in files_list if f is not None]
+    if not files_list:
+        return None, ""
+
+    tapak_dir = os.path.join(tmp_dir, "tapak_input")
+    os.makedirs(tapak_dir, exist_ok=True)
+
+    saved_paths = []
+    for uf in files_list:
+        safe_name = os.path.basename(uf.name)
+        dst = os.path.join(tapak_dir, safe_name)
+        with open(dst, "wb") as f:
+            f.write(uf.getvalue())
+        saved_paths.append(dst)
+
+    # Ekstrak jika ada .zip atau .kmz
+    for idx_p, p_file in enumerate(list(saved_paths)):
+        low = p_file.lower()
+        if low.endswith(".zip") or low.endswith(".kmz"):
+            sub_dir = os.path.join(tapak_dir, f"ekstrak_{idx_p}")
+            os.makedirs(sub_dir, exist_ok=True)
+            with zipfile.ZipFile(p_file, "r") as zf:
+                zf.extractall(sub_dir)
+            for root, _, fns in os.walk(sub_dir):
+                for fn in fns:
+                    if not fn.startswith("._"):
+                        saved_paths.append(os.path.join(root, fn))
+
+    kandidat_shp = [p for p in saved_paths if p.lower().endswith(".shp") and not os.path.basename(p).startswith("._")]
+    kandidat_kml = [p for p in saved_paths if p.lower().endswith(".kml") and not os.path.basename(p).startswith("._")]
+
+    target_path = None
+    if kandidat_shp:
+        target_path = kandidat_shp[0]
+        # Peringatan jika .shp diunggah sendirian tanpa .shx / .dbf
+        base_no_ext = os.path.splitext(target_path)[0]
+        if not os.path.exists(base_no_ext + ".shx"):
+            os.environ["SHAPE_RESTORE_SHX"] = "YES"
+    elif kandidat_kml:
+        target_path = kandidat_kml[0]
+    else:
+        raise ValueError(
+            "File vektor valid (.shp, .kml, .kmz, atau .zip berisi SHP/KML) tidak ditemukan pada unggahan."
+        )
+
+    gdf_roi = _baca_vektor_terstandar(target_path)
+    if gdf_roi is None or gdf_roi.empty:
+        raise ValueError(f"Geometri di dalam `{os.path.basename(target_path)}` kosong atau tidak valid.")
+
+    # Konversi geometri 3D (Z) ke 2D & sederhanakan ringan agar GEE stabil
+    gdf_roi["geometry"] = gpd.GeoSeries.from_wkb(
+        gdf_roi.geometry.to_wkb(output_dimension=2),
+        crs="EPSG:4326"
+    ).simplify(0.0001)
+    gdf_roi = gdf_roi[gdf_roi.geometry.notnull() & ~gdf_roi.geometry.is_empty].copy()
+
+    # Jika pengguna hanya mengunggah titik/garis di KML/KMZ/SHP, beri buffer kecil agar punya poligon area
+    if gdf_roi.geom_type.isin(["Point", "MultiPoint", "LineString", "MultiLineString"]).all():
+        gdf_utm = gdf_roi.to_crs(gdf_roi.estimate_utm_crs())
+        gdf_utm["geometry"] = gdf_utm.geometry.buffer(150.0)
+        gdf_roi = gdf_utm.to_crs("EPSG:4326")
+
+    nama_sumber = ", ".join([f.name for f in files_list[:3]])
+    if len(files_list) > 3:
+        nama_sumber += f" (+{len(files_list) - 3} file)"
+    return gdf_roi, nama_sumber
 
 
 @st.cache_data(show_spinner=False)
@@ -100,7 +199,7 @@ def muat_layers_regulasi_lokal(folder_candidates=("data/regulasi", "regulasi", "
                 continue
             berkas = []
             for p in polas:
-                for ext in ("shp", "geojson", "json", "gpkg"):
+                for ext in ("shp", "geojson", "json", "gpkg", "kml"):
                     berkas.extend(glob.glob(os.path.join(folder, f"{p}.{ext}")))
             berkas = [b for b in berkas if not os.path.basename(b).startswith("._")]
             for b_path in berkas:
@@ -115,7 +214,7 @@ def muat_layers_regulasi_lokal(folder_candidates=("data/regulasi", "regulasi", "
 
 
 def _ekstrak_layers_regulasi_upload(uploaded_reg_zip):
-    """Mengekstrak arsip .zip layer regulasi (opsional) ke dict kode '13'..'18'."""
+    """Mengekstrak arsip .zip/.kmz atau .kml layer regulasi (opsional) ke dict kode '13'..'18'."""
     if uploaded_reg_zip is None:
         return {}
     layers = {}
@@ -128,16 +227,17 @@ def _ekstrak_layers_regulasi_upload(uploaded_reg_zip):
         "18": ("rtrw", "pola_ruang"),
     }
     with tempfile.TemporaryDirectory() as tdir:
-        zpath = os.path.join(tdir, "regulasi.zip")
-        with open(zpath, "wb") as f:
-            f.write(uploaded_reg_zip.read())
-        with zipfile.ZipFile(zpath, "r") as zf:
-            zf.extractall(tdir)
+        raw_path = os.path.join(tdir, os.path.basename(uploaded_reg_zip.name))
+        with open(raw_path, "wb") as f:
+            f.write(uploaded_reg_zip.getvalue())
+        if raw_path.lower().endswith((".zip", ".kmz")):
+            with zipfile.ZipFile(raw_path, "r") as zf:
+                zf.extractall(tdir)
         kandidat = [
             os.path.join(root, fn)
             for root, _, files in os.walk(tdir)
             for fn in files
-            if not fn.startswith("._") and fn.lower().endswith((".shp", ".geojson", ".json", ".gpkg"))
+            if not fn.startswith("._") and fn.lower().endswith((".shp", ".geojson", ".json", ".gpkg", ".kml"))
         ]
         for kode, keys in pola_map.items():
             for path_f in kandidat:
@@ -154,7 +254,7 @@ def _ekstrak_layers_regulasi_upload(uploaded_reg_zip):
 
 
 def _ambil_titik_referensi_shp(gdf_roi, bounds):
-    """Mengambil titik representatif dari poligon SHP (fallback ke titik tengah bounds)."""
+    """Mengambil titik representatif dari poligon tapak (fallback ke titik tengah bounds)."""
     if gdf_roi is not None and not getattr(gdf_roi, "empty", True):
         try:
             geom = gdf_roi.geometry.unary_union
@@ -171,7 +271,7 @@ def _ambil_titik_referensi_shp(gdf_roi, bounds):
 
 
 def _siapkan_alamat_kartografi_sesi(nama_proyek, bounds, gdf_roi=None, alamat_manual=""):
-    """Menyelesaikan dan men-cache alamat lengkap dari SHP / geocode di session_state."""
+    """Menyelesaikan dan men-cache alamat lengkap dari tapak / geocode di session_state."""
     manual_clean = " ".join(str(alamat_manual or "").split()).strip()
     if manual_clean:
         return manual_clean
@@ -652,11 +752,16 @@ with st.sidebar:
         key="digambar_oleh_kartografi",
         help="Tampil di kotak 'DIGAMBAR OLEH' pada seluruh peta kartografi."
     )
-    uploaded_zip = st.file_uploader("1. Upload Tapak_Proyek.zip (.shp)", type=["zip"])
+    uploaded_tapak_files = st.file_uploader(
+        "1. Upload Tapak Proyek (.zip / .kml / .kmz / .shp)",
+        type=["zip", "kml", "kmz", "shp", "shx", "dbf", "prj", "cpg"],
+        accept_multiple_files=True,
+        help="Bisa upload .zip (berisi SHP/KML), file .kml / .kmz langsung, atau pilih beberapa file .shp + .shx + .dbf + .prj sekaligus."
+    )
     uploaded_regulasi_zip = st.file_uploader(
-        "Opsional: Upload Layer Regulasi SIGAP/RTRW (.zip)",
-        type=["zip"],
-        help="Berisi SHP/GeoJSON Kawasan Hutan, APL, PIAPS, PIPPIB, PPTPKH, atau RTRW (jika tidak ada, otomatis baca folder data/regulasi)."
+        "Opsional: Upload Layer Regulasi SIGAP/RTRW (.zip / .kmz / .kml)",
+        type=["zip", "kmz", "kml"],
+        help="Berisi SHP/GeoJSON/KML Kawasan Hutan, APL, PIAPS, PIPPIB, PPTPKH, atau RTRW (jika tidak ada, otomatis baca folder data/regulasi)."
     )
 
     mode_float = st.radio(
@@ -740,7 +845,7 @@ with st.sidebar:
         st.session_state["akses_unduh_laporan"] = False
         st.rerun()
 
-# Muat layer regulasi lokal + override upload ZIP jika ada
+# Muat layer regulasi lokal + override upload ZIP/KML/KMZ jika ada
 layers_vektor_regulasi = muat_layers_regulasi_lokal()
 if uploaded_regulasi_zip is not None:
     sig_reg = f"{uploaded_regulasi_zip.name}_{uploaded_regulasi_zip.size}"
@@ -769,8 +874,9 @@ tampilkan_panel_hasil_excel_dan_ai()
 # EKSEKUSI PIPELINE UTAMA
 # ==============================================================================
 if jalankan:
-    if uploaded_zip is None and mode_float == "Belum Survei (Cari Target Otomatis dari Satelit)":
-        st.error("Unggah file Tapak_Proyek.zip terlebih dahulu agar sistem bisa memindai geologi & sejarah struktur di dalam wilayah konsesi.")
+    ada_tapak_upload = bool(uploaded_tapak_files)
+    if not ada_tapak_upload and mode_float == "Belum Survei (Cari Target Otomatis dari Satelit)":
+        st.error("Unggah file batas tapak (.zip, .kml, .kmz, atau .shp) terlebih dahulu agar sistem bisa memindai geologi & sejarah struktur di dalam wilayah konsesi.")
         st.stop()
     if mode_float == OPSI_MODE_UPLOAD and uploaded_float is None:
         st.error("Silakan unggah paket lapangan (.zip) atau file titik float (.xlsx, .csv, .geojson) pada panel sebelah kiri.")
@@ -786,8 +892,8 @@ if jalankan:
                 (not tabs_web.get("2_Singkapan_Tebing", pd.DataFrame()).empty)
                 or (not tabs_web.get("3_Profil_Tanah", pd.DataFrame()).empty)
             )
-            if df_web_f.empty and not (uploaded_zip is not None and has_tbg_tnh):
-                st.error("Belum ada titik Float yang dimasukkan pada Form Web. Silakan tambahkan minimal 1 titik Float terlebih dahulu (atau unggah Tapak_Proyek.zip jika hanya memiliki data Singkapan Tebing / Profil Tanah).")
+            if df_web_f.empty and not (ada_tapak_upload and has_tbg_tnh):
+                st.error("Belum ada titik Float yang dimasukkan pada Form Web. Silakan tambahkan minimal 1 titik Float terlebih dahulu (atau unggah batas tapak .zip/.kml/.kmz/.shp jika hanya memiliki data Singkapan Tebing / Profil Tanah).")
                 st.stop()
 
             if not df_web_f.empty:
@@ -815,26 +921,15 @@ if jalankan:
 
         tmp_dir = tempfile.mkdtemp()
         gdf_roi = None
-        if uploaded_zip is not None:
-            zip_path = os.path.join(tmp_dir, "tapak.zip")
-            with open(zip_path, "wb") as f:
-                f.write(uploaded_zip.read())
-            with zipfile.ZipFile(zip_path, "r") as z:
-                z.extractall(tmp_dir)
-            shp_list = [
-                os.path.join(root, f)
-                for root, _, files in os.walk(tmp_dir)
-                for f in files if f.lower().endswith(".shp") and not f.startswith("._")
-            ]
-            if not shp_list:
-                st.error("File .shp tidak ditemukan di dalam arsip .zip yang diunggah.")
+        if ada_tapak_upload:
+            try:
+                gdf_roi, nama_sumber_tapak = _muat_tapak_proyek_upload(uploaded_tapak_files, tmp_dir)
+            except Exception as err_tapak:
+                st.error(f"Gagal membaca batas tapak proyek: {err_tapak}")
                 st.stop()
-            gdf_roi = gpd.read_file(shp_list[0]).to_crs("EPSG:4326")
-            gdf_roi = gdf_roi[gdf_roi.geometry.notnull() & ~gdf_roi.geometry.is_empty].copy()
-            gdf_roi["geometry"] = gpd.GeoSeries.from_wkb(gdf_roi.geometry.to_wkb(output_dimension=2), crs="EPSG:4326").simplify(0.0001)
             minx, miny, maxx, maxy = [float(v) for v in gdf_roi.total_bounds]
             roi_blok = ee.Geometry.Rectangle([minx, miny, maxx, maxy])
-            info_roi = f"✅ **{nama_proyek}** — Menggunakan batas poligon dari `{uploaded_zip.name}` (analisis satelit diperluas penuh hingga garis batas margin koordinat)"
+            info_roi = f"✅ **{nama_proyek}** — Menggunakan batas poligon dari `{nama_sumber_tapak}` (analisis satelit diperluas penuh hingga garis batas margin koordinat)"
         else:
             roi_blok = geemap.gdf_to_ee(gdf_float).geometry().bounds().buffer(BUFFER_M)
             b_info = roi_blok.bounds().getInfo()["coordinates"][0]
@@ -990,15 +1085,40 @@ if jalankan:
         ]).unmask(0)
 
         tif_path = os.path.join(tmp_dir, "Hasil_Prospeksi_Geologi_Presisi10m.tif")
-        geemap.ee_export_image(stack, filename=tif_path, scale=auto_scale, region=roi, file_per_band=False)
+        try:
+            geemap.ee_export_image(stack, filename=tif_path, scale=auto_scale, region=roi, file_per_band=False)
+        except Exception:
+            pass
 
         if not os.path.exists(tif_path):
-            url = stack.getDownloadURL({"scale": max(15, auto_scale), "region": roi, "format": "GEO_TIFF"})
-            urllib.request.urlretrieve(url, tif_path)
+            berhasil_dl = False
+            err_dl_terakhir = None
+            for sc_try in [max(15, auto_scale), 25, 35, 50]:
+                try:
+                    url = stack.getDownloadURL({"scale": sc_try, "region": roi, "format": "GEO_TIFF"})
+                    urllib.request.urlretrieve(url, tif_path)
+                    auto_scale = sc_try
+                    berhasil_dl = True
+                    break
+                except urllib.error.HTTPError as he:
+                    err_dl_terakhir = f"HTTP {he.code} {he.reason} (scale={sc_try}m)"
+                    continue
+                except Exception as ex_dl:
+                    err_dl_terakhir = f"{ex_dl} (scale={sc_try}m)"
+                    continue
+            if not berhasil_dl or not os.path.exists(tif_path):
+                st.error(
+                    f"❌ Gagal mengunduh raster GeoTIFF dari Google Earth Engine ({err_dl_terakhir}). "
+                    "Periksa apakah wilayah tapak terlalu luas (>32 MB batas unduhan langsung GEE) atau koordinat KML/SHP berada di luar cakupan."
+                )
+                st.stop()
 
         hydro_stack = ee.Image.cat([dem.toFloat().rename("DEM_W"), water_wide.toFloat().rename("WAT_W")]).unmask(0)
         hydro_tif = os.path.join(tmp_dir, "Hydro_Buffer.tif")
-        geemap.ee_export_image(hydro_stack, filename=hydro_tif, scale=max(15, auto_scale), region=roi_hydro, file_per_band=False)
+        try:
+            geemap.ee_export_image(hydro_stack, filename=hydro_tif, scale=max(15, auto_scale), region=roi_hydro, file_per_band=False)
+        except Exception:
+            pass
 
         with rasterio.open(tif_path) as src:
             dem_full     = src.read(1)
@@ -1757,7 +1877,7 @@ if "hasil_prospeksi" in st.session_state:
                     lon=list(px), lat=list(py),
                     mode="lines",
                     line=dict(color="#FFD600", width=2.8),
-                    name="📐 Batas Poligon Tapak Proyek (SHP)",
+                    name="📐 Batas Poligon Tapak Proyek",
                     showlegend=(not shown_legend)
                 ))
                 shown_legend = True
@@ -2005,13 +2125,13 @@ if "hasil_prospeksi" in st.session_state:
             tampil_titik_dl = st.checkbox("Tampilkan Titik Target", value=True, key="chk_titik_peta_dl")
         with col_p4:
             st.markdown("<br>", unsafe_allow_html=True)
-            tampil_polygon_dl = st.checkbox("Tampilkan Polygon SHP", value=True, key="chk_polygon_shp_dl")
+            tampil_polygon_dl = st.checkbox("Tampilkan Polygon Batas", value=True, key="chk_polygon_shp_dl")
 
         kode_reg_keys = tuple(sorted(layers_vektor_regulasi.keys()))
         if kode_reg_keys:
             st.caption(f"🗂️ Layer regulasi aktif (kode): `{', '.join(kode_reg_keys)}`")
         else:
-            st.caption("🗂️ Layer regulasi lokal belum ditemukan — letakkan SHP/GeoJSON di `data/regulasi/` atau unggah ZIP regulasi di sidebar.")
+            st.caption("🗂️ Layer regulasi lokal belum ditemukan — letakkan SHP/GeoJSON/KML di `data/regulasi/` atau unggah regulasi di sidebar.")
 
         sig_opt_peta = (tampil_titik_dl, tampil_polygon_dl, digambar_oleh_kartografi, kode_reg_keys)
         if st.session_state.get("_last_opt_peta_dl") != sig_opt_peta:
