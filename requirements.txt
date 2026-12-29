@@ -14,3 +14,4 @@ openpyxl
 pydantic
 python-docx
 google-genai>=1.0.0
+fiona
